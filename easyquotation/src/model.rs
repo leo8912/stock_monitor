@@ -391,7 +391,6 @@ impl From<&HkQuote> for Quote {
 }
 
 /// 腾讯日 K 线单根（复权前 SYMBOL 取决于请求 `qfq` 通道）。
-///
 /// 字段与 Python 版（返回原始字符串数组）相比做了类型化提炼：
 /// `date` 之外的数值字段建模为 f64，其余字段保留在 `extra`（原始字符串）。
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -405,4 +404,31 @@ pub struct KlineBar {
     pub volume: f64,
     /// 原始行里第 7 列及以后的所有字段
     pub extra: Vec<String>,
+}
+
+impl KlineBar {
+    /// 从腾讯 K 线行 `[日期, 开, 收, 高, 低, 量, ...]` 解析（港股/A股通用）。
+    ///
+    /// 腾讯行里第 7 列起可能是 JSON 对象（如 `{}`）或数字/字符串，
+    /// 统一转成字符串保留在 `extra`。
+    pub fn from_row(row: &[serde_json::Value]) -> Option<Self> {
+        let need = |i: usize| -> Option<&str> { row.get(i).and_then(serde_json::Value::as_str) };
+        let num = |i: usize| -> Option<f64> { need(i)?.parse::<f64>().ok() };
+        Some(Self {
+            date: need(0)?.to_string(),
+            open: num(1)?,
+            close: num(2)?,
+            high: num(3)?,
+            low: num(4)?,
+            volume: num(5)?,
+            extra: row
+                .iter()
+                .skip(6)
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .collect(),
+        })
+    }
 }

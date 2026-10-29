@@ -76,6 +76,33 @@ impl Http {
         Ok(charset.decode(bytes.as_ref()))
     }
 
+    /// 带重试的 GET（用于东财等会偶发截断/限流的分页接口）。
+    ///
+    /// `attempts` 为总尝试次数（≥1）；退避 200ms、400ms、800ms…
+    pub async fn get_text_retry(
+        &self,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+        hint: CharsetHint,
+        attempts: u32,
+    ) -> Result<String> {
+        let attempts = attempts.max(1);
+        let mut last_err = None;
+        for i in 0..attempts {
+            match self.get_text(url, extra_headers, hint).await {
+                Ok(text) => return Ok(text),
+                Err(e) => {
+                    last_err = Some(e);
+                    if i + 1 < attempts {
+                        let backoff = 200u64 * (1 << i.min(4));
+                        tokio::time::sleep(Duration::from_millis(backoff)).await;
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| Error::Parse("重试未执行".to_string())))
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }

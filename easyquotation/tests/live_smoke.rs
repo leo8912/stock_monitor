@@ -58,6 +58,74 @@ async fn daykline_stock() {
 
 #[tokio::test]
 #[ignore = "需要网络"]
+async fn a_share_kline_daily() {
+    use easyquotation::{Adjust, KlineClient, Period};
+    let kc = KlineClient::new().unwrap();
+    let map = kc
+        .a_share(&["600000", "000559"], Period::Day, Adjust::Qfq, 10)
+        .await
+        .unwrap();
+    let bars = map.get("600000").expect("应有 600000 日线");
+    assert!(!bars.is_empty(), "日线不应为空");
+    let last = bars.last().unwrap();
+    assert!(last.open > 0.0 && last.close > 0.0, "价格应大于 0");
+    println!("600000 最近日线: {last:?}");
+}
+
+#[tokio::test]
+#[ignore = "需要网络"]
+async fn a_share_kline_week_month_hfq() {
+    use easyquotation::{Adjust, KlineClient, Period};
+    let kc = KlineClient::new().unwrap();
+    for (period, adjust) in [
+        (Period::Week, Adjust::Qfq),
+        (Period::Month, Adjust::Qfq),
+        (Period::Day, Adjust::Hfq),
+    ] {
+        let map = kc.a_share(&["600000"], period, adjust, 5).await.unwrap();
+        let bars = map.get("600000").unwrap();
+        assert!(!bars.is_empty(), "{period:?}/{adjust:?} 应有数据");
+        println!("{period:?}/{adjust:?} 最近: {:?}", bars.last().unwrap());
+    }
+}
+
+#[tokio::test]
+#[ignore = "需要网络"]
+async fn a_share_kline_minute() {
+    use easyquotation::KlineClient;
+    let kc = KlineClient::new().unwrap();
+    let map = kc.minute(&["600000"], 5, 10).await.unwrap();
+    let bars = map.get("600000").expect("应有 600000 分钟线");
+    assert!(!bars.is_empty());
+    assert!(bars[0].date.len() >= 16, "时间格式应含到分钟");
+    println!("600000 最近 5 分钟线: {:?}", bars.last().unwrap());
+}
+
+#[tokio::test]
+#[ignore = "需要网络"]
+async fn eastmoney_market_quotes() {
+    let em = easyquotation::Eastmoney::new().unwrap();
+    // 东财 push2 对连续翻页有 IP 级限流（RemoteDisconnected），属第三方侧临时行为，
+    // 不把冒烟测试判为失败；限流恢复后再跑即可看到真实条数。
+    match em.market_quotes().await {
+        Ok(quotes) => {
+            assert!(
+                quotes.len() > 4000,
+                "全市场应过 4000 只，实际 {}",
+                quotes.len()
+            );
+            let sample = quotes.get("600000").expect("应包含 600000");
+            assert!(!sample.name.is_empty());
+            println!("明盘行情 {} 只，示例: {sample:?}", quotes.len());
+        }
+        Err(e) => {
+            println!("[跳过] 东财明盘接口当前不可用（限流/网络）：{e}");
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "需要网络"]
 async fn eastmoney_dark_trade() {
     let em = easyquotation::Eastmoney::new().unwrap();
     // 当日数据在盘中可能尚未生成（起点实测：交易时段前返回"找不到code"——

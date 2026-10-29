@@ -32,6 +32,20 @@ const MAX_PAGES: u32 = 60;
 const FIELD_CODE: &str = "4";
 const FIELD_MAIN_NET_INFLOW: &str = "6";
 
+// ── 明盘行情（push2 / clist）─────────────────────────────────────────────
+const CLIST_URL: &str = "https://push2.eastmoney.com/api/qt/clist/get";
+const QUOTE_REFERER: &str = "https://quote.eastmoney.com/";
+/// 东财大盘接口的固定 ut 令牌（公开常量，Python 版同样硬编码）
+const CLIST_UT: &str = "bd1d9ddb04089700cf9c27f6f7426281";
+/// 每页条数：东财当前对 `pz` 参数强制上限为 100（实测 pz=1000 仍只返回 100），
+/// 故按 100 翻页。注意：stock_monitor 依赖 `pz=1000` 判断翻页终止条件，
+/// 在当前接口行为下每市场只能取到 100 只，属于既有缺陷。
+const CLIST_PAGE_SIZE: usize = 100;
+/// 分页请求的重试次数（东财偶尔会截断连接）
+const CLIST_ATTEMPTS: u32 = 3;
+/// 市场分组：沪市主板+科创板；深市主板+创业板+北交所
+const CLIST_MARKETS: [&str; 2] = ["m:1+t:2,m:1+t:23", "m:0+t:6,m:0+t:80,m:0+t:81"];
+
 /// 暗盘资金记录（typed：仅提炼两端用到的字段；其余整体保留）
 #[derive(Debug, Clone, PartialEq)]
 pub struct DarkTradeRecord {
@@ -57,6 +71,24 @@ pub struct Eastmoney {
     http: Http,
 }
 
+/// 全市场明盘行情单条（东财 `clist` 通道，对应 stock_monitor
+/// `fetch_market_quotes_all`）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarketQuote {
+    /// 6 位代码（`f12`）
+    pub code: String,
+    /// 名称（`f14`）
+    pub name: String,
+    /// 最新价（`f2`），停牌时为 0
+    pub price: f64,
+    /// 涨跌幅 %（`f3`）
+    pub change_pct: f64,
+    /// 成交量（`f5`，单位：手）
+    pub volume: f64,
+    /// 成交额（`f6`，单位：元）
+    pub amount: f64,
+}
+
 impl Eastmoney {
     pub fn new() -> Result<Self> {
         Ok(Self { http: Http::new()? })
@@ -77,10 +109,11 @@ impl Eastmoney {
             );
             let text = self
                 .http
-                .get_text(
+                .get_text_retry(
                     &url,
                     &[("Referer", REFERER), ("User-Agent", USER_AGENT)],
                     CharsetHint::Utf8,
+                    CLIST_ATTEMPTS,
                 )
                 .await?;
             let v: Value = serde_json::from_str(&text)?;
@@ -108,6 +141,82 @@ impl Eastmoney {
             .into_iter()
             .map(|r| (r.code.clone(), r.net_flow_wan()))
             .collect())
+    }
+
+    /// 全市场明盘行情（对应 stock_monitor `fetch_market_quotes_all`）。
+    ///
+    /// 分沪深两个市场分组，每页 100 条翻页（东财强制上限），
+    /// 直到该市场拿满 `data.total` 或返回空页。
+    /// 返回 `{6位代码: MarketQuote}`。停牌股可能 `price = 0`。
+    pub async fn market_quotes(&self) -> Result<HashMap<String, MarketQuote>> {
+        let mut result = HashMap::with_capacity(6000);
+        for fs in CLIST_MARKETS {
+            let mut page: usize = 1;
+            let mut fetched_for_market: usize = 0;
+            loop {
+                let url = format!(
+                    "{CLIST_URL}?pn={page}&pz={CLIST_PAGE_SIZE}&po=1&np=1&ut={CLIST_UT}\
+                     &fltt=2&invt=2&fid=f3&fs={fs}&fields=f12,f14,f2,f3,f5,f6"
+                );
+                let text = self
+                    .http
+                    .get_text_retry(
+                        &url,
+                        &[("Referer", QUOTE_REFERER), ("User-Agent", USER_AGENT)],
+                        CharsetHint::Utf8,
+                        CLIST_ATTEMPTS,
+                    )
+                    .await?;
+                let v: Value = serde_json::from_str(&text)?;
+                let data = &v["data"];
+                let total = data["total"].as_u64().unwrap_or(0) as usize;
+                let Some(diff) = data["diff"].as_array() else {
+                    break;
+                };
+                if diff.is_empty() {
+                    break;
+                }
+                for item in diff {
+                    if let Some(q) = market_quote_from_item(item) {
+                        result.insert(q.code.clone(), q);
+                    }
+                }
+                fetched_for_market += diff.len();
+                if fetched_for_market >= total || diff.len() < CLIST_PAGE_SIZE {
+                    break;
+                }
+                page += 1;
+                if page > 200 {
+                    // 保险丝：单市场理论不超过 2 万条
+                    break;
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+
+fn market_quote_from_item(item: &Value) -> Option<MarketQuote> {
+    let code = item["f12"].as_str()?.trim().to_string();
+    if code.is_empty() {
+        return None;
+    }
+    Some(MarketQuote {
+        code,
+        name: item["f14"].as_str().unwrap_or("").to_string(),
+        price: em_num(&item["f2"]),
+        change_pct: em_num(&item["f3"]),
+        volume: em_num(&item["f5"]),
+        amount: em_num(&item["f6"]),
+    })
+}
+
+/// 东财数值字段可能是数字，也可能是 `"-"`（停牌/无数据）或数字字符串
+fn em_num(v: &Value) -> f64 {
+    match v {
+        Value::Number(n) => n.as_f64().unwrap_or(0.0),
+        Value::String(s) => s.trim().parse::<f64>().unwrap_or(0.0),
+        _ => 0.0,
     }
 }
 

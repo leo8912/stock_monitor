@@ -137,7 +137,52 @@
 - **本地日期**：请求缺省 date 时按 UTC+8 算当天（现墙内用户场景近似，
   需要精确时传显式日期——Python 版本地 `datetime.now()` 等价）
 
-## 十一、对拍计划（下一步）
+## 十一、A 股 K 线（kline.rs，扩展源）
+
+> 非 easyquotation 原生能力；来自 stock_monitor `core/data/market_data_adapter.py`。
+
+| 用途 | URL | 参数 |
+|---|---|---|
+| 复权 K 线 | `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get` | `param={sh600000},day,,,{count},qfq\|hfq` |
+| 不复权 K 线 | `https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/kline` | `param={sh600000},day,,,{count}` |
+| 分钟 K 线 | `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData` | `symbol=sh600000&scale=5&datalen=250` |
+
+- **周期**：`day` / `week` / `month`；**复权**：`qfq`（前）/ `hfq`（后）/ 不复权
+- **返回键名**：复权为 `{qfq|hfq}{period}`（如 `qfqday`），不复权为 `{period}`
+- **行格式**：`[日期, 开, 收, 高, 低, 成交量(手), ...]`（是「开收高低」，
+  不是「开高低收」；第 7 列起可能是 `{}` 对象，统一转字符串存 `extra`）
+- **单位**：腾讯 `volume` = 手，`amount ≈ volume * close * 100`；
+  新浪分钟 `volume` = 股，`amount ≈ volume * close`
+- **新浪分钟需 `Referer: https://finance.sina.com.cn`**
+- **分钟线 `scale`**：5 / 15 / 30 / 60
+
+### ⚠️ 腾讯旧域名已失效（2026-10-29 实测）
+
+旧域名 `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get` 对 **A 股**请求
+返回 `501` + WAF 挑战页，带任何 Referer/UA 都无效。新域名
+`https://proxy.finance.qq.com/ifzqgtimg/...` 返回结构完全一致，本 crate 使用新域名。
+（港股 `hkfqkline` 两个域名仍都可用，见第十节。）
+
+## 十二、东财明盘行情（eastmoney.rs 扩展成员）
+
+- **端点**：`https://push2.eastmoney.com/api/qt/clist/get`
+- **请求头**：`Referer: https://quote.eastmoney.com/`
+- **固定参数**：`ut=bd1d9ddb04089700cf9c27f6f7426281&po=1&np=1&fltt=2&invt=2&fid=f3`
+- **市场分组**：沪 `m:1+t:2,m:1+t:23`；深 `m:0+t:6,m:0+t:80,m:0+t:81`
+- **字段**：`f12`=代码 `f14`=名称 `f2`=最新价 `f3`=涨跌幅% `f5`=成交量(手) `f6`=成交额(元)
+- **`data.total`**：沪约 2468、深约 3000+，合计 5400+ 只
+
+### ⚠️ 两个坑（实测）
+
+1. **`pz` 参数已失效**：传 `pz=1000` 仍只返回 **100 条**。必须按 100 翻页，
+   直到该市场累计条数达到 `data.total`。stock_monitor 原实现用
+   `if len(records) < pz: break` 判断终止，在当前行为下**每市场只能取到 100 只**
+   （既有缺陷，本 crate 已修正）。
+2. **连续翻页会触发 IP 级限流**：快速翻 15+ 页后出现 `RemoteDisconnected`，
+   严重时连第 1 页也被拒。本 crate 加了重试（3 次，200/400ms 退避），
+   但持续限流仍需等待恢复。冒烟测试对这种第三方限流会打印「跳过」而不是判失败。
+
+## 十三、对拍计划（下一步）
 
 1. `cargo test -- --ignored` 联网冒烟（sina/tencent/hk/daykline/eastmoney 五通道）
 2. **确定性离线对拍**：`scripts/capture_raw.py` 抓一份原始响应，

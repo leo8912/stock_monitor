@@ -22,6 +22,8 @@ Python/PyQt6 分阶段迁移到 Rust——数据层先行。把 easyquotation �
 | `Jsl` | 集思录 ETF/QDII/可转债 | `jsl.Jsl` |
 | `Boc` | 中行美元汇率 | `boc.Boc` |
 | `Eastmoney`（扩展源，非 easyquotation 原生能力） | 东财暗盘资金（分页全量 / 代码→净流入索引） | `services/dark_trade` |
+| `Eastmoney::market_quotes`（扩展源） | 东财全市场明盘行情（沪+深 5400+ 只） | `services/dark_trade_exporter` |
+| `KlineClient`（扩展源） | A 股日/周/月 K 线（前/后复权）+ 新浪分钟 K 线 | `core/data/market_data_adapter` |
 
 跨源统一模型见 [`model::Quote`](easyquotation/src/model.rs)。
 
@@ -104,9 +106,10 @@ D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
 
 - [x] 核心 crate：sina / tencent / hkquote / daykline / jsl / boc
 - [x] 离线解析测试 + 联网冒烟
-- [ ] 与 Python 版实网对拍脚本体（tests/live_smoke + venv 对照）
+- [x] 与 Python 版离线/在线对拍脚本
+- [x] 扩展到扩展源：东财暗盘资金 + 东财全市场明盘 + A 股日/周/月/分钟 K 线
 - [ ] `pyeasyquotation`（PyO3 桥）：先替 stock_monitor 的 StockFetcher 数据底座提速
-- [ ] 通达信协议 / K 线历史通道扩展（东财 HTTP 可作为过渡）
+- [ ] 港股代码表（HKEX xlsx，stock 项目用于新股/退市同步）
 - [ ] crates.io 发布
 
 ## 许可

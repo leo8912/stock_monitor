@@ -75,36 +75,10 @@ pub fn parse_daykline_response(text: &str) -> Option<Vec<KlineBar>> {
         let Some(fields) = row.as_array() else {
             continue;
         };
-        let Ok(bar) = kline_from_row(fields) else {
+        let Some(bar) = KlineBar::from_row(fields) else {
             continue;
         };
         bars.push(bar);
     }
     Some(bars)
-}
-
-fn kline_from_row(row: &[Value]) -> std::result::Result<KlineBar, ()> {
-    // 注意：`?` 不能放在此层闭包内部（闭包返回类型不是 Result），
-    // 这里用显式返回 Result 的局部函数式闭包处理
-    let need = |i: usize| -> std::result::Result<&str, ()> {
-        row.get(i).and_then(Value::as_str).ok_or(())
-    };
-    let num =
-        |i: usize| -> std::result::Result<f64, ()> { need(i)?.parse::<f64>().map_err(|_| ()) };
-    Ok(KlineBar {
-        date: need(0)?.to_string(),
-        open: num(1)?,
-        close: num(2)?,
-        high: num(3)?,
-        low: num(4)?,
-        volume: num(5)?,
-        extra: row
-            .iter()
-            .skip(6)
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
-            .collect(),
-    })
 }
