@@ -58,6 +58,34 @@ cargo clippy --all-targets -- -D warnings
 cargo test -- --ignored # 联网冒烟（需可达新浪/腾讯通道）
 ```
 
+## 与 Python 版对拍
+
+两套对拍脚本，**建议优先用离线版**（无时间差干扰）：
+
+```sh
+# 1) 确定性对拍：同一份原始响应，两个解析器逐字段比对（容差 1e-9）
+D:\code\stock\.venv\Scripts\python.exe scripts\capture_raw.py
+D:\code\stock\.venv\Scripts\python.exe scripts\parity_offline.py --source sina
+D:\code\stock\.venv\Scripts\python.exe scripts\parity_offline.py --source tencent
+D:\code\stock\.venv\Scripts\python.exe scripts\parity_offline.py --source hk
+
+# 2) 在线对拍：Rust 先导出 JSONL，再让 Python 现抓同标的比对（有行情跳动误差）
+cargo run --release --example dump -- --source sina --codes 600000,000559 > out/sina.jsonl
+D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
+  --codes 600000,000559 --rust out/sina.jsonl
+```
+
+实测结果（2026-10-29，盘中）：
+
+| 源 | 标的 | 结果 |
+|---|---|---|
+| sina | 600000 浦发银行、000559 万向钱潮、600879 航天电子、sh000001 上证指数 | 4/4 严格一致 |
+| tencent | 同上（含指数，87 字段响应） | 4/4 严格一致 |
+| hkquote | 01810 小米集团-W、00700 腾讯控股 | 2/2 严格一致 |
+
+> 注意：PowerShell 传参时 `000559` 会被折成 `559`，务必加引号
+> （`--codes "600000,000559"`）。
+
 ## 兼容性与有意偏差
 
 以 Python 版为真源逐文件还原，但以下差异为**有意为之、已在

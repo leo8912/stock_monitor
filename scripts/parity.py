@@ -21,7 +21,7 @@ KEYS = {
     "sina": ("now", "open", "close", "high", "low"),
     "tencent": ("now", "open", "close", "high", "low"),
     "hk": ("price", "openPrice", "lastPrice", "high", "low"),
-)
+}
 
 
 def to_f(v):
@@ -69,7 +69,7 @@ def load_python(source, codes):
 
 def load_rust(path):
     out = {}
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, "r", encoding="utf-8-sig") as f:
         for line in f:
             line = line.strip()
             if not line:
@@ -124,7 +124,7 @@ def main():
     if failures:
         print(f"对拍结果：{len(codes) - len(failures)}/{len(codes)} 一致，{len(failures)} 个失败代码")
         sys.exit(1)
-    print("对拍结果：全部核心字段一致 ✔")
+    print("对拍结果：全部核心字段一致")
 
 
 if __name__ == "__main__":

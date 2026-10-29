@@ -139,8 +139,19 @@
 
 ## 十一、对拍计划（下一步）
 
-1. `cargo test -- --ignored` 联网冒烟（sina/tencent/hk/daykline 四通道）
-2. 用 stock 项目 `.venv` 里的真实 easyquotation 同标的同时点取样，
-   与 Rust 结果做字段级 diff（误差容忍：±1 个最小报价单位 / 字符编码差异）
-3. 对拍通过后，写 PyO3 桥 `pyeasyquotation`，替换 stock 项目的 StockFetcher
+1. `cargo test -- --ignored` 联网冒烟（sina/tencent/hk/daykline/eastmoney 五通道）
+2. **确定性离线对拍**：`scripts/capture_raw.py` 抓一份原始响应，
+   `scripts/parity_offline.py` 把同一份文本同时交给 Python 版与 Rust 版解析器，
+   逐字段严格比对（容差 1e-9）——已实现，实测 sina/tencent 各 4/4、hk 2/2 一致
+3. 在线对拍：`examples/dump` 导出 JSONL + `scripts/parity.py` 现抓比对
+   （受两次抓取间的行情跳动影响，用于补充验证）
+4. 对拍通过后，写 PyO3 桥 `pyeasyquotation`，替换 stock 项目的 StockFetcher
    数据底座，实盘运行观察
+
+### 已知语义坑（对拍时注意）
+
+- **指数代码撞车**：`sh000001`（上证指数）与 `000001`（平安银行）在**不带前缀**时
+  都归一成 `000001`，Python 版同样如此。需要并存时请用 `prefix=true` 或
+  分开两次调用。
+- **PowerShell 参数折零**：命令行传 `000559` 会被 PowerShell 当作数字变成 `559`，
+  脚本调用务必加引号。

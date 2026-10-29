@@ -10,3 +10,7 @@
 # OS
 .DS_Store
 Thumbs.db
+
+# 对拍产物（原始响应 / dump 输出）
+/out
+*.jsonl
