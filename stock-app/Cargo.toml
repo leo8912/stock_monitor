@@ -1,0 +1,19 @@
+[package]
+name = "stock-app"
+version = "0.1.0"
+edition = "2021"
+description = "股票监控 GUI 原型（egui/eframe）：真实行情 + 涨跌着色 + 定时刷新"
+license = "MIT"
+
+[[bin]]
+name = "stock-app"
+path = "src/main.rs"
+
+[dependencies]
+easyquotation = { path = "../easyquotation" }
+stock-core = { path = "../stock-core" }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.37"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

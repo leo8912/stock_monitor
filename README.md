@@ -59,6 +59,12 @@ async fn main() -> easyquotation::Result<()> {
 | `easyquotation` | 数据源：sina / tencent / hkquote / daykline / jsl / boc + 东财、A股K线扩展源 |
 | `pyeasyquotation` | PyO3 桥：drop-in 替换 Python 版 easyquotation |
 | `stock-core` | 业务层：涨跌颜色/封单/大单/暗盘统计 + SQLite 持久化（schema 与 Python 版一致） |
+| `stock-app` | **GUI 原型**（egui/eframe）：自选股表格、涨跌着色、封单、暗盘、定时刷新 |
+
+```sh
+cargo run -p stock-app              # 打开窗口
+cargo run -p stock-app -- --once    # 无界面取一次数据，命令行打印（验证数据链路）
+```
 
 ```rust
 use stock_core::{price_info, seal_info, StockStore, SealInputs};
