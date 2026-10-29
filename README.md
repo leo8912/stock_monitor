@@ -52,6 +52,31 @@ async fn main() -> easyquotation::Result<()> {
 }
 ```
 
+## workspace 结构
+
+| crate | 定位 |
+|---|---|
+| `easyquotation` | 数据源：sina / tencent / hkquote / daykline / jsl / boc + 东财、A股K线扩展源 |
+| `pyeasyquotation` | PyO3 桥：drop-in 替换 Python 版 easyquotation |
+| `stock-core` | 业务层：涨跌颜色/封单/大单/暗盘统计 + SQLite 持久化（schema 与 Python 版一致） |
+
+```rust
+use stock_core::{price_info, seal_info, StockStore, SealInputs};
+
+let row = price_info(Some(11.0), Some(10.0)).unwrap();
+assert_eq!(row.change, "+10.00%");
+assert_eq!(row.color, stock_core::calc::colors::UP_LIMIT);
+
+let (vol, kind) = seal_info(&SealInputs {
+    now: 11.0, high: 11.0, low: 10.0, bid1: 11.0, ask1: 0.0,
+    bid1_volume: 250_000.0, ask1_volume: 0.0,
+});
+assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
+```
+
+`stock-core` 的 SQLite 表结构与 stock_monitor 的 `stocks.db` **逐字一致**
+（含 `quant_alerts_log` / `wave_predictions`），可直接打开已有库文件。
+
 ## Python 桥（pyeasyquotation）
 
 把本 crate 暴露成 **drop-in 可替换 Python 版 easyquotation** 的扩展模块，
@@ -80,6 +105,17 @@ cargo test -- --ignored # 联网冒烟（需可达新浪/腾讯通道）
 ```
 
 ## 与 Python 版对拍
+
+业务计算与持久化另有两套对拍（直接调用 stock_monitor 的真实实现，而非另抄一遍）：
+
+```powershell
+# 业务计算：228 组行计算 + 13 组代码清理 + 3 组交易日历
+& D:\code\stock\.venv\Scripts\python.exe scripts\parity_calc.py
+
+# 数据库：Rust 只读打开 stock_monitor 的生产 stocks.db，逐字段比对
+& D:\code\stock\.venv\Scripts\python.exe scripts\parity_db.py
+```
+
 
 两套对拍脚本，**建议优先用离线版**（无时间差干扰）：
 
