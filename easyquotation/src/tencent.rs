@@ -16,6 +16,9 @@ use crate::model::TencentQuote;
 
 pub const MAX_NUM: usize = 60;
 
+/// 单批请求的重试次数
+const FETCH_ATTEMPTS: u32 = 3;
+
 const STOCK_API: &str = "http://qt.gtimg.cn/q=";
 
 /// 腾讯免费行情获取
@@ -72,9 +75,15 @@ impl Tencent {
     }
 }
 
+/// 单批请求（带重试，见 sina::FETCH_ATTEMPTS 的说明）
 async fn fetch_batch(http: &Http, batch: &str) -> Result<String> {
-    http.get_text(&format!("{STOCK_API}{batch}"), &[], CharsetHint::Gbk)
-        .await
+    http.get_text_retry(
+        &format!("{STOCK_API}{batch}"),
+        &[],
+        CharsetHint::Gbk,
+        FETCH_ATTEMPTS,
+    )
+    .await
 }
 
 /// 解析腾讯行情文本（对应 Python 版 `format_response_data`）。

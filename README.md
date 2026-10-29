@@ -52,6 +52,25 @@ async fn main() -> easyquotation::Result<()> {
 }
 ```
 
+## Python 桥（pyeasyquotation）
+
+把本 crate 暴露成 **drop-in 可替换 Python 版 easyquotation** 的扩展模块，
+用于把 stock_monitor 的数据底座切到 Rust（业务代码几乎零改动）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build_bridge.ps1
+& D:\code\stock\.venv\Scripts\python.exe scripts\verify_bridge.py   # 兼容性
+& D:\code\stock\.venv\Scripts\python.exe scripts\bench_bridge.py    # 性能
+```
+
+```python
+import pyeasyquotation as easyquotation   # 换这一行即可
+rows = easyquotation.use("sina").stocks(["600000"], prefix=True)
+```
+
+返回字典的键名/单位/类型与 Python 版完全一致（含腾讯中文键、`datetime` 对象、
+港股驼峰键）。详见 [docs/pyo3-bridge.md](docs/pyo3-bridge.md)。
+
 ## 开发
 
 ```sh
@@ -108,7 +127,9 @@ D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
 - [x] 离线解析测试 + 联网冒烟
 - [x] 与 Python 版离线/在线对拍脚本
 - [x] 扩展到扩展源：东财暗盘资金 + 东财全市场明盘 + A 股日/周/月/分钟 K 线
-- [ ] `pyeasyquotation`（PyO3 桥）：先替 stock_monitor 的 StockFetcher 数据底座提速
+- [x] `pyeasyquotation`（PyO3 桥）：可 drop-in 替换 Python 版 easyquotation
+- [ ] stock_monitor 切换数据底座并实盘观察
+- [ ] 数据持久化（SQLite）与业务计算层迁到 Rust
 - [ ] 港股代码表（HKEX xlsx，stock 项目用于新股/退市同步）
 - [ ] crates.io 发布
 

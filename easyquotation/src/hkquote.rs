@@ -19,6 +19,9 @@ use crate::model::HkQuote;
 
 pub const MAX_NUM: usize = 800;
 
+/// 单只请求的重试次数
+const FETCH_ATTEMPTS: u32 = 3;
+
 const STOCK_API: &str = "http://sqt.gtimg.cn/utf8/q=";
 
 #[derive(Debug, Clone)]
@@ -43,9 +46,15 @@ impl HkStockClient {
         Ok(parse_hk_response(&joined, prefix))
     }
 
+    /// 单只港股请求（带重试）
     async fn fetch_one(&self, param: &str) -> Result<String> {
         self.http
-            .get_text(&format!("{STOCK_API}{param}"), &[], CharsetHint::Utf8)
+            .get_text_retry(
+                &format!("{STOCK_API}{param}"),
+                &[],
+                CharsetHint::Utf8,
+                FETCH_ATTEMPTS,
+            )
             .await
     }
 }

@@ -14,3 +14,12 @@ Thumbs.db
 # 对拍产物（原始响应 / dump 输出）
 /out
 *.jsonl
+
+# Python 扩展构建产物（由 scripts/build_bridge.ps1 生成）
+/python/*.pyd
+/python/*.dll
+*.pyd
+
+# 临时日志
+/*.txt
+!py_keys.txt

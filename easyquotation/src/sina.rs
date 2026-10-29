@@ -20,6 +20,9 @@ use crate::model::SinaQuote;
 
 pub const MAX_NUM: usize = 800;
 
+/// 单批请求的重试次数（新浪高频请求会偶发断连）
+const FETCH_ATTEMPTS: u32 = 3;
+
 const STOCK_API: &str = "http://hq.sinajs.cn/rn={ts}&list=";
 const REFERER: &str = "http://finance.sina.com.cn/";
 
@@ -92,11 +95,15 @@ impl Sina {
     }
 }
 
-/// 单批次行情请求（每批一个 URL）
+/// 单批次行情请求（每批一个 URL）。
+///
+/// 带 3 次重试：新浪在高频请求下会偶发 `RemoteDisconnected`，
+/// Python 版此时会直接抛异常导致整批数据丢失。
 async fn fetch_batch(http: &Http, batch: &str) -> Result<String> {
     let url = STOCK_API.replace("{ts}", &epoch_ms().to_string()) + batch;
     let extra_headers: &[(&str, &str)] = &[("Referer", REFERER)];
-    http.get_text(&url, extra_headers, CharsetHint::Gbk).await
+    http.get_text_retry(&url, extra_headers, CharsetHint::Gbk, FETCH_ATTEMPTS)
+        .await
 }
 
 /// 解析新浪行情文本（对应 Python 版 `format_response_data`）。
