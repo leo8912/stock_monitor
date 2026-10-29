@@ -1,0 +1,87 @@
+# easyquotation-rs
+
+[shidenggui/easyquotation](https://github.com/shidenggui/easyquotation)（MIT）的
+**Rust 移植版**：免登录抓取 A 股（新浪/腾讯通道）、港股、集思录、腾讯日 K 线等
+免费行情数据。
+
+## 背景
+
+[stock_monitor](https://github.com/)（A 股实时行情监控桌面工具）正在从
+Python/PyQt6 分阶段迁移到 Rust——数据层先行。把 easyquotation 原样移植
+（字段语义、批量策略一致），可以做逐项对拍，替换 Python 数据底座后
+整个程序不再需要内置 Python 运行时。
+
+## 当前能力
+
+| 源 | 内容 | 对应 Python 类 |
+|---|---|---|
+| `Sina` / `use_source("sina")` | A 股实时行情 + 全市场快照（约 5600 只，800/批并发） | `sina.Sina` |
+| `Tencent` / `use_source("tencent")` / `use_source("qq")` | A 股/指数实时备用（60/批） | `tencent.Tencent` |
+| `HkStockClient` / `use_source("hkquote")` | 港股实时行情 | `hkquote.HKQuote` |
+| `DayKline` | 港股日 K 线（前复权） | `daykline.DayKline` |
+| `Jsl` | 集思录 ETF/QDII/可转债 | `jsl.Jsl` |
+| `Boc` | 中行美元汇率 | `boc.Boc` |
+| `Eastmoney`（扩展源，非 easyquotation 原生能力） | 东财暗盘资金（分页全量 / 代码→净流入索引） | `services/dark_trade` |
+
+跨源统一模型见 [`model::Quote`](easyquotation/src/model.rs)。
+
+## 快速开始
+
+```toml
+[dependencies]
+easyquotation = "0.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
+
+```rust
+use easyquotation::{use_source, Sina};
+
+#[tokio::main]
+async fn main() -> easyquotation::Result<()> {
+    // 指定代码实时行情
+    let rows = Sina::new()?.real(&["600000", "600519"], false).await?;
+    println!("{:?}", rows["600000"]);
+
+    // 全市场快照（约 5600 只）
+    let qt = use_source("sina")?;
+    let snapshot = qt.market_snapshot(false).await?;
+    println!("全市场 {} 只", snapshot.len());
+    Ok(())
+}
+```
+
+## 开发
+
+```sh
+cargo test              # 离线解析测试（不访问网络）
+cargo clippy --all-targets -- -D warnings
+cargo test -- --ignored # 联网冒烟（需可达新浪/腾讯通道）
+```
+
+## 兼容性与有意偏差
+
+以 Python 版为真源逐文件还原，但以下差异为**有意为之、已在
+[docs/endpoint-contract.md](docs/endpoint-contract.md) 记案**：
+
+1. **字段解析更健壮**：腾讯/港股源里 Python `float()` 失败会中断整批调用；
+   Rust 版核心字段失败仅跳过该记录，可选字段（PE/市值/量比等）置 `None`。
+2. **名称空格保留**：新浪源 Python 版对聚合文本整体去空格（名称里的空格被吃掉）；
+   Rust 版仅名称字段去空格。
+3. **方法面收窄**：港股 `market_snapshot()`（Python 版对港股本就无效的调用）
+   不再提供，主路径为 `real(codes)`。
+4. **统一模型**：新增 `model::Quote` 统一模型与跨源 `From` 转换（增值部分），
+   各源原生结构亦保留。
+
+## Roadmap
+
+- [x] 核心 crate：sina / tencent / hkquote / daykline / jsl / boc
+- [x] 离线解析测试 + 联网冒烟
+- [ ] 与 Python 版实网对拍脚本体（tests/live_smoke + venv 对照）
+- [ ] `pyeasyquotation`（PyO3 桥）：先替 stock_monitor 的 StockFetcher 数据底座提速
+- [ ] 通达信协议 / K 线历史通道扩展（东财 HTTP 可作为过渡）
+- [ ] crates.io 发布
+
+## 许可
+
+MIT。原始 Python 实现归功于 shidenggui，版权声明见 [LICENSE](LICENSE)。
+内置股票代码表副本自 easyquotation。

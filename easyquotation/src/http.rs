@@ -1,0 +1,117 @@
+//! 极简 HTTP 层：共享连接池客户端 + 按源指定的字符集解码响应。
+//!
+//! Python 版（requests 库）会依据响应头自动选择编码，这里显式传入字符集
+//! 提示（CharsetHint），优先使用响应声明的 charset，否则回落到提示值。
+
+use std::time::Duration;
+
+use encoding_rs::GB18030;
+use reqwest::{Client, Response};
+
+use crate::error::{Error, Result};
+
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 \
+     (KHTML, like Gecko) Chrome/54.0.2840.100 Safari/537.36";
+
+/// 默认请求超时（秒）
+pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
+
+/// 响应解码字符集提示
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharsetHint {
+    Utf8,
+    Gbk,
+}
+
+impl CharsetHint {
+    fn decode(self, bytes: &[u8]) -> String {
+        match self {
+            Self::Utf8 => String::from_utf8_lossy(bytes).into_owned(),
+            Self::Gbk => {
+                // 新浪/腾讯通道实际声明 GB18030（GBK 超集），用 GB18030 解码更准
+                let (s, _, _) = GB18030.decode(bytes);
+                s.into_owned()
+            }
+        }
+    }
+}
+
+/// 共享请求客户端
+#[derive(Debug, Clone)]
+pub struct Http {
+    client: Client,
+}
+
+impl Http {
+    pub fn new() -> Result<Self> {
+        let client = Client::builder()
+            .user_agent(DEFAULT_USER_AGENT)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .gzip(true)
+            .deflate(true)
+            .build()?;
+        Ok(Self { client })
+    }
+
+    /// GET 请求并把响应解码为文本。
+    ///
+    /// `extra_headers` 会追加在客户端默认头之上（如新浪要求的 Referer）。
+    pub async fn get_text(
+        &self,
+        url: &str,
+        extra_headers: &[(&str, &str)],
+        hint: CharsetHint,
+    ) -> Result<String> {
+        let resp = self
+            .client
+            .get(url)
+            .headers(tuples_to_headers(extra_headers)?)
+            .send()
+            .await?
+            .error_for_status()?;
+
+        let charset = declared_charset(&resp).unwrap_or(hint);
+        let bytes = resp.bytes().await?;
+        Ok(charset.decode(bytes.as_ref()))
+    }
+
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+}
+
+fn tuples_to_headers(headers: &[(&str, &str)]) -> Result<reqwest::header::HeaderMap> {
+    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+
+    let mut map = HeaderMap::new();
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| Error::Parse(format!("无效 HTTP 头名 {k}: {e}")))?;
+        let value = HeaderValue::from_str(v)
+            .map_err(|e| Error::Parse(format!("无效 HTTP 头值 {k}: {e}")))?;
+        map.insert(name, value);
+    }
+    Ok(map)
+}
+
+/// 从响应头 Content-Type 中解析 charset（例如 "text/html; charset=GBK"）
+fn declared_charset(resp: &Response) -> Option<CharsetHint> {
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)?
+        .to_str()
+        .ok()?;
+    for part in ct.split(';') {
+        let part = part.trim();
+        let Some(value) = part.strip_prefix("charset=") else {
+            continue;
+        };
+        return match value.trim_matches('"').to_ascii_lowercase().as_str() {
+            "utf-8" | "utf8" => Some(CharsetHint::Utf8),
+            "gbk" | "gb2312" | "gb18030" => Some(CharsetHint::Gbk),
+            _ => None,
+        };
+    }
+    None
+}
