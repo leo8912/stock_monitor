@@ -59,12 +59,26 @@ async fn main() -> easyquotation::Result<()> {
 | `easyquotation` | 数据源：sina / tencent / hkquote / daykline / jsl / boc + 东财、A股K线扩展源 |
 | `pyeasyquotation` | PyO3 桥：drop-in 替换 Python 版 easyquotation |
 | `stock-core` | 业务层：涨跌颜色/封单/大单/暗盘统计 + SQLite 持久化（schema 与 Python 版一致） |
-| `stock-app` | **GUI 原型**（egui/eframe）：自选股表格、涨跌着色、封单、暗盘、定时刷新 |
+| `stock-app` | **GUI 复刻**（egui/eframe）：按 stock_monitor 主界面 1:1 还原 |
+
+![stock-app](docs/stock-app-screenshot.png)
 
 ```sh
 cargo run -p stock-app              # 打开窗口
 cargo run -p stock-app -- --once    # 无界面取一次数据，命令行打印（验证数据链路）
 ```
+
+与 PyQt 主窗口的对齐参数（实测自 `scripts/dev/measure_main_window.py`）：
+
+| 项 | 值 |
+|---|---|
+| 窗口 | 无边框 + 置顶 + 半透明，宽 = 各列之和 + 5 |
+| 背景 | `#1e1e1e`，alpha = 128 + 127 × 透明度/100 |
+| 顶部状态条 | 3px，红(上涨)-灰(平盘)-绿(下跌) 按家数比例渐变 |
+| 行高 / 字体 | 30px / 13px 微软雅黑 Bold |
+| 列宽 | 名称 90、价格 66、涨跌幅 70、(封单 70)、暗盘 78 |
+| 暗盘列 | `+2.0亿 / -6014万 / --`，按连续流入(出)天数换色 |
+| 封板行 | 涨停底色 `#ffecec`，跌停 `#e8f5e9` |
 
 ```rust
 use stock_core::{price_info, seal_info, StockStore, SealInputs};

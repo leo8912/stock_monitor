@@ -49,11 +49,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return run_once(&codes);
     }
 
+    // 与 stock_monitor 主窗口一致：无边框 + 置顶 + 半透明
+    let (w, h) = model::window_size(codes.len().max(1), false);
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1180.0, 560.0])
-            .with_min_inner_size([780.0, 320.0])
-            .with_title("股票监控 · Rust 原型"),
+            .with_inner_size([w, h])
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            // 必须允许 resize：DPI 变化后需要用 InnerSize 校正窗口物理尺寸
+            // （设成 false 时 winit 会忽略程序的尺寸请求，窗口会停留在初始大小）
+            .with_resizable(true)
+            .with_title("A股行情监控"),
         ..Default::default()
     };
     eframe::run_native(
@@ -74,26 +81,41 @@ fn run_once(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let (dark, dark_date) = rt.block_on(model::fetch_dark_index());
     let snapshot = rt.block_on(model::fetch(codes, &dark));
 
-    println!(
-        "{:<10} {:<12} {:>10} {:>9} {:>10} {:>10} {:>9}",
-        "代码", "名称", "现价", "涨跌幅", "昨收", "成交量(万手)", "封单"
-    );
+    // 与主窗口一致的列：名称 / 价格 / 涨跌幅 / (封单) / 暗盘流
+    let header = if snapshot.has_seal {
+        format!(
+            "{:<12}{:>10}{:>10}{:>10}{:>12}",
+            "名称", "价格", "涨跌幅", "封单", "暗盘流"
+        )
+    } else {
+        format!(
+            "{:<12}{:>10}{:>10}{:>12}",
+            "名称", "价格", "涨跌幅", "暗盘流"
+        )
+    };
+    println!("{header}");
     for row in &snapshot.rows {
-        println!(
-            "{:<10} {:<12} {:>10} {:>9} {:>10} {:>10} {:>9}",
-            row.code,
-            row.name,
-            row.price_text,
-            row.change_text,
-            format!("{:.2}", row.close),
-            format!("{:.1}", row.volume_hand / 10_000.0),
-            if row.seal.is_empty() {
-                "—".into()
-            } else {
-                row.seal.clone()
-            },
-        );
+        let name = row.name_text.trim();
+        if snapshot.has_seal {
+            println!(
+                "{:<12}{:>10}{:>10}{:>10}{:>12}",
+                name,
+                row.price_text,
+                row.change_text,
+                row.seal_text.trim(),
+                row.dark_text.trim()
+            );
+        } else {
+            println!(
+                "{:<12}{:>10}{:>10}{:>12}",
+                name,
+                row.price_text,
+                row.change_text,
+                row.dark_text.trim()
+            );
+        }
     }
+    let b = snapshot.breadth;
     println!(
         "\n{} 只 · 耗时 {} ms · 暗盘日期 {} · 暗盘 {} 条",
         snapshot.rows.len(),
@@ -101,6 +123,12 @@ fn run_once(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         dark_date.as_deref().unwrap_or("未取到"),
         dark.len()
     );
+    if b.total > 0 {
+        println!(
+            "涨跌家数：上涨 {} / 平盘 {} / 下跌 {} / 总计 {}",
+            b.up, b.flat, b.down, b.total
+        );
+    }
     for e in &snapshot.errors {
         eprintln!("[错误] {e}");
     }
