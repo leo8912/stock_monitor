@@ -6,6 +6,18 @@ on:
   pull_request:
 
 jobs:
+  # 键名契约静态门禁：不联网、不编译、不装 easyquotation，
+  # 只比对 py_keys.txt（Python 真源快照）与 PyO3 桥的 set_item 字面量。
+  # 可拦住「真源漏导出 / 桥少一个键 / 恒 float 字段被 Option 化」这类静默回归。
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python scripts/check_contract.py
+
   test:
     runs-on: windows-latest
     steps:
@@ -16,8 +28,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      - name: 联网冒烟（可选，不在 PR 必跑列）
+      # pyeasyquotation 是 PyO3 extension-module：Windows 下不链接 python3.lib，
+      # 为 cdylib 生成 test harness 会 LNK2019。单元测试排除它，单独做 build 检查。
+      - run: cargo test --workspace --exclude pyeasyquotation
+      - run: cargo build -p pyeasyquotation --release
+      - name: 联网冒烟（仅 push；第三方限流不设门禁，告警输出保留在日志）
         if: ${{ github.event_name == 'push' }}
         run: cargo test --test live_smoke -- --ignored --nocapture
         continue-on-error: true

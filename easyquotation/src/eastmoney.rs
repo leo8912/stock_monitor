@@ -220,7 +220,8 @@ fn em_num(v: &Value) -> f64 {
     }
 }
 
-/// `{代码: 记录}` 的轻量去重封装（同代码多条时保留首条，与字典语义一致）
+/// `{代码: 记录}` 的轻量去重封装（同代码多条时**保留末条**，
+/// 与 Python 版 `dict[code] = record` 的后写覆盖语义一致）
 pub fn dark_trade_records_index(records: Vec<DarkTradeRecord>) -> HashMap<String, DarkTradeRecord> {
     records.into_iter().map(|r| (r.code.clone(), r)).collect()
 }
@@ -301,5 +302,16 @@ mod tests {
     fn record_skips_empty_code() {
         let raw: Value = serde_json::json!({"4": "", "6": 1.0});
         assert!(dark_trade_from_record(&raw).is_none());
+    }
+
+    #[test]
+    fn record_index_keeps_last_duplicate() {
+        let first =
+            dark_trade_from_record(&serde_json::json!({"4": "600519", "6": 10000.0})).unwrap();
+        let last =
+            dark_trade_from_record(&serde_json::json!({"4": "600519", "6": 20000.0})).unwrap();
+        let idx = dark_trade_records_index(vec![first, last.clone()]);
+        assert_eq!(idx.len(), 1);
+        assert_eq!(idx.get("600519"), Some(&last));
     }
 }

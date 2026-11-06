@@ -8,10 +8,16 @@
 //! - 暗盘流：`+2.0亿` / `-6014万` / `--`，按连续流入/流出天数换色
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::time::Instant;
 
 use easyquotation::{HkStockClient, Tencent};
-use stock_core::{calc, seal_info, SealInputs, SealKind};
+use stock_core::{calc, seal_info, SealInputs, SealKind, StockRecord};
+
+// 阶段 3 新增取数类型（既有 2 行 import 一行不改；H6：stock-app 不命名 rusqlite 类型）
+use easyquotation::{
+    Adjust, DarkTradeRecord, Eastmoney, KlineBar, KlineClient, MarketQuote, Period,
+};
 
 // ── 与 Python 版一致的 UI 常量 ──────────────────────────────
 pub const ROW_HEIGHT: f32 = 30.0;
@@ -84,7 +90,11 @@ pub struct Snapshot {
     pub errors: Vec<String>,
 }
 
-/// 规范化用户输入（`600519` / `sz000559` / `hk00700`）
+/// 规范化用户输入（`600519` / `sh600519` / `sz000559` / `hk00700`）
+///
+/// 显式带 `sh` / `sz` / `bj` / `zz` 前缀时**保留该前缀**：
+/// `sh000001`（上证指数）与 `sz000001`（平安银行）的 6 位数字相同，
+/// 若丢掉前缀再交给 `with_market_prefix` 推断，上证指数会被误判成深市个股。
 pub fn normalize_code(input: &str) -> Option<String> {
     let s = input.trim();
     if s.is_empty() {
@@ -98,11 +108,17 @@ pub fn normalize_code(input: &str) -> Option<String> {
         }
         return Some(format!("hk{:0>5}", digits));
     }
-    let digits: String = s
-        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .collect();
+    // 显式市场前缀优先，避免指数/个股代码撞车
+    for market in ["sh", "sz", "bj", "zz"] {
+        if let Some(rest) = lower.strip_prefix(market) {
+            let digits: String = rest.chars().filter(|c| c.is_ascii_digit()).collect();
+            if digits.len() != 6 {
+                return None;
+            }
+            return Some(format!("{market}{digits}"));
+        }
+    }
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
     if digits.len() != 6 {
         return None;
     }
@@ -227,11 +243,19 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
 }
 
 /// 全市场涨跌家数（口径与 `market_worker._calculate_stats` 一致）
-pub async fn fetch_breadth() -> Option<Breadth> {
+///
+/// 同一次全市场快照顺带产出股票目录记录，供 `StockStore` 落库后做代码/名称
+/// 搜索，避免为建目录再发一次 5600 只的请求。这里用 `prefix=true` 取带市场
+/// 前缀的键，保证 `sh000001`（上证指数）不会与 `sz000001`（平安银行）撞车。
+pub async fn fetch_breadth() -> Option<(Breadth, Vec<StockRecord>)> {
     let sina = easyquotation::Sina::new().ok()?;
-    let map = sina.market_snapshot(false).await.ok()?;
+    let map = sina.market_snapshot(true).await.ok()?;
     let mut b = Breadth::default();
-    for q in map.values() {
+    let mut records = Vec::with_capacity(map.len());
+    for (code, q) in &map {
+        if !q.name.is_empty() {
+            records.push(StockRecord::new(code.clone(), q.name.clone()));
+        }
         // 跳过指数类聚合行
         if q.name.contains("指数") {
             continue;
@@ -249,55 +273,125 @@ pub async fn fetch_breadth() -> Option<Breadth> {
         }
         b.total += 1;
     }
-    Some(b)
+    Some((b, records))
 }
 
 /// 取暗盘索引：今天 + 前 2 个交易日 → `(净流入, 连续天数)`
 ///
-/// 连续天数规则与 `dark_trade/service.py::_fetch_history_and_update` 一致：
-/// 从今天往前数，连续同向的天数；流出为负数（最多 -3）。
+/// 连续天数计算已下沉到 `stock_core::consecutive_flow_index`，与
+/// `compute_dark_trade_stats` 共用同一份历史数据结构，消除重复实现。
 pub async fn fetch_dark_index() -> (DarkIndex, Option<String>) {
-    let Ok(em) = easyquotation::Eastmoney::new() else {
-        return (HashMap::new(), None);
-    };
     let dates = stock_core::recent_trade_dates_now(3);
     if dates.is_empty() {
         return (HashMap::new(), None);
     }
-
-    let mut history: Vec<HashMap<String, f64>> = Vec::new();
-    for date in &dates {
-        match em.dark_trade_index(Some(date)).await {
-            Ok(map) if !map.is_empty() => history.push(map),
-            // 当天还没生成时，后续日期同样没有，直接返回
-            _ => return (HashMap::new(), None),
-        }
-    }
-
-    let today = &history[0];
-    let mut index: DarkIndex = HashMap::with_capacity(today.len());
-    for (code, &net) in today {
-        let mut consecutive = 0i32;
-        if net > 0.0 {
-            for m in &history {
-                if m.get(code).copied().unwrap_or(0.0) > 0.0 {
-                    consecutive += 1;
-                } else {
-                    break;
-                }
-            }
-        } else if net < 0.0 {
-            for m in &history {
-                if m.get(code).copied().unwrap_or(0.0) < 0.0 {
-                    consecutive -= 1;
-                } else {
-                    break;
-                }
-            }
-        }
-        index.insert(code.clone(), (net, consecutive));
-    }
+    let Some(history) = fetch_dark_history(&dates).await else {
+        return (HashMap::new(), None);
+    };
+    let index = stock_core::consecutive_flow_index(&dates, &history);
     (index, dates.first().cloned())
+}
+
+/// 按交易日历拉取暗盘历史：`{YYYYMMDD: {纯代码: 净流入万元}}`
+///
+/// 任一天缺失即返回 `None`（与 Python 版「当天没生成则后续也没有」一致），
+/// 供主界面 `fetch_dark_index`（3 日）与 CLI `fetch_dark_stats`（5 日）共用。
+pub async fn fetch_dark_history(dates: &[String]) -> Option<HashMap<String, HashMap<String, f64>>> {
+    let em = easyquotation::Eastmoney::new().ok()?;
+    let mut history = HashMap::with_capacity(dates.len());
+    for date in dates {
+        match em.dark_trade_index(Some(date.as_str())).await {
+            Ok(map) if !map.is_empty() => {
+                history.insert(date.clone(), map);
+            }
+            _ => return None,
+        }
+    }
+    Some(history)
+}
+
+/// 暗盘 3/5 日统计（CLI `--stats` 消费 `compute_dark_trade_stats`）
+pub async fn fetch_dark_stats(
+    watchlist: &[String],
+    names: &HashMap<String, String>,
+) -> Option<stock_core::DarkTradeStats> {
+    let dates = stock_core::recent_trade_dates_now(5);
+    if dates.is_empty() {
+        return None;
+    }
+    let history = fetch_dark_history(&dates).await?;
+    stock_core::compute_dark_trade_stats(&dates, &history, watchlist, names)
+}
+
+// ── 阶段 3 / S3-09：名称映射 + 产物 C / A 取数汇聚 ─────────────────
+
+/// ★ S3-09：`{原码, clean_code(原码)} → name` 双键映射。
+/// 对齐 `calculator.py:55-62` 的 `SELECT code, name FROM stocks`（同时存原始码
+/// 与清理后的纯码，使带前缀 / 不带前缀的查询都能命中）。
+pub fn build_name_map(records: &[stock_core::StockRecord]) -> HashMap<String, String> {
+    let mut map: HashMap<String, String> = HashMap::with_capacity(records.len() * 2);
+    for r in records {
+        map.insert(r.code.clone(), r.name.clone());
+        map.insert(stock_core::clean_code(&r.code), r.name.clone());
+    }
+    map
+}
+
+/// 只读打开 `db_path`（`StockStore::open_read_only`）；失败静默降级为空 Map，
+/// 不 panic、不写库。**不改 `store.rs` 任何 SQL**（H1），不命名 rusqlite 类型（H6）。
+pub fn load_name_map(db_path: &Path) -> HashMap<String, String> {
+    let Ok(store) = stock_core::StockStore::open_read_only(db_path) else {
+        return HashMap::new();
+    };
+    match store.all() {
+        Ok(records) => build_name_map(&records),
+        Err(_) => HashMap::new(),
+    }
+}
+
+/// 产物 C 取数汇聚：`Eastmoney::dark_trades(Some(date))`（近 N 日）+ `market_quotes()`。
+/// 任一步失败降级为 `None` / 空 Map，不 panic；历史某日失败按空数据处理。
+#[allow(clippy::type_complexity)]
+pub async fn fetch_dark_export_data(
+    dates: &[String],
+) -> Option<(
+    Vec<DarkTradeRecord>,
+    HashMap<String, MarketQuote>,
+    Vec<(String, Vec<DarkTradeRecord>)>,
+)> {
+    let em = Eastmoney::new().ok()?;
+    let today = dates.first()?;
+    let mut today_records: Vec<DarkTradeRecord> = Vec::new();
+    let mut history: Vec<(String, Vec<DarkTradeRecord>)> = Vec::with_capacity(dates.len());
+    for d in dates {
+        match em.dark_trades(Some(d.as_str())).await {
+            Ok(recs) => {
+                if d == today && !recs.is_empty() {
+                    today_records = recs.clone();
+                }
+                history.push((d.clone(), recs));
+            }
+            Err(_) => history.push((d.clone(), Vec::new())),
+        }
+    }
+    if today_records.is_empty() {
+        return None;
+    }
+    let quotes = em.market_quotes().await.unwrap_or_default();
+    Some((today_records, quotes, history))
+}
+
+/// 产物 A 取数：`KlineClient::a_share(codes, Period::Day, Adjust::Qfq, count)`
+/// 对齐真源 `category=9 / offset=350`；失败返回空 Map。
+pub async fn fetch_daily_bars(codes: &[String], count: usize) -> HashMap<String, Vec<KlineBar>> {
+    let Ok(client) = KlineClient::new() else {
+        return HashMap::new();
+    };
+    let refs: Vec<&str> = codes.iter().map(String::as_str).collect();
+    client
+        .a_share(&refs, Period::Day, Adjust::Qfq, count)
+        .await
+        .unwrap_or_default()
 }
 
 /// 是否为指数代码（`sh000xxx` 上证系列 / `sz399xxx` 深证系列）
@@ -423,10 +517,76 @@ mod tests {
     }
 
     #[test]
+    fn normalize_code_keeps_explicit_prefix() {
+        // 回归：sh000001 曾因丢弃前缀被推断成 sz000001（上证指数 → 平安银行）
+        assert_eq!(normalize_code("sh000001").as_deref(), Some("sh000001"));
+        assert_eq!(normalize_code("sz000001").as_deref(), Some("sz000001"));
+        assert_eq!(normalize_code("SH600519").as_deref(), Some("sh600519"));
+        assert_eq!(normalize_code("600519").as_deref(), Some("sh600519"));
+        assert_eq!(normalize_code("000559").as_deref(), Some("sz000559"));
+        assert_eq!(normalize_code("hk700").as_deref(), Some("hk00700"));
+        assert_eq!(normalize_code("123"), None);
+        assert_eq!(normalize_code(""), None);
+    }
+
+    #[test]
     fn hk_names() {
         assert_eq!(hk_display_name("腾讯控股-R"), "腾讯控股");
         assert_eq!(hk_display_name("小米集团-W"), "小米集团");
         assert_eq!(hk_display_name("hk:腾讯控股"), "腾讯控股");
         assert_eq!(hk_display_name("腾讯控股"), "腾讯控股");
+    }
+
+    // ── 阶段 3 / S3-09 新增单测（固定输入、内存 SQLite，不依赖用户机器文件）──
+
+    #[test]
+    fn build_name_map_has_both_raw_and_clean_keys() {
+        let records = vec![
+            StockRecord::new("sh600519", "贵州茅台"),
+            StockRecord::new("sz000001", "平安银行"),
+            StockRecord::new("hk00700", "腾讯控股"),
+        ];
+        let map = build_name_map(&records);
+        // 对齐 calculator.py：raw_code 与 clean_code(raw_code) 都写入
+        assert_eq!(map.get("sh600519").map(String::as_str), Some("贵州茅台"));
+        assert_eq!(map.get("600519").map(String::as_str), Some("贵州茅台"));
+        assert_eq!(map.get("sz000001").map(String::as_str), Some("平安银行"));
+        assert_eq!(map.get("000001").map(String::as_str), Some("平安银行"));
+        assert_eq!(map.get("hk00700").map(String::as_str), Some("腾讯控股"));
+        assert_eq!(map.get("00700").map(String::as_str), Some("腾讯控股"));
+        assert_eq!(map.len(), 6);
+    }
+
+    #[test]
+    fn build_name_map_from_in_memory_store() {
+        let store = stock_core::StockStore::open_in_memory().unwrap();
+        store
+            .upsert_stocks(&[
+                StockRecord::new("sh600000", "浦发银行"),
+                StockRecord::new("sz000002", "万科A"),
+            ])
+            .unwrap();
+        let map = build_name_map(&store.all().unwrap());
+        assert_eq!(map.get("sh600000").map(String::as_str), Some("浦发银行"));
+        assert_eq!(map.get("600000").map(String::as_str), Some("浦发银行"));
+        assert_eq!(map.get("000002").map(String::as_str), Some("万科A"));
+    }
+
+    #[test]
+    fn load_name_map_missing_file_degrades_to_empty() {
+        // 不读用户机器上的任何真实文件：合成一个必定不存在的路径
+        let missing = Path::new("stage3_definitely_missing_dir/no_such_stocks.db");
+        assert!(load_name_map(missing).is_empty());
+        // 空目录 / 空记录同样安全
+        assert!(build_name_map(&[]).is_empty());
+    }
+
+    #[test]
+    fn build_name_map_keeps_unparseable_code_as_is() {
+        // 前缀后非全数字时 clean_code 原样返回，双键退化为单键，不产生半截代码
+        let records = vec![StockRecord::new("shXYZ123", "占位名称")];
+        let map = build_name_map(&records);
+        assert_eq!(map.get("shXYZ123").map(String::as_str), Some("占位名称"));
+        assert_eq!(map.len(), 1);
     }
 }

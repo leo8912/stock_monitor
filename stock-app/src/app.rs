@@ -14,22 +14,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Sense, Vec2};
+use stock_core::{StockRecord, StockStore};
 
+use crate::config::{self, AppConfig};
 use crate::model::{
     columns, fetch, fetch_breadth, fetch_dark_index, normalize_code, window_size, Breadth,
     DarkIndex, Row, Snapshot, FONT_SIZE, ROW_HEIGHT, STATUS_BAR_HEIGHT,
 };
+#[cfg(windows)]
+use crate::taskbar;
 
 /// 背景色（对应 #1e1e1e + transparency）
 const BG_RGB: (u8, u8, u8) = (30, 30, 30);
-/// 透明度配置 0-100（对应 ConfigKeys.TRANSPARENCY 默认值；实测库内为 86）
-const TRANSPARENCY: u8 = 86;
-/// 刷新间隔（秒），对应 ConfigKeys.REFRESH_INTERVAL 默认 5
-const REFRESH_SECS: u64 = 5;
-/// 全市场统计间隔（秒），对应 MarketStatsWorker（默认 60）
-const BREADTH_SECS: u64 = 60;
-/// 暗盘刷新间隔（秒），对应 DarkTradeService.refresh_interval
-const DARK_SECS: u64 = 600;
 
 pub struct SharedCfg {
     pub codes: Mutex<Vec<String>>,
@@ -40,11 +36,18 @@ pub struct SharedCfg {
 pub enum WorkerMsg {
     Snapshot(Snapshot),
     Breadth(Breadth),
+    /// 全市场股票目录（代码 + 名称），由 UI 线程写入 `StockStore`
+    Catalog(Vec<StockRecord>),
     Dark(Option<String>),
     Fatal(String),
 }
 
-fn spawn_worker(cfg: Arc<SharedCfg>, ctx: egui::Context, tx: Sender<WorkerMsg>) {
+fn spawn_worker(
+    cfg: Arc<SharedCfg>,
+    ctx: egui::Context,
+    tx: Sender<WorkerMsg>,
+    app_cfg: AppConfig,
+) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(3)
@@ -72,9 +75,14 @@ fn spawn_worker(cfg: Arc<SharedCfg>, ctx: egui::Context, tx: Sender<WorkerMsg>) 
             if quotes_due {
                 let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
                 let mut snapshot = rt.block_on(fetch(&codes, &dark));
-                if let Some(b) = rt.block_on(fetch_breadth_if_due(&mut breadth_at)) {
+                let breadth_due =
+                    rt.block_on(fetch_breadth_if_due(&mut breadth_at, app_cfg.breadth_secs));
+                if let Some((b, records)) = breadth_due {
                     snapshot.breadth = b;
                     let _ = tx.send(WorkerMsg::Breadth(b));
+                    if !records.is_empty() {
+                        let _ = tx.send(WorkerMsg::Catalog(records));
+                    }
                 }
                 let _ = tx.send(WorkerMsg::Snapshot(snapshot));
                 quotes_at = Some(Instant::now());
@@ -82,7 +90,8 @@ fn spawn_worker(cfg: Arc<SharedCfg>, ctx: egui::Context, tx: Sender<WorkerMsg>) 
             }
 
             // 暗盘（较慢，单独节流）
-            let dark_due = dark_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(DARK_SECS));
+            let dark_interval = Duration::from_secs(app_cfg.dark_secs);
+            let dark_due = dark_at.is_none_or(|t| t.elapsed() >= dark_interval);
             if dark_due {
                 let (index, date) = rt.block_on(fetch_dark_index());
                 dark = index.clone();
@@ -96,9 +105,12 @@ fn spawn_worker(cfg: Arc<SharedCfg>, ctx: egui::Context, tx: Sender<WorkerMsg>) 
     });
 }
 
-/// 全市场统计按 60 秒节流（对应 MarketStatsWorker.interval）
-async fn fetch_breadth_if_due(at: &mut Option<Instant>) -> Option<Breadth> {
-    let due = at.is_none_or(|t| t.elapsed() >= Duration::from_secs(BREADTH_SECS));
+/// 全市场统计按配置间隔节流（对应 MarketStatsWorker.interval）
+async fn fetch_breadth_if_due(
+    at: &mut Option<Instant>,
+    secs: u64,
+) -> Option<(Breadth, Vec<StockRecord>)> {
+    let due = at.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
     if !due {
         return None;
     }
@@ -109,6 +121,12 @@ async fn fetch_breadth_if_due(at: &mut Option<Instant>) -> Option<Breadth> {
 pub struct StockApp {
     cfg: Arc<SharedCfg>,
     rx: Receiver<WorkerMsg>,
+    app_cfg: AppConfig,
+    /// 股票目录库（schema 与 Python 版 stocks.db 一致）；打开失败时降级为 None
+    store: Option<StockStore>,
+    /// 阶段 2：启动期一次性只读导入的拼音表（code → pinyin/abbr）。
+    /// 库不存在 / 打不开时静默降级为空 Map，主界面零影响。
+    pinyin_map: stock_core::PinyinMap,
 
     rows: Vec<Row>,
     has_seal: bool,
@@ -120,32 +138,66 @@ pub struct StockApp {
     watchlist: Vec<String>,
     show_settings: bool,
     new_code: String,
+    /// 股票库搜索关键词（代码 / 名称 / 拼音 / 首字母；拼音由目录导入时填充）
+    search_kw: String,
+    /// 设置窗口里「刷新间隔」的文本输入缓冲
+    interval_text: String,
     input_error: Option<String>,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
     last_resize: Option<Instant>,
+    /// 任务栏行情条状态（仅 Windows）
+    #[cfg(windows)]
+    bar: taskbar::BarState,
 }
 
 impl StockApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, codes: Vec<String>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        codes: Vec<String>,
+        mut app_cfg: AppConfig,
+    ) -> Self {
         install_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
         cc.egui_ctx.all_styles_mut(|s| {
             s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         });
+        app_cfg.sanitize();
 
         let cfg = Arc::new(SharedCfg {
             codes: Mutex::new(codes.clone()),
             force: AtomicBool::new(false),
-            interval: AtomicU64::new(REFRESH_SECS),
+            interval: AtomicU64::new(app_cfg.refresh_secs),
         });
         let (tx, rx) = channel();
-        spawn_worker(cfg.clone(), cc.egui_ctx.clone(), tx);
+        spawn_worker(cfg.clone(), cc.egui_ctx.clone(), tx, app_cfg.clone());
+
+        // 与 Python 版 stocks.db 同 schema 的本地股票库，用于设置窗口搜索。
+        // 打开失败不阻断主界面（搜索功能降级为不可用）。
+        let store = match StockStore::open(config::data_dir().join("stocks.db")) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("[store] 股票库打开失败，搜索功能降级: {e}");
+                None
+            }
+        };
+
+        // 阶段 2：只读导入现成拼音库，只在启动期调用一次并缓存到 self.pinyin_map。
+        // 失败静默降级为空 Map，不阻断主界面；真正的填充在 drain() 的 Catalog 分支。
+        let pinyin_map = stock_core::import_pinyin_from(app_cfg.resolve_pinyin_db_path());
+
+        #[cfg(windows)]
+        if taskbar::enabled() {
+            taskbar::spawn_coordinator(cc.egui_ctx.clone());
+        }
 
         Self {
             cfg,
             rx,
+            app_cfg: app_cfg.clone(),
+            store,
+            pinyin_map,
             rows: Vec::new(),
             has_seal: false,
             breadth: Breadth::default(),
@@ -155,9 +207,13 @@ impl StockApp {
             watchlist: codes,
             show_settings: false,
             new_code: String::new(),
+            search_kw: String::new(),
+            interval_text: app_cfg.refresh_secs.to_string(),
             input_error: None,
             last_size: Vec2::ZERO,
             last_resize: None,
+            #[cfg(windows)]
+            bar: taskbar::BarState::new(),
         }
     }
 
@@ -174,6 +230,18 @@ impl StockApp {
                     self.last_update = Some(now_hhmm());
                 }
                 WorkerMsg::Breadth(b) => self.breadth = b,
+                WorkerMsg::Catalog(mut records) => {
+                    // 阶段 2：在 upsert_stocks 之前按 code 填充 pinyin/abbr
+                    // （未命中的新股走轻量降级规则）；返回值仅为填充计数，有意忽略。
+                    let _ = stock_core::apply_pinyin(&mut records, &self.pinyin_map);
+                    // SQLite 连接只在 UI 线程持有，避免跨线程同步开销
+                    let result = self.store.as_ref().map(|s| s.upsert_stocks(&records));
+                    if let Some(Err(e)) = result {
+                        if self.errors.len() < 10 {
+                            self.errors.push(format!("股票库写入失败: {e}"));
+                        }
+                    }
+                }
                 WorkerMsg::Dark(date) => self.dark_date = date,
                 WorkerMsg::Fatal(e) => self.errors.push(e),
             }
@@ -276,11 +344,17 @@ impl eframe::App for StockApp {
         let ctx = ui.ctx().clone();
         self.sync_window_size(&ctx);
 
+        // 行情条右键菜单点过「设置」
+        #[cfg(windows)]
+        if taskbar::enabled() && taskbar::take_settings_request() {
+            self.show_settings = true;
+        }
+
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
 
         // 背景（半透明，对应 #1e1e1e + alpha）
-        painter.rect_filled(rect, 0.0, bg_color());
+        painter.rect_filled(rect, 0.0, bg_color(self.app_cfg.transparency));
 
         self.paint_breadth(&painter, rect);
 
@@ -373,7 +447,20 @@ impl eframe::App for StockApp {
             }
         });
 
-        // 设置窗口（对应原程序的设置对话框；仅编辑自选股）
+        // 设置窗口（原程序设置对话框的精简版：自选股 + 搜索 + 刷新间隔）
+        // 搜索结果在 UI 闭包外算好，避免在闭包里同时借用 store 与 &mut self
+        let search_results: Vec<(String, String)> =
+            if !self.show_settings || self.search_kw.trim().is_empty() {
+                Vec::new()
+            } else {
+                self.store
+                    .as_ref()
+                    .and_then(|s| s.search(self.search_kw.trim(), 8).ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| (r.code, r.name))
+                    .collect()
+            };
         if self.show_settings {
             let mut open = true;
             egui::Window::new("设置")
@@ -422,11 +509,65 @@ impl eframe::App for StockApp {
                     if let Some(e) = &self.input_error {
                         ui.colored_label(Color32::from_rgb(255, 120, 120), e);
                     }
+
+                    ui.separator();
+                    ui.label(RichText::new("搜索股票（代码 / 名称 / 拼音 / 首字母）").strong());
+                    let _ = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_kw)
+                            .hint_text("600519 / 茅台 / gzmt / mt")
+                            .desired_width(200.0),
+                    );
+                    if !self.search_kw.trim().is_empty() && search_results.is_empty() {
+                        ui.label(
+                            RichText::new("无匹配（首次启动需等一次全市场刷新建库）")
+                                .small()
+                                .weak(),
+                        );
+                    }
+                    let mut add_from_search: Option<String> = None;
+                    for (code, name) in &search_results {
+                        if ui.button(format!("{code}  {name}")).clicked() {
+                            add_from_search = Some(code.clone());
+                        }
+                    }
+                    if let Some(code) = add_from_search {
+                        if self.watchlist.contains(&code) {
+                            self.input_error = Some("已在列表中".into());
+                        } else {
+                            self.watchlist.push(code);
+                            self.input_error = None;
+                            self.commit_watchlist();
+                        }
+                    }
+
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.label("刷新间隔(秒)");
+                        let _ = ui.add(
+                            egui::TextEdit::singleline(&mut self.interval_text).desired_width(50.0),
+                        );
+                    });
+                    if ui.button("保存设置").clicked() {
+                        match self.interval_text.trim().parse::<u64>() {
+                            Ok(n) if (1..=60).contains(&n) => {
+                                self.app_cfg.refresh_secs = n;
+                                self.cfg.interval.store(n, Ordering::Relaxed);
+                                let save_result = config::save(&self.app_cfg);
+                                self.input_error = match save_result {
+                                    Ok(()) => None,
+                                    Err(e) => Some(format!("配置保存失败: {e}")),
+                                };
+                                self.cfg.force.store(true, Ordering::Relaxed);
+                            }
+                            _ => self.input_error = Some("刷新间隔需为 1-60 秒".into()),
+                        }
+                    }
+
                     ui.separator();
                     ui.label(
                         RichText::new(format!(
                             "刷新 {}s · 上次 {} · 暗盘 {}",
-                            REFRESH_SECS,
+                            self.app_cfg.refresh_secs,
                             self.last_update.as_deref().unwrap_or("--"),
                             self.dark_date.as_deref().unwrap_or("未取到")
                         ))
@@ -441,6 +582,17 @@ impl eframe::App for StockApp {
                 self.show_settings = false;
             }
         }
+
+        // 任务栏行情条：egui 二级视口（几何与 z 序由 taskbar 协调线程独占管理）
+        #[cfg(windows)]
+        if taskbar::enabled() {
+            if std::env::var("STOCK_APP_DEBUG").is_ok() {
+                eprintln!("[bar] show_viewport_immediate 行={}", self.rows.len());
+            }
+            ctx.show_viewport_immediate(taskbar::viewport_id(), taskbar::builder(), |bar_ui, _| {
+                taskbar::bar_ui(&mut self.bar, bar_ui, &self.rows, self.breadth);
+            });
+        }
     }
 }
 
@@ -449,14 +601,14 @@ fn row_font() -> FontId {
     FontId::new(FONT_SIZE, FontFamily::Name("cjk_bold".into()))
 }
 
-fn bg_color() -> Color32 {
+fn bg_color(transparency: u8) -> Color32 {
     // compute_background_alpha: 128 + 127 * transparency/100
-    let alpha = (128.0 + 127.0 * TRANSPARENCY as f32 / 100.0).clamp(128.0, 255.0) as u8;
+    let alpha = (128.0 + 127.0 * transparency as f32 / 100.0).clamp(128.0, 255.0) as u8;
     Color32::from_rgba_unmultiplied(BG_RGB.0, BG_RGB.1, BG_RGB.2, alpha)
 }
 
 /// 水平渐变矩形（egui 用顶点着色实现）
-fn h_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
+pub(crate) fn h_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
     let mut mesh = egui::Mesh::default();
     let base = mesh.vertices.len() as u32;
     mesh.colored_vertex(rect.left_top(), left);
@@ -468,7 +620,7 @@ fn h_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32
     painter.add(egui::Shape::mesh(mesh));
 }
 
-fn hex(h: &str) -> Color32 {
+pub(crate) fn hex(h: &str) -> Color32 {
     let s = h.trim_start_matches('#');
     if s.len() < 6 {
         return Color32::GRAY;
@@ -538,10 +690,7 @@ fn install_fonts(ctx: &egui::Context) {
 // ── 自选股持久化 ────────────────────────────────────────────
 
 fn watchlist_path() -> std::path::PathBuf {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    std::path::PathBuf::from(base)
-        .join("stock-app")
-        .join("watchlist.json")
+    config::data_dir().join("watchlist.json")
 }
 
 pub fn load_watchlist() -> Vec<String> {

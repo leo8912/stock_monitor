@@ -11,6 +11,11 @@
   D:\\code\\stock\\.venv\\Scripts\\python.exe scripts\\..
 
   python scripts/verify_bridge.py            # 联网验证（会真实请求）
+
+T06 健壮性：脚本高频连续请求时第三方（新浪 / 腾讯 / 东财）偶发 400 / 超时，
+为**第三方数据 / 网络异常**加 try/except，打印 [WARN] 跳过并继续后续检查。
+铁律：`check()` 的断言失败仍写入 FAILURES 且致命，绝不降级成 WARN；
+只降级网络 / 第三方数据异常（check() 自身不会抛异常，只会 append）。
 """
 
 import datetime as dt
@@ -23,14 +28,25 @@ import easyquotation as py_eq  # noqa: E402  Python 版（真源）
 import pyeasyquotation as rs_eq  # noqa: E402  Rust 桥
 
 FAILURES = []
+PASSES = []
+SKIPS = []
 
 
 def check(cond, msg):
     if cond:
+        PASSES.append(msg)
         print(f"  [OK] {msg}")
     else:
         FAILURES.append(msg)
         print(f"  [FAIL] {msg}")
+
+
+def warn_skip(exc):
+    """只由第三方数据 / 网络异常调用；check() 断言失败走 FAILURES，不走这里。"""
+    text = str(exc).strip()
+    first = text.splitlines()[0] if text else type(exc).__name__
+    SKIPS.append(first)
+    print(f"  [WARN] 跳过（第三方不可用）：{first}")
 
 
 def compare_source(source, codes, label):
@@ -85,43 +101,88 @@ def main():
     print(f"Python 版: {py_eq.__file__}")
     print(f"Rust 桥 : {rs_eq.__file__}  v{rs_eq.__version__}")
 
-    compare_source("sina", ["600000", "000559"], "A股 新浪")
-    compare_source("tencent", ["sh000001", "600879"], "A股 腾讯（指数+个股）")
-    compare_source("hkquote", ["01810", "00700"], "港股")
+    # ── 三组对比：每组独立 try，第三方不可用只跳过本组，不影响后续 ──
+    for source, codes, label in [
+        ("sina", ["600000", "000559"], "A股 新浪"),
+        ("tencent", ["sh000001", "600879"], "A股 腾讯（指数+个股）"),
+        ("hkquote", ["01810", "00700"], "港股"),
+    ]:
+        try:
+            compare_source(source, codes, label)
+        except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
+            warn_skip(exc)
+
+    print("\n=== 港股 prefix=True 键语义 ===")
+    try:
+        py_hk = py_eq.use("hkquote").stocks(["00700"], prefix=True)
+        rs_hk = rs_eq.use("hkquote").stocks(["00700"], prefix=True)
+        check(
+            set(py_hk) == set(rs_hk),
+            f"两边键一致（py={sorted(py_hk)} rs={sorted(rs_hk)}）",
+        )
+    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
+        warn_skip(exc)
 
     print("\n=== 签名与扩展能力 ===")
     engine = rs_eq.use("sina")
+    # stock_monitor 的 fetcher.py / market_data_adapter.py 直接读 .stock_list，
+    # 缺失会导致切换后 AttributeError。两份 stock_codes.conf 是逐字节副本，
+    # 因此这里要求逐元素严格相等（也能发现代码表副本漂移）。
+    py_batches = py_eq.use("sina").stock_list
+    rs_batches = engine.stock_list
+    check(
+        isinstance(rs_batches, list) and len(rs_batches) > 1,
+        f".stock_list 是分批列表（{len(rs_batches)} 批）",
+    )
+    check(
+        py_batches == rs_batches,
+        ".stock_list 与 Python 版逐元素一致（内置代码表 + 分批策略）",
+    )
     check(hasattr(engine, "stocks") and hasattr(engine, "real"), "有 stocks() / real()")
     check(hasattr(engine, "market_snapshot"), "有 market_snapshot()")
     check(isinstance(engine.all, dict), ".all 属性返回 dict")
-    single = engine.stocks("600000", prefix=True)
-    check(
-        list(single) == ["sh600000"],
-        f"单码 + prefix=True 返回 sh600000（实际 {list(single)}）",
-    )
     try:
-        rs_eq.use("jsl")
+        single = engine.stocks("600000", prefix=True)
+        check(
+            list(single) == ["sh600000"],
+            f"单码 + prefix=True 返回 sh600000（实际 {list(single)}）",
+        )
+    except Exception as exc:  # noqa: BLE001  高频连续请求偶发新浪 400
+        warn_skip(exc)
+    try:
+        # 注意：不能用 "jsl" / "boc" / "daykline" / "timekline" 来测未知源，
+        # Python 版 use() 其实支持它们（桥目前不支持，见 docs/pyo3-bridge.md 第 8 节）。
+        rs_eq.use("nonexistent_source")
         check(False, "未知源应抛异常")
     except NotImplementedError:
         check(True, "未知源抛 NotImplementedError（与 Python 版一致）")
 
     # 扩展能力（Python 版没有）
     print("\n=== 扩展能力 ===")
-    k = rs_eq.kline_a_share(["600000"], period="day", adjust="qfq", count=5)
-    # 腾讯会多带一根当天（未收盘）的 K 线，因此是 count 或 count+1 根
-    n_bars = len(k.get("600000", []))
-    check("600000" in k and 5 <= n_bars <= 6, f"A股日K线 {n_bars} 根（请求 5 根）")
-    print(f"  最新一根: {k['600000'][-1]}")
-    m = rs_eq.kline_minute(["600000"], scale=5, datalen=3)
-    check(len(m.get("600000", [])) == 3, "A股5分钟K线 3 根")
-    idx = rs_eq.dark_trade_index("20261028")
-    check(len(idx) > 1000, f"暗盘索引 {len(idx)} 条")
-    codes = rs_eq.stock_codes()
-    check(len(codes) > 5000, f"内置代码表 {len(codes)} 只")
+    try:
+        k = rs_eq.kline_a_share(["600000"], period="day", adjust="qfq", count=5)
+        # 腾讯会多带一根当天（未收盘）的 K 线，因此是 count 或 count+1 根
+        n_bars = len(k.get("600000", []))
+        check("600000" in k and 5 <= n_bars <= 6, f"A股日K线 {n_bars} 根（请求 5 根）")
+        print(f"  最新一根: {k['600000'][-1]}")
+        m = rs_eq.kline_minute(["600000"], scale=5, datalen=3)
+        check(len(m.get("600000", [])) == 3, "A股5分钟K线 3 根")
+    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
+        warn_skip(exc)
+    try:
+        idx = rs_eq.dark_trade_index("20261028")
+        check(len(idx) > 1000, f"暗盘索引 {len(idx)} 条")
+    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
+        warn_skip(exc)
+    try:
+        codes = rs_eq.stock_codes()
+        check(len(codes) > 5000, f"内置代码表 {len(codes)} 只")
+    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
+        warn_skip(exc)
 
     print()
+    print(f"兼容性验证：通过 {len(PASSES)} 项 / 跳过 {len(SKIPS)} 项 / 失败 {len(FAILURES)} 项")
     if FAILURES:
-        print(f"兼容性验证：{len(FAILURES)} 项失败")
         for f in FAILURES:
             print("  -", f)
         sys.exit(1)

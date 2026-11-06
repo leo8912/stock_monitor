@@ -59,13 +59,14 @@ async fn main() -> easyquotation::Result<()> {
 | `easyquotation` | 数据源：sina / tencent / hkquote / daykline / jsl / boc + 东财、A股K线扩展源 |
 | `pyeasyquotation` | PyO3 桥：drop-in 替换 Python 版 easyquotation |
 | `stock-core` | 业务层：涨跌颜色/封单/大单/暗盘统计 + SQLite 持久化（schema 与 Python 版一致） |
-| `stock-app` | **GUI 复刻**（egui/eframe）：按 stock_monitor 主界面 1:1 还原 |
+| `stock-app` | **可运行的 GUI 原型**（egui/eframe）：主窗口逐项对齐 + 任务栏行情条；托盘/自启/量化等桌面功能仍在补齐 |
 
 ![stock-app](docs/stock-app-screenshot.png)
 
 ```sh
 cargo run -p stock-app              # 打开窗口
 cargo run -p stock-app -- --once    # 无界面取一次数据，命令行打印（验证数据链路）
+cargo run -p stock-app -- --stats   # 暗盘 3/5 日统计（无界面，消费 compute_dark_trade_stats）
 ```
 
 与 PyQt 主窗口的对齐参数（实测自 `scripts/dev/measure_main_window.py`）：
@@ -81,7 +82,7 @@ cargo run -p stock-app -- --once    # 无界面取一次数据，命令行打印
 | 封板行 | 涨停底色 `#ffecec`，跌停 `#e8f5e9` |
 
 ```rust
-use stock_core::{price_info, seal_info, StockStore, SealInputs};
+use stock_core::{price_info, seal_info, SealInputs};
 
 let row = price_info(Some(11.0), Some(10.0)).unwrap();
 assert_eq!(row.change, "+10.00%");
@@ -97,24 +98,51 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
 `stock-core` 的 SQLite 表结构与 stock_monitor 的 `stocks.db` **逐字一致**
 （含 `quant_alerts_log` / `wave_predictions`），可直接打开已有库文件。
 
+## 配置与本地股票库（stock-app）
+
+首次运行会在 `%LOCALAPPDATA%\stock-app\` 下创建：
+
+| 文件 | 内容 |
+|---|---|
+| `config.json` | `transparency` / `refresh_secs`(1-60) / `breadth_secs` / `dark_secs`。缺字段或文件损坏时回退默认值 |
+| `watchlist.json` | 自选股列表（兼容旧版路径） |
+| `stocks.db` | 股票目录库，schema 与 stock_monitor 的 `stocks.db` 一致；由全市场快照自动填充，供设置窗口按代码/名称搜索 |
+
+设置窗口支持手动输入代码、从股票库搜索添加、修改刷新间隔并保存。
+拼音/首字母搜索依赖 `pinyin` / `abbr` 字段，目前尚未填充（见 Roadmap）。
+
+数据层接线关系：全市场快照 → `WorkerMsg::Catalog` → UI 线程 `StockStore::upsert_stocks`；
+暗盘连续天数由 `stock_core::consecutive_flow_index` 统一计算，
+3/5 日汇总由 `compute_dark_trade_stats` 提供（CLI `--stats`）。
+
 ## Python 桥（pyeasyquotation）
 
 把本 crate 暴露成 **drop-in 可替换 Python 版 easyquotation** 的扩展模块，
 用于把 stock_monitor 的数据底座切到 Rust（业务代码几乎零改动）：
 
 ```powershell
+python scripts/check_contract.py                                  # 静态键名契约门禁（不联网/不编译）
 powershell -ExecutionPolicy Bypass -File scripts\build_bridge.ps1
 & D:\code\stock\.venv\Scripts\python.exe scripts\verify_bridge.py   # 兼容性
 & D:\code\stock\.venv\Scripts\python.exe scripts\bench_bridge.py    # 性能
 ```
 
-```python
-import pyeasyquotation as easyquotation   # 换这一行即可
-rows = easyquotation.use("sina").stocks(["600000"], prefix=True)
+在 stock_monitor 里切换（**默认仍走纯 Python，行为零变化**）：
+
+```powershell
+$env:PYTHONPATH = "D:\code\easyquotation-rs\python"
+$env:STOCK_QUOTATION_BACKEND = "rust"   # 严格模式：桥不可用直接报错，避免假验证
+cd D:\code\stock
+& .venv\Scripts\python.exe -m stock_monitor.main
 ```
 
+删掉环境变量重启即回退。实现见 `stock_monitor/quotation_backend.py`：在入口把
+`sys.modules["easyquotation"]` 整体指向桥，业务代码 5 处 `import easyquotation` 一行不改，
+也不会破坏现有 pytest 的 mock 手法。
+
 返回字典的键名/单位/类型与 Python 版完全一致（含腾讯中文键、`datetime` 对象、
-港股驼峰键）。详见 [docs/pyo3-bridge.md](docs/pyo3-bridge.md)。
+港股驼峰键），并补齐了 `stock_list` 分批代码表（`stock_monitor` 两处直接依赖）。
+详见 [docs/pyo3-bridge.md](docs/pyo3-bridge.md)。
 
 ## 开发
 
@@ -169,9 +197,12 @@ D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
 [docs/endpoint-contract.md](docs/endpoint-contract.md) 记案**：
 
 1. **字段解析更健壮**：腾讯/港股源里 Python `float()` 失败会中断整批调用；
-   Rust 版核心字段失败仅跳过该记录，可选字段（PE/市值/量比等）置 `None`。
-2. **名称空格保留**：新浪源 Python 版对聚合文本整体去空格（名称里的空格被吃掉）；
-   Rust 版仅名称字段去空格。
+   Rust 版核心字段失败仅跳过该记录。只有 Python 真源 `_safe_float` /
+   `_safe_acquire_float` 对应的 9 个字段才允许 `None`；`high_2`/`low_2`/
+   `振幅`/`PB`/涨跌停价是真源的**无条件 `float()`**，Rust 侧必须是 `f64`
+   （2026-11-05 修正，此前误建模为 `Option<f64>` 会让桥产出 Python `None`）。
+2. **空格处理**：新浪源 Python 版对聚合文本整体去空格；Rust 版名称字段同样
+   去空格（名称结果一致），差异仅在于非名称字段保留空格。
 3. **方法面收窄**：港股 `market_snapshot()`（Python 版对港股本就无效的调用）
    不再提供，主路径为 `real(codes)`。
 4. **统一模型**：新增 `model::Quote` 统一模型与跨源 `From` 转换（增值部分），
@@ -184,8 +215,14 @@ D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
 - [x] 与 Python 版离线/在线对拍脚本
 - [x] 扩展到扩展源：东财暗盘资金 + 东财全市场明盘 + A 股日/周/月/分钟 K 线
 - [x] `pyeasyquotation`（PyO3 桥）：可 drop-in 替换 Python 版 easyquotation
-- [ ] stock_monitor 切换数据底座并实盘观察
-- [ ] 数据持久化（SQLite）与业务计算层迁到 Rust
+- [x] 数据持久化（SQLite）与业务计算层迁到 Rust（`stock-core`）
+- [x] 业务层接线：`StockStore` / `compute_dark_trade_stats` / 暗盘连续天数接入 `stock-app`
+- [x] 键名契约：`dump_py_keys.py` 改 AST 导出 + `check_contract.py` 静态门禁 + CI job
+- [x] 桥契约修正：港股 `prefix` 语义、腾讯 4 个恒 float 字段、`stock_list` 分批代码表
+- [x] stock_monitor 单点可回退数据底座开关（默认纯 Python，业务代码零改动）
+- [ ] **阶段 1 实跑验收**：`verify_bridge.py` / 4 套对拍 / 盘中 1~2 日观察（需本地执行）
+- [ ] `stock-app` 桌面最小集：系统托盘 / 开机自启 / 窗口位置记忆 / 拼音搜索 / 开闭市策略
+- [ ] 量化预警最小闭环（K 线指标 + 推送防抖）
 - [ ] 港股代码表（HKEX xlsx，stock 项目用于新股/退市同步）
 - [ ] crates.io 发布
 

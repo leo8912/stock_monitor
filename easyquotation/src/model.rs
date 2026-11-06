@@ -183,8 +183,11 @@ impl From<&SinaQuote> for Quote {
 
 /// 腾讯实时行情（字段与 Python 版键一一对应，索引语义见各注释）。
 ///
-/// Python 版会对部分字段直接 `float()`（失败即抛异常中断整次调用）；
-/// Rust 版改为 `Option` 容忍缺失，更加健壮（见 README 兼容性说明）。
+/// Python 版 `_safe_float` / `_safe_acquire_float` 对应的 9 个字段真实返回
+/// `Optional[float]`，Rust 侧同样用 `Option<f64>`；其余无条件 `float()` 的字段
+/// （含 `high_2` / `low_2` / `振幅` / `PB` / 涨跌停价）必须是 `f64`，
+/// 否则桥会产出 Python `None` 而真源恒为 `float`，破坏类型契约。
+/// 核心字段解析失败时 Rust 跳过该条记录（Python 会抛异常中断整批）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TencentQuote {
     /// Python 版键：prefix=True 时取 `?<=_)\w+`（如 `sh600000`），否则 `stock[2]`
@@ -249,17 +252,18 @@ pub struct TencentQuote {
     pub pe: Option<f64>,
     /// Python 版键 `unknown`（意义不明的原始字段，保持原样）
     pub unknown: String,
-    /// Python 版键 `high_2`（意义不明）
-    pub high_2: Option<f64>,
-    /// Python 版键 `low_2`（意义不明）
-    pub low_2: Option<f64>,
-    /// 振幅
-    pub amplitude: Option<f64>,
+    /// Python 版键 `high_2`（意义不明；真源无条件 `float()`，恒为 float）
+    pub high_2: f64,
+    /// Python 版键 `low_2`（意义不明；真源无条件 `float()`，恒为 float）
+    pub low_2: f64,
+    /// 振幅（真源无条件 `float()`，恒为 float）
+    pub amplitude: f64,
     /// 流通市值
     pub float_market_cap: Option<f64>,
     /// 总市值
     pub total_market_cap: Option<f64>,
-    pub pb: Option<f64>,
+    /// PB（真源无条件 `float()`，恒为 float）
+    pub pb: f64,
     /// 涨停价
     pub limit_up: f64,
     /// 跌停价
@@ -296,7 +300,7 @@ impl From<&TencentQuote> for Quote {
             amount: Some(q.turnover_amount),
             turnover: q.turnover,
             pe: q.pe.or(q.pe_dynamic),
-            pb: q.pb,
+            pb: Some(q.pb),
             limit_up: Some(q.limit_up),
             limit_down: Some(q.limit_down),
             date: q.datetime.get(0..8.min(q.datetime.len())).map(String::from),

@@ -34,7 +34,11 @@ impl HkStockClient {
         Ok(Self { http: Http::new()? })
     }
 
-    /// 指定港股代码实时行情；`prefix=True` 时键为 `r_hk{code}`（对应 Python 版语义）。
+    /// 指定港股代码实时行情。
+    ///
+    /// 注意：Python 版 `HKQuote.format_response_data(self, rep_data, **kwargs)`
+    /// **完全忽略 `prefix`**，键恒为 `quotation[2]`（纯代码，如 `00700`）。
+    /// 这里保留参数只为对齐 `stocks(codes, prefix=...)` 的调用签名。
     pub async fn real(&self, codes: &[&str], prefix: bool) -> Result<HashMap<String, HkQuote>> {
         let batches: Vec<String> = codes.iter().map(|c| format!("r_hk{c}")).collect();
         let lines = try_join_all(batches.iter().map(|b| self.fetch_one(b))).await?;
@@ -71,8 +75,15 @@ fn quoted_regex() -> &'static Regex {
 }
 
 /// 解析港股行情文本（对应 Python 版 `format_response_data`）。
-/// 键为 `quotation[2]`（如 `00700`）；`prefix=True` 时键为 `r_hk{code}`。
-pub fn parse_hk_response(text: &str, prefix: bool) -> HashMap<String, HkQuote> {
+///
+/// 键**恒为** `quotation[2]`（如 `00700`），与 `prefix` 无关。Python 真源
+/// `hkquote.py` 的 `format_response_data(self, rep_data, **kwargs)` 无条件
+/// `stock_dict[quotation[2]] = dict(...)`，从不读取 `prefix`。
+///
+/// 2026-11-05 修正：早期实现误按 `docs/endpoint-contract.md` 的错误描述，
+/// 在 `prefix=True` 时返回 `r_hk{code}`，导致键集合与 Python 版不一致。
+/// `_prefix` 仅为兼容既有调用签名而保留。
+pub fn parse_hk_response(text: &str, _prefix: bool) -> HashMap<String, HkQuote> {
     let mut result = HashMap::new();
     for matched in hk_line_regex().find_iter(text) {
         let Some(inner) = quoted_regex().find(matched.as_str()) else {
@@ -88,11 +99,8 @@ pub fn parse_hk_response(text: &str, prefix: bool) -> HashMap<String, HkQuote> {
         let Ok(q) = hk_from_fields(&fields) else {
             continue;
         };
-        let code = if prefix {
-            format!("r_hk{}", fields[2])
-        } else {
-            fields[2].to_string()
-        };
+        // 与 Python 真源一致：`prefix` 不改变键
+        let code = fields[2].to_string();
         result.insert(code.clone(), HkQuote { code, ..q });
     }
     result
@@ -148,4 +156,43 @@ fn hk_from_fields(fields: &[&str]) -> std::result::Result<HkQuote, ()> {
         te: f(70)?,
         ma: f(73)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_hk_response;
+
+    /// 构造一条合法的港股行情行：74 个 `~` 分隔字段（MA 在索引 73）。
+    fn line() -> String {
+        let mut fields: Vec<String> = (0..74).map(|_| "1.0".to_string()).collect();
+        fields[1] = "腾讯控股".to_string();
+        fields[2] = "00700".to_string();
+        fields[30] = "2026/11/05 15:40:05".to_string();
+        format!("v_r_hk00700=\"{}\"", fields.join("~"))
+    }
+
+    #[test]
+    fn prefix_does_not_change_keys() {
+        // Python 真源 hkquote.py 忽略 prefix，键恒为 quotation[2]。
+        // 早期实现在 prefix=True 时返回 r_hk{code}，键集合与真源不一致。
+        let text = line();
+        for prefix in [false, true] {
+            let rows = parse_hk_response(&text, prefix);
+            assert!(
+                rows.contains_key("00700"),
+                "prefix={} 实际键：{:?}",
+                prefix,
+                rows.keys().collect::<Vec<_>>()
+            );
+            assert!(!rows.contains_key("r_hk00700"));
+        }
+    }
+
+    #[test]
+    fn date_and_time_slices_match_python() {
+        let rows = parse_hk_response(&line(), false);
+        let q = rows.get("00700").expect("应解析出一条记录");
+        assert_eq!(q.date, "2026-11-05");
+        assert_eq!(q.time, "15:40:05");
+    }
 }

@@ -167,6 +167,38 @@ impl Quotation {
         self.market_snapshot(py, true)
     }
 
+    /// 内置 A 股代码分批表（对应 Python 版 `BaseQuotation.stock_list` 实例属性）。
+    ///
+    /// `stock_monitor` 有两处直接读它：
+    /// `data/fetcher.py::_fetch_a_stocks_parallel` 遍历所有批次并 `split(",")`，
+    /// `core/data/market_data_adapter.py::stocks` 取第 0 批再按市场前缀筛选。
+    /// 缺了这个属性，切换数据底座后会立刻 `AttributeError`，因此必须提供。
+    ///
+    /// 元素为「逗号分隔、带市场前缀」的请求串；分批大小对齐 Python 版
+    /// `max_num`：sina=800 / tencent=60 / hkquote=800（港股前缀为 `r_hk{code}`）。
+    /// 内置代码表是 Python 版 `stock_codes.conf` 的逐字节副本，故逐元素一致。
+    #[getter]
+    fn stock_list(&self) -> Vec<String> {
+        let codes = easyquotation::load_stock_codes();
+        let is_hk = matches!(&self.inner, Inner::Hk(_));
+        let max_num = match &self.inner {
+            Inner::Sina(_) => easyquotation::sina::MAX_NUM,
+            Inner::Tencent(_) => easyquotation::tencent::MAX_NUM,
+            Inner::Hk(_) => easyquotation::hkquote::MAX_NUM,
+        };
+        let prefixed: Vec<String> = codes
+            .iter()
+            .map(|code| {
+                if is_hk {
+                    format!("r_hk{code}")
+                } else {
+                    easyquotation::helpers::with_market_prefix(code)
+                }
+            })
+            .collect();
+        easyquotation::base::gen_request_batches(&prefixed, max_num)
+    }
+
     /// 数据源名（便于排查）
     #[getter]
     fn source(&self) -> &'static str {

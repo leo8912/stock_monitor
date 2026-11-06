@@ -64,7 +64,12 @@
   52 市盈(动)；53 市盈(静)）
 - **分批大小**：60
 - **已知坑（Rust 改进）**：Python 对 `float()` 失败字段会直接抛异常中断整次；
-  Rust 版核心字段失败跳过该股票，可选字段失败置 `None` 并记录
+  Rust 版核心字段失败跳过该股票。
+  只有 Python 真源用 `_safe_float` / `_safe_acquire_float` 的 **9 个字段**
+  （38/39/44/45/49/50/51/52/53）才允许返回 `None`；
+  索引 41/42/43/46（`high_2`/`low_2`/`振幅`/`PB`）与 47/48（涨跌停价）
+  在真源里是**无条件 `float()`**，Rust 侧必须是 `f64`，否则桥会产出
+  Python `None` 而真源恒为 `float`，破坏 `verify_bridge.py` 的类型契约
 
 ## 五、港股（hkquote.rs）
 
@@ -74,7 +79,10 @@
   （索引 0..=73，详表见 model.rs 注释；73=均价 MA）
 - **分批大小**：沿用基类默认 800（Python 未覆写）
 - **已知坑**：
-  - Python 版键永远取 `quotation[2]`（纯代码），`prefix=True` 时为 `r_hk{code}`
+  - Python 版 `format_response_data(self, rep_data, **kwargs)` **完全忽略 `prefix`**，
+    键恒取 `quotation[2]`（纯代码，如 `00700`）。端点里的 `r_hk{code}` 只用于
+    请求参数，不是返回字典的键。2026-11-05 修正：Rust 侧早期误按本文件旧描述
+    在 `prefix=True` 时返回 `r_hk{code}`，已改为恒纯代码并补回归测试
   - Python 版 `market_snapshot()` 走的是内置 A 股代码表（conf 只有一个
     `stock` 键）→ 对港股是无意义调用，Rust 版不提供该方法，仅保留 `real()`
   - 名称包含 GBK 特殊行文时的对拍差异不做特殊处理（本通道为 UTF-8）
@@ -116,8 +124,6 @@
 - 更新端点：`https://shidenggui.com/easy/stock_codes.json`（`fetch_stock_codes_remote`）；
   **该域名可能失传**，失败时调用方退回内置表即可——两端行为一致
 - conf 没有 `hk_stock` 键（上面港股坑的根源）
-
-## 十、东财暗盘资金（eastmoney.rs，扩展源）
 
 ## 十、东财暗盘资金（eastmoney.rs，扩展源）
 
@@ -200,3 +206,70 @@
   分开两次调用。
 - **PowerShell 参数折零**：命令行传 `000559` 会被 PowerShell 当作数字变成 `559`，
   脚本调用务必加引号。
+
+---
+
+## 十四、桌面层行为契约与有意偏差（阶段 2，2026-11-05 设计定稿）
+
+> 本节记录 **stock-core / stock-app 桌面行为**与 Python `stock_monitor` 的关系，
+> 不涉及行情端点。表中「有意偏差」为与真源不同的行为，须附离线单测证据；
+> 标注「**对齐真源**」的条目是逐字一致但易被后续改动破坏的**关键口径备查**，
+> 不属于偏差（第三轮 QA 复核订正了原先「凡对齐真源不写在此处」的自相矛盾声明）。
+> 设计依据：`C:\Users\leo89\WorkBuddy\stock_rust\DESIGN_STAGE2.md` §10.2。
+
+| # | 项 | Python 真源 | Rust 侧 | 备注 |
+|---|---|---|---|---|
+| 1 | **可插拔节假日源是新增能力** | `market_manager.py:9-11` 的 `_HOLIDAYS` 为**空集**，注释明写「项目内无第三方交易日历数据源」 | 默认空表（行为逐字一致：只跳周末）；用户可选 `%LOCALAPPDATA%\stock-app\holidays.json` 覆盖 | **无对拍基准**；严禁硬编码一份编造的「真实节假日表」。长期数据源维护方案待用户拍板 |
+| 2 | `MarketSession::Lunch` 细分 | `is_market_open()` 午休直接返回 `False` | 单列 `Lunch` 变体，但 `is_open()` 布尔语义完全一致 | 仅为刷新降频提供信息，不改变开闭判定 |
+| 3 | 时段判定边界（**对齐真源**，非偏差） | 闭区间 `9:15<=t<=11:30` / `13:00<=t<=15:00` | 逐字对齐：`11:30:00 → Morning`、`15:00:00 → Afternoon`；`Lunch` 只覆盖开区间 `(11:30:00, 13:00:00)` | 作为关键口径备查：`market_session_boundaries` 单测逐行锁定 13 个时间点，防止后续误改成开区间 |
+| 4 | 时区口径 | `is_market_open()` 用 `datetime.now()` **本地时区** | 统一 chrono **UTC+8**，且时间参数注入、单测不读系统时钟 | 跨时区部署机上会与 Python 不一致 |
+| 5 | **拼音数据源** | `stock_updater.py` 用 `pypinyin.lazy_pinyin` 运行时生成后写库 | **只读导入** Python 版已算好的 `stocks_base.db`（`SQLITE_OPEN_READ_ONLY`），不新增 crate、不写用户库 | 导入不到的新股走降级规则；文件缺失/无表/打不开 → 静默保持 `None`，主界面零影响 |
+| 6 | 拼音降级规则 | `*ST`/`ST` 剥离 → 去空格 → 全拼 `.lower()` / `Style.FIRST_LETTER` | 含 CJK / 空名 → 保持 `None`（无汉字→拼音字典）；纯 ASCII → 生成小写别名、`abbr=None` | `abbr` 保守置 None：`Style.FIRST_LETTER` 对非汉字串的行为未静态确证，待实机对拍 |
+| 7 | CJK 判定范围 | `pypinyin` 全 Unicode | 仅 CJK 基本区 `\u{4e00}..\u{9fff}` | 不引入 unicode crate，扩展区不处理 |
+| 8 | `recent_trade_dates_now` | `dark_trade/utils.py` 走空集 `_HOLIDAYS` | 消费可插拔源 `as_set()` **全量集合**，不按 `today.year()` 过滤 | 1 月初回溯会跨到上一年 12 月，按年过滤会漏判（已有跨年专测） |
+| 9 | `pre_market_sleep_secs` 节假日 | 真源未判节假日（因空集无此分支） | 显式返回 60 | 为真源逻辑在「非空集」下的自然外延 |
+| 10 | UTC+8 实现收敛 | 三套并存：`eastmoney.rs` 固定 +8、`dark.rs` chrono、`app.rs::now_hhmm()` 手写 `+8*3600` | 新增逻辑统一用 `calendar::cn_offset()`（chrono）；**旧三套本轮不修** | 统一实现留阶段 5 |
+
+**配置差异（非行为偏差，仅登记）**：Python 目录 `%LOCALAPPDATA%\stock_monitor`、
+Rust `%LOCALAPPDATA%\stock-app`；键名 `refresh_interval` ↔ `refresh_secs`；
+`transparency` Python 默认 80 / Rust 86。三者均**按裁决保持不变**，映射注释写在
+`stock-app/src/config.rs` 文件头。
+
+> 验收状态（2026-11-06 更新）：以上为设计定稿时的口径。第四轮环境限制已解除，
+> 阶段 2 的 44 个离线单测已全部实跑通过（`cargo test --workspace --exclude pyeasyquotation`
+> = 111 passed / 0 failed / 9 ignored；阶段 3 后为 193 passed）。GUI 实机项
+> （托盘、窗口位置恢复、`RefreshState` 接刷新循环、拼音库端到端命中）仍未验，见 `VERIFY.md` §9。
+
+---
+
+## 十五、阶段 3 暗盘资金闭环：有意偏差 / 新增能力（2026-11-06）
+
+> 本节记录阶段 3 产物 B（暗盘统计 3 Sheet xlsx）/ 产物 C（全市场 CSV）/
+> 产物 A（日线技术面最小集）与收盘调度、统计推送相对 Python 真源的关系。
+> 设计依据：`C:\Users\leo89\WorkBuddy\stock_rust\DESIGN_STAGE3.md` §1.4 / §11.1，
+> 需求见 `PRD_STAGE3.md`。标注「新增能力」者**无可对拍基准**，不得写成「对齐真源」。
+
+| # | 项 | Python 真源 | Rust 侧 | 分类 |
+|---|---|---|---|---|
+| 1 | 导出任务结果汇总（Q-E） | 只收 `str`/`list[str]`，推送任务返回 `bool` 不计入 → 只有推送成功时会误报「所有导出任务均失败」 | `TaskOutcome{FileProduced,ConstructedOnly,Failed}` + `summarize_outcomes()` 区分文件产出与推送构造，不复刻该缺陷 | 有意偏差，含单测 `push_only_does_not_misreport_all_failed` |
+| 2 | 明盘分页（R2） | 按 `pz=1000` 判断终止，实测每市场只取 100 条 | 按 `data.total` 翻页取全量 | 有意偏差（修正真源缺陷） |
+| 3 | K 线取数（R3） | SymbolResolver 回退 + LRU + >800 分片 | `KlineClient` 单次 `count` 请求 | 有意偏差，联网数值不做逐值对拍 |
+| 4 | 收盘双触发（R5） | 两套独立触发：`close_export_scheduler.py`（UTC+8、失败重试）与 `service.py::_check_close_export`（本地时区、发信号、无重试） | 只移植前者一套 | 有意偏差 |
+| 5 | `vol`/`volume` 列名（设计 §0.4） | `compute_indicators` 读 `df["volume"]`，但 `MarketDataAdapter` 产出列名为 `vol` 且全链路无重命名 → 直连时 `KeyError` 被 per-stock except 吞掉，**产物 A 不存在可靠可逐值对拍的基准** | `KlineBar.volume` 无二义性；MA 消费 `bar.volume`，成交额按 `amount = volume*close*100` 补列；产物 A 只对齐 `column_order`/`rename` 的中文列名与顺序 | 真源既有缺陷 + 有意偏差，不声称逐值一致 |
+| 6 | 产物 A 范围（Q-B） | 个股 Sheet 22 列、概览 10 列、完整条件着色、60m Sheet | 个股 15 列、概览恒 7 列（去掉 RSI(14)/MACD信号/BOLL位置），缺席列名以 `MISSING_COLUMNS_NOTE` 显式提示、**不填假 0**；BOLL/MACD/RSI 与 60m Sheet 顺延阶段 4 | 新增能力，无可对拍基准 |
+| 7 | 可插拔 `holidays` 参数（Q-C） | `_HOLIDAYS` 空集，只跳周末 | 默认 `HolidayCalendar::empty()`，行为逐字一致；非空集为可插拔能力 | 新增能力，无可对拍基准（默认态零偏差） |
+| 8 | 配置位 | 仅 `wecom_*` / `push_mode` 可对齐键名 | 新增 `export_dir` / `close_export_enabled` / `push_enabled`；`push_enabled=false`、`close_export_enabled=false`、4 个 `wecom_*` 恒 `null`（`sanitize()` 收敛，凭据零接触） | Rust 新增，无可对拍基准 |
+| 9 | 停牌字段类型化 | CSV 中原样写 `"-"` | `MarketQuote` 已类型化（`"−"` → `0.0`），CSV 停牌字段与真源有差异 | 数据源类型化差异（与 R2 同源） |
+| 10 | `--push`（Q-F） | 真实外发（企业自建应用 / 群机器人 Webhook 双通道） | 保留参数名但只 dry-run，只打印消息/通道/payload 预览；零 HTTP、零凭据、不落盘 | 有意偏差 |
+
+**对拍口径**：产物 B 用 `rust_xlsxwriter` 写、golden 用 `pandas`/`openpyxl` 生成，
+两套库的 xlsx 二进制不可能一致，**不做哈希比对**；改为 Python `openpyxl` 读回 Rust 产物，
+逐单元格比对值 / `number_format` / `fill` / `font` / 列宽 / Sheet 名与顺序。
+产物 C 用 `utf-8-sig` 逐字节比对。产物 A 只校验结构（列名/顺序/Sheet 名/日期格式/排序、
+最小样式），**不与真源逐值对拍**（理由见第 5 条）。
+`py_round_str` 的 ties-to-even（如 2.675）与 ≥1e16 科学计数法表示可能有差异，
+对拍固定样本已避开，登记为浮点表示差异，不声称全量等价。
+
+> 状态：阶段 3 由软件团队按标准 SOP 交付，工程师自报 10 项门禁全绿
+> （193 passed / 0 failed / 9 ignored、产物对拍 73 项全过）。QA 独立回归结论见
+> `MIGRATION_STATUS.md` 与 `VERIFY.md` 的阶段 3 章节。

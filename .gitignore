@@ -15,6 +15,9 @@ Thumbs.db
 /out
 *.jsonl
 
+# 阶段 3 导出产物（每日生成，不纳入版本控制）
+/analysis_reports/
+
 # Python 扩展构建产物（由 scripts/build_bridge.ps1 生成）
 /python/*.pyd
 /python/*.dll

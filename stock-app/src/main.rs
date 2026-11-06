@@ -1,82 +1,325 @@
-//! 股票监控 GUI 原型（egui/eframe）。
+//! 股票监控 GUI 原型（egui/eframe）+ 阶段 3 收盘导出 CLI。
 //!
 //! ```sh
-//! cargo run -p stock-app                       # 打开窗口
-//! cargo run -p stock-app -- --once             # 只取一次数据，命令行打印后退出
+//! cargo run -p stock-app                          # 打开窗口
+//! cargo run -p stock-app -- --once                # 只取一次数据，命令行打印后退出
+//! cargo run -p stock-app -- --stats               # 打印暗盘 3/5 日统计（无界面）
 //! cargo run -p stock-app -- --codes 600519,hk00700
+//! cargo run -p stock-app -- --export-stats        # 产物 B：暗盘统计 xlsx（3 Sheet 无样式）
+//! cargo run -p stock-app -- --export-csv          # 产物 C：暗盘全市场 CSV（utf-8-sig）
+//! cargo run -p stock-app -- --export-history      # 产物 A：日线 + MA 最小可用集 xlsx
+//! cargo run -p stock-app -- --push-dry-run        # 只打印消息 / 通道 / payload（本轮不实发）
+//! cargo run -p stock-app -- --trigger-export      # 手动触发全部任务（不置位、不启线程）
 //! ```
 //!
 //! 设计要点（原型阶段）：
 //! - 取数与渲染分离：后台线程用 tokio 拉数据，界面线程只消费通道消息
 //! - 数据/计算全部来自 `easyquotation` + `stock-core`，不依赖 Python
 //! - 中文字体从系统加载（egui 自带字体没有 CJK）
+//! - 阶段 3：所有组表 / 状态机 / 消息 / payload 纯逻辑下沉 `stock-core`，
+//!   `stock-app` 只做参数解析、IO 与网络薄壳（H6：不命名 chrono/rusqlite 类型）
 
 mod app;
+mod config;
 mod model;
+#[cfg(windows)]
+mod taskbar;
+mod window;
+
+use std::path::PathBuf;
 
 use app::StockApp;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut once = false;
-    let mut codes: Option<Vec<String>> = None;
-    let mut args = std::env::args().skip(1);
-    while let Some(a) = args.next() {
-        match a.as_str() {
-            "--once" => once = true,
-            "--codes" => {
-                let raw = args.next().unwrap_or_default();
-                codes = Some(
-                    raw.split(',')
-                        .filter_map(model::normalize_code)
-                        .collect::<Vec<_>>(),
-                );
-            }
+/// Q-F：`--help` 明写「本轮不实发」。
+const HELP_TEXT: &str = "\
+用法: stock-app [动作] [选项]
+
+动作（默认 Gui，最后一个动作生效）：
+  (无)                 打开 GUI 主窗口
+  --once               取一次行情并打印后退出
+  --stats              打印暗盘 3/5 日统计
+  --export-stats       产物 B：dark_trade_stats_YYYYMMDD.xlsx（3 Sheet，无样式）
+  --export-csv         产物 C：dark_trade_YYYYMMDD.csv（utf-8-sig）
+  --export-history     产物 A：stock_export_YYYYMMDD.xlsx（15 列 + 概览 7 列 + 合并明细）
+  --push-dry-run       只打印推送消息 / 通道 / payload 预览
+  --push               保留参数名，等价 --push-dry-run
+  --trigger-export     手动触发全部导出任务（不置位、不启动后台线程）
+  --help / -h          显示本帮助
+
+选项：
+  --codes 600519,hk00700   自选股代码（逗号分隔）
+  --days N                 产物 C 历史交易日数（默认 5）
+  --output DIR             覆盖导出目录（默认 AppConfig.export_dir / analysis_reports）
+
+重要：本轮推送为 dry-run，**本轮不实发**；不发起任何 HTTP 请求、不读取或落盘任何凭据。
+";
+
+/// CLI 动作（阶段 3 / S3-06）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CliAction {
+    Gui,
+    Once,
+    Stats,
+    ExportStats,
+    ExportCsv,
+    ExportHistory,
+    PushDryRun,
+    TriggerExport,
+    Help,
+}
+
+/// CLI 参数（阶段 3 / S3-06）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliArgs {
+    pub action: CliAction,
+    pub codes: Option<Vec<String>>,
+    pub days: usize,
+    pub output: Option<String>,
+    /// `--push` 保留参数名，映射为 dry-run
+    pub push: bool,
+}
+
+impl Default for CliArgs {
+    fn default() -> Self {
+        Self {
+            action: CliAction::Gui,
+            codes: None,
+            days: 5,
+            output: None,
+            push: false,
+        }
+    }
+}
+
+/// ★ 纯函数：参数解析与分派，**可离线单测**（不读 env、不联网、不落盘、不读时钟）。
+/// 默认 `Gui`；`--help` / `-h` → `Help`；`--push` / `--push-dry-run` 都映射
+/// [`CliAction::PushDryRun`]（Q-F）。未知参数忽略，保持与旧版一致。
+pub fn parse_cli(args: &[String]) -> CliArgs {
+    let mut out = CliArgs::default();
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
             "--help" | "-h" => {
-                println!("用法: stock-app [--once] [--codes 600519,hk00700]");
-                return Ok(());
+                out.action = CliAction::Help;
+                return out;
+            }
+            "--once" => out.action = CliAction::Once,
+            "--stats" => out.action = CliAction::Stats,
+            "--export-stats" => out.action = CliAction::ExportStats,
+            "--export-csv" => out.action = CliAction::ExportCsv,
+            "--export-history" => out.action = CliAction::ExportHistory,
+            "--push-dry-run" => out.action = CliAction::PushDryRun,
+            "--push" => {
+                out.action = CliAction::PushDryRun;
+                out.push = true;
+            }
+            "--trigger-export" => out.action = CliAction::TriggerExport,
+            "--codes" => {
+                if let Some(raw) = args.get(i + 1) {
+                    out.codes = Some(
+                        raw.split(',')
+                            .filter_map(model::normalize_code)
+                            .collect::<Vec<String>>(),
+                    );
+                    i += 1;
+                }
+            }
+            "--days" => {
+                if let Some(raw) = args.get(i + 1) {
+                    out.days = raw.parse::<usize>().unwrap_or(5);
+                    i += 1;
+                }
+            }
+            "--output" => {
+                if let Some(raw) = args.get(i + 1) {
+                    out.output = Some(raw.clone());
+                    i += 1;
+                }
             }
             _ => {}
         }
+        i += 1;
     }
+    out
+}
 
-    let codes = codes.unwrap_or_else(app::load_watchlist);
+fn runtime() -> Result<tokio::runtime::Runtime, Box<dyn std::error::Error>> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?)
+}
+
+fn resolve_codes(cli: &CliArgs) -> Vec<String> {
+    cli.codes.clone().unwrap_or_else(app::load_watchlist)
+}
+
+/// Q-D 覆盖优先级：CLI `--output` > `AppConfig::export_dir` > 默认 `analysis_reports`。
+fn resolve_dir(cli: &CliArgs) -> PathBuf {
+    match cli.output.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => PathBuf::from(s),
+        _ => config::load().resolve_export_dir(),
+    }
+}
+
+fn db_path() -> PathBuf {
+    config::data_dir().join("stocks.db")
+}
+
+/// 取暗盘统计（名字映射已接 `StockStore`，S3-09）。
+fn fetch_stats(cli: &CliArgs) -> Option<stock_core::DarkTradeStats> {
+    let rt = runtime().ok()?;
+    let codes = resolve_codes(cli);
+    let names = model::load_name_map(&db_path());
+    rt.block_on(model::fetch_dark_stats(&codes, &names))
+}
+
+/// 产物 B 落盘；`None` = 无符合条件项 / 数据不可用（不写文件、不报错）。
+fn write_stats_file(
+    cli: &CliArgs,
+    stats: &stock_core::DarkTradeStats,
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let Some(sheets) = stock_core::build_stats_sheets(stats) else {
+        return Ok(None);
+    };
+    let dir = resolve_dir(cli);
+    stock_core::ensure_export_dir(&dir)?;
+    let path = stock_core::stats_output_path(&dir, &stats.date);
+    stock_core::write_stats_xlsx(&path, &sheets)?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// 产物 C 落盘；`None` = 无可用交易日 / 取数失败。
+fn write_csv_file(cli: &CliArgs) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let rt = runtime()?;
+    let dates = stock_core::recent_trade_dates_now(cli.days.max(1));
+    if dates.is_empty() {
+        return Ok(None);
+    }
+    let Some((records, quotes, history)) = rt.block_on(model::fetch_dark_export_data(&dates))
+    else {
+        return Ok(None);
+    };
+    let rows = stock_core::build_csv_rows(&records, &quotes, &dates, &history);
+    let headers = stock_core::csv_headers(&dates);
+    let bytes = stock_core::csv_bytes(&headers, &rows);
+    let dir = resolve_dir(cli);
+    stock_core::ensure_export_dir(&dir)?;
+    let path = stock_core::csv_output_path(&dir, &dates[0]);
+    stock_core::write_csv(&path, &bytes)?;
+    Ok(Some(path.display().to_string()))
+}
+
+/// 产物 A 落盘；`None` = 无自选股 / 无日线数据。
+fn write_history_file(cli: &CliArgs) -> Result<Option<String>, Box<dyn std::error::Error>> {
+    let rt = runtime()?;
+    let codes = resolve_codes(cli);
     if codes.is_empty() {
-        eprintln!("自选股为空");
+        return Ok(None);
+    }
+    let names = model::load_name_map(&db_path());
+    let bars = rt.block_on(model::fetch_daily_bars(&codes, 350));
+    if bars.is_empty() {
+        return Ok(None);
+    }
+    let mut keys: Vec<String> = bars.keys().cloned().collect();
+    keys.sort();
+    let rows_by_code: Vec<(String, String, Vec<stock_core::IndicatorRow>)> = keys
+        .into_iter()
+        .map(|code| {
+            let name = names
+                .get(&code)
+                .or_else(|| names.get(&stock_core::clean_code(&code)))
+                .cloned()
+                .unwrap_or_else(|| code.clone());
+            let rows = stock_core::build_history_rows(&bars[&code], &code, &name);
+            (code, name, rows)
+        })
+        .collect();
+    let sheets = stock_core::build_history_sheets(&rows_by_code);
+    let dir = resolve_dir(cli);
+    stock_core::ensure_export_dir(&dir)?;
+    let date = stock_core::default_date_ymd();
+    let path = stock_core::history_output_path(&dir, &date);
+    stock_core::write_history_xlsx(&path, &sheets)?;
+    // Q-B：CLI 显式打印缺席列名说明（概览 Sheet 数据区末行另有同一说明）
+    println!("{}", stock_core::MISSING_COLUMNS_NOTE);
+    Ok(Some(path.display().to_string()))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cli = parse_cli(&args);
+
+    if cli.action == CliAction::Help {
+        print!("{HELP_TEXT}");
         return Ok(());
     }
 
-    if once {
-        return run_once(&codes);
-    }
+    // 阶段 2：所有路径（--stats / --once / GUI / 导出）统一注入进程级默认节假日源。
+    // 读的是新文件 holidays.json（不是 config.json）；config::load() 位置不动。
+    // 未注入 / 文件缺失 / 损坏 → 默认空表，行为与改动前逐字一致（只跳周末）。
+    let holidays_json = config::load_holidays_text();
+    let calendar = stock_core::HolidayCalendar::from_json(&holidays_json);
+    let _ = stock_core::set_default_holiday_calendar(calendar);
 
-    // 与 stock_monitor 主窗口一致：无边框 + 置顶 + 半透明
-    let (w, h) = model::window_size(codes.len().max(1), false);
-    let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([w, h])
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_always_on_top()
-            // 必须允许 resize：DPI 变化后需要用 InnerSize 校正窗口物理尺寸
-            // （设成 false 时 winit 会忽略程序的尺寸请求，窗口会停留在初始大小）
-            .with_resizable(true)
-            .with_title("A股行情监控"),
-        ..Default::default()
-    };
-    eframe::run_native(
-        "stock-app",
-        native_options,
-        Box::new(move |cc| Ok(Box::new(StockApp::new(cc, codes)))),
-    )?;
-    Ok(())
+    match cli.action {
+        CliAction::Help => {
+            print!("{HELP_TEXT}");
+            Ok(())
+        }
+        CliAction::Once | CliAction::Stats => {
+            let codes = resolve_codes(&cli);
+            if codes.is_empty() {
+                eprintln!("自选股为空");
+                return Ok(());
+            }
+            if cli.action == CliAction::Stats {
+                run_stats(&codes)
+            } else {
+                run_once(&codes)
+            }
+        }
+        CliAction::ExportStats => run_export_stats(&cli),
+        CliAction::ExportCsv => run_export_csv(&cli),
+        CliAction::ExportHistory => run_export_history(&cli),
+        CliAction::PushDryRun => run_push_dry_run(&cli),
+        CliAction::TriggerExport => run_trigger_export(&cli),
+        CliAction::Gui => {
+            let codes = resolve_codes(&cli);
+            if codes.is_empty() {
+                eprintln!("自选股为空");
+                return Ok(());
+            }
+            let app_cfg = config::load();
+
+            // 与 stock_monitor 主窗口一致：无边框 + 置顶 + 半透明
+            let (w, h) = model::window_size(codes.len().max(1), false);
+            let native_options = eframe::NativeOptions {
+                viewport: egui::ViewportBuilder::default()
+                    .with_inner_size([w, h])
+                    .with_decorations(false)
+                    .with_transparent(true)
+                    .with_always_on_top()
+                    // 必须允许 resize：DPI 变化后需要用 InnerSize 校正窗口物理尺寸
+                    // （设成 false 时 winit 会忽略程序的尺寸请求，窗口会停留在初始大小）
+                    .with_resizable(true)
+                    .with_title("A股行情监控"),
+                ..Default::default()
+            };
+            eframe::run_native(
+                "stock-app",
+                native_options,
+                Box::new(move |cc| Ok(Box::new(StockApp::new(cc, codes, app_cfg)))),
+            )?;
+            Ok(())
+        }
+    }
 }
 
 /// 无界面取数（验证数据链路 / CI 冒烟）
 fn run_once(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
+    let rt = runtime()?;
 
     let (dark, dark_date) = rt.block_on(model::fetch_dark_index());
     let snapshot = rt.block_on(model::fetch(codes, &dark));
@@ -136,4 +379,302 @@ fn run_once(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err("没有取到任何行情".into());
     }
     Ok(())
+}
+
+/// 暗盘 3/5 日统计（CLI）：消费 `stock_core::compute_dark_trade_stats`。
+/// 阶段 3 / S3-09：空 `names` 换成 `model::load_name_map(...)`。
+fn run_stats(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let rt = runtime()?;
+
+    let names = model::load_name_map(&db_path());
+    let Some(stats) = rt.block_on(model::fetch_dark_stats(codes, &names)) else {
+        println!("暗盘数据暂不可用（非交易日 / 接口限流 / 当天数据尚未生成）");
+        return Ok(());
+    };
+
+    let m = &stats.market_summary;
+    println!("暗盘统计 · 最近交易日 {}", stats.date);
+    println!(
+        "全市场: 近3日净流入为正 {} 只 · 近5日净流入>3天 {} 只 · 累计净流入 {:.1} 万元",
+        m.inflow_3day_count, m.inflow_5day_gt3_count, m.total_inflow_wan
+    );
+    println!(
+        "{:<12}{:<12}{:>14}{:>12}{:>14}",
+        "代码", "名称", "近3日(万)", "5日正天数", "累计(万)"
+    );
+    for d in &stats.watchlist_details {
+        println!(
+            "{:<12}{:<12}{:>14.1}{:>12}{:>14.1}",
+            d.code, d.name, d.inflow_3day_wan, d.inflow_5day_count, d.total_inflow_wan
+        );
+    }
+    Ok(())
+}
+
+/// 产物 B：暗盘统计 xlsx（3 Sheet、无样式）。
+fn run_export_stats(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let Some(stats) = fetch_stats(cli) else {
+        println!("暗盘数据暂不可用，跳过产物 B 导出");
+        return Ok(());
+    };
+    match write_stats_file(cli, &stats)? {
+        Some(path) => println!("产物 B 已写出：{path}"),
+        None => println!("无符合条件的自选股（3日净流入>0且5日流入天数>3），跳过产物 B 导出"),
+    }
+    Ok(())
+}
+
+/// 产物 C：暗盘全市场 CSV（utf-8-sig）。
+fn run_export_csv(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    match write_csv_file(cli)? {
+        Some(path) => println!("产物 C 已写出：{path}（utf-8-sig）"),
+        None => println!("暗盘数据暂不可用 / 无可用交易日，跳过产物 C 导出"),
+    }
+    Ok(())
+}
+
+/// 产物 A：日线 + MA 最小可用集 xlsx。
+fn run_export_history(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    match write_history_file(cli)? {
+        Some(path) => println!("产物 A 已写出：{path}"),
+        None => println!("无自选股 / 日线数据暂不可用，跳过产物 A 导出"),
+    }
+    Ok(())
+}
+
+/// Q-F：只打印消息 / 通道 / payload 预览，**绝不发起任何 HTTP 请求**。
+fn run_push_dry_run(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let message = match fetch_stats(cli) {
+        Some(ref stats) => stock_core::format_dark_stats_message(stats),
+        None => "（暗盘数据暂不可用，仅演示 dry-run 通道与 payload 构造）".to_string(),
+    };
+    let cfg = config::load();
+    // H4：本轮不读取任何凭据值，has_* 恒 false
+    let push_cfg = stock_core::PushConfig {
+        push_enabled: cfg.push_enabled,
+        push_mode: cfg.push_mode.clone(),
+        has_app_credentials: false,
+        has_webhook: false,
+    };
+    let channel = stock_core::select_channel(&push_cfg);
+    let payload = stock_core::build_payload(channel, stock_core::PUSH_TITLE, &message, "");
+
+    println!("=== 推送 dry-run（本轮不实发）===");
+    if cli.push {
+        println!("（--push 保留参数名，本轮按 dry-run 处理，不实发）");
+    }
+    println!("通道：{channel:?}");
+    println!("消息：\n{message}");
+    match payload {
+        Some(p) => println!("payload 预览：\n{}", serde_json::to_string_pretty(&p)?),
+        None => println!("payload：未构造（push_enabled=false 或无可发通道；零外发）"),
+    }
+    println!("本轮不实发：未发起任何 HTTP 请求、未读取任何凭据。");
+    Ok(())
+}
+
+/// S3-07：`--trigger-export` 手动触发全部任务链（不置位、不启动后台常驻线程）。
+/// Q-E：用 `TaskOutcome` 区分文件产出与推送构造，`summarize_outcomes` 不复刻真源误报。
+fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let mut state = stock_core::CloseExportState::new();
+    // Q-C：默认空 holidays，与真源一致（只跳周末），不启用 holidays.json
+    let holidays = stock_core::HolidayCalendar::empty();
+    let decision = stock_core::should_export_now(&state, holidays.as_set(), false, true);
+    let mark_exported = match decision {
+        stock_core::ExportDecision::Run { mark_exported } => mark_exported,
+        stock_core::ExportDecision::Skip(reason) => {
+            println!("跳过手动导出：{reason:?}");
+            return Ok(());
+        }
+    };
+    if !state.try_begin() {
+        println!("导出任务正在执行中，跳过");
+        return Ok(());
+    }
+
+    let mut files: Vec<String> = Vec::new();
+    let mut outcomes: Vec<stock_core::TaskOutcome> = Vec::new();
+
+    // ① 产物 B（与推送共用同一次统计取数，避免重复联网）
+    let stats = fetch_stats(cli);
+    match &stats {
+        Some(s) => match write_stats_file(cli, s) {
+            Ok(Some(path)) => {
+                files.push(path);
+                outcomes.push(stock_core::TaskOutcome::FileProduced);
+            }
+            Ok(None) => outcomes.push(stock_core::TaskOutcome::Failed),
+            Err(e) => {
+                eprintln!("[WARN] 产物 B 导出失败：{e}");
+                outcomes.push(stock_core::TaskOutcome::Failed);
+            }
+        },
+        None => outcomes.push(stock_core::TaskOutcome::Failed),
+    }
+    // ② 产物 C
+    match write_csv_file(cli) {
+        Ok(Some(path)) => {
+            files.push(path);
+            outcomes.push(stock_core::TaskOutcome::FileProduced);
+        }
+        Ok(None) => outcomes.push(stock_core::TaskOutcome::Failed),
+        Err(e) => {
+            eprintln!("[WARN] 产物 C 导出失败：{e}");
+            outcomes.push(stock_core::TaskOutcome::Failed);
+        }
+    }
+    // ③ 产物 A
+    match write_history_file(cli) {
+        Ok(Some(path)) => {
+            files.push(path);
+            outcomes.push(stock_core::TaskOutcome::FileProduced);
+        }
+        Ok(None) => outcomes.push(stock_core::TaskOutcome::Failed),
+        Err(e) => {
+            eprintln!("[WARN] 产物 A 导出失败：{e}");
+            outcomes.push(stock_core::TaskOutcome::Failed);
+        }
+    }
+    // ④ 推送：只构造消息与 payload，不发送（H4 / Q-F）
+    let message = stats
+        .as_ref()
+        .map(stock_core::format_dark_stats_message)
+        .unwrap_or_default();
+    let cfg = config::load();
+    let push_cfg = stock_core::PushConfig {
+        push_enabled: cfg.push_enabled,
+        push_mode: cfg.push_mode.clone(),
+        has_app_credentials: false,
+        has_webhook: false,
+    };
+    let channel = stock_core::select_channel(&push_cfg);
+    let _payload = stock_core::build_payload(channel, stock_core::PUSH_TITLE, &message, "");
+    outcomes.push(stock_core::TaskOutcome::ConstructedOnly);
+
+    let summary = stock_core::summarize_outcomes(files, &outcomes);
+    // 手动触发 mark_exported=false → 不置位；用既有 `today_cn()` 注入日期，
+    // stock-app 不命名任何 chrono 类型（H6）。
+    let marked = state.mark_exported(stock_core::today_cn(), summary.files.len(), mark_exported);
+    state.end();
+
+    println!("=== 手动触发结果（不置位、不启动后台线程）===");
+    println!("产出文件 {} 个：", summary.files.len());
+    for f in &summary.files {
+        println!("  - {f}");
+    }
+    println!(
+        "推送：{}",
+        if summary.push_constructed {
+            "已构造，未发送"
+        } else {
+            "未构造"
+        }
+    );
+    if !summary.failure_message.is_empty() {
+        println!("说明：{}", summary.failure_message);
+    }
+    println!(
+        "当日防重标记：{}（手动触发不置位）",
+        if marked { "已置位" } else { "未置位" }
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(s: &str) -> String {
+        s.to_string()
+    }
+
+    #[test]
+    fn parse_cli_default_is_gui() {
+        let cli = parse_cli(&[]);
+        assert_eq!(cli.action, CliAction::Gui);
+        assert_eq!(cli.days, 5);
+        assert_eq!(cli.codes, None);
+        assert_eq!(cli.output, None);
+        assert!(!cli.push);
+    }
+
+    #[test]
+    fn parse_cli_all_actions() {
+        for (flag, expected) in [
+            ("--once", CliAction::Once),
+            ("--stats", CliAction::Stats),
+            ("--export-stats", CliAction::ExportStats),
+            ("--export-csv", CliAction::ExportCsv),
+            ("--export-history", CliAction::ExportHistory),
+            ("--push-dry-run", CliAction::PushDryRun),
+            ("--trigger-export", CliAction::TriggerExport),
+            ("--help", CliAction::Help),
+            ("-h", CliAction::Help),
+        ] {
+            let cli = parse_cli(&[a(flag)]);
+            assert_eq!(cli.action, expected, "{flag} 应映射到 {expected:?}");
+        }
+    }
+
+    #[test]
+    fn parse_cli_push_maps_to_dry_run() {
+        let cli = parse_cli(&[a("--push")]);
+        assert_eq!(cli.action, CliAction::PushDryRun);
+        assert!(cli.push);
+        let cli2 = parse_cli(&[a("--push-dry-run")]);
+        assert_eq!(cli2.action, CliAction::PushDryRun);
+        assert!(!cli2.push);
+    }
+
+    #[test]
+    fn parse_cli_help_text_declares_no_real_send() {
+        assert!(HELP_TEXT.contains("本轮不实发"));
+        assert!(HELP_TEXT.contains("--push-dry-run"));
+        assert!(HELP_TEXT.contains("--trigger-export"));
+        // --help 优先级最高，后续参数不改变动作
+        let cli = parse_cli(&[a("--stats"), a("--help"), a("--once")]);
+        assert_eq!(cli.action, CliAction::Help);
+    }
+
+    #[test]
+    fn parse_cli_codes_days_output() {
+        let cli = parse_cli(&[
+            a("--export-csv"),
+            a("--codes"),
+            a("600519,hk700,sh000001"),
+            a("--days"),
+            a("9"),
+            a("--output"),
+            a(" out/reports "),
+        ]);
+        assert_eq!(cli.action, CliAction::ExportCsv);
+        assert_eq!(
+            cli.codes,
+            Some(vec![
+                "sh600519".to_string(),
+                "hk00700".to_string(),
+                "sh000001".to_string(),
+            ])
+        );
+        assert_eq!(cli.days, 9);
+        assert_eq!(cli.output.as_deref(), Some(" out/reports "));
+    }
+
+    #[test]
+    fn parse_cli_unknown_flags_and_bad_days_are_tolerated() {
+        let cli = parse_cli(&[
+            a("--unknown-flag"),
+            a("--days"),
+            a("not-a-number"),
+            a("--stats"),
+        ]);
+        assert_eq!(cli.action, CliAction::Stats);
+        assert_eq!(cli.days, 5);
+        // 缺值选项不 panic、不吞掉后续动作
+        let cli2 = parse_cli(&[a("--codes"), a("--output"), a("--once")]);
+        assert_eq!(cli2.action, CliAction::Once);
+        // 最后一个动作生效
+        let cli3 = parse_cli(&[a("--once"), a("--stats")]);
+        assert_eq!(cli3.action, CliAction::Stats);
+    }
 }

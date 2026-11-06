@@ -1,3 +1,11 @@
+# 由 scripts/dump_py_keys.py 从 Python 版 easyquotation 真源（AST）导出
+# 请勿手工编辑；重新导出：python scripts/dump_py_keys.py
+# 键名逐一对齐是 pyeasyquotation drop-in 兼容的硬约束
+#
+# 本快照依据：D:\code\stock\.venv\Lib\site-packages\easyquotation\ (v0.7.7)
+# 2026-11-05 按真源逐字段核对补齐：补回腾讯 high_2/low_2、补全港股 29 键。
+# 重跑脚本可复现本文件（无需联网）。
+
 == SINA ==
 name = stock[1]
 open = float(stock[2])
@@ -31,6 +39,7 @@ ask5_volume = int(stock[29])
 ask5 = float(stock[30])
 date = stock[31]
 time = stock[32]
+# 共 32 个键
 
 == TENCENT ==
 name = stock[1]
@@ -62,7 +71,7 @@ ask4_volume = int(stock[26]) * 100
 ask5 = float(stock[27])
 ask5_volume = int(stock[28]) * 100
 最近逐笔成交 = stock[29]
-datetime = datetime.strptime(stock[30], "%Y%m%d%H%M%S")
+datetime = datetime.strptime(stock[30], '%Y%m%d%H%M%S')
 涨跌 = float(stock[31])
 涨跌(%) = float(stock[32])
 high = float(stock[33])
@@ -73,6 +82,8 @@ low = float(stock[34])
 turnover = self._safe_float(stock[38])
 PE = self._safe_float(stock[39])
 unknown = stock[40]
+high_2 = float(stock[41])
+low_2 = float(stock[42])
 振幅 = float(stock[43])
 流通市值 = self._safe_float(stock[44])
 总市值 = self._safe_float(stock[45])
@@ -84,8 +95,39 @@ PB = float(stock[46])
 均价 = self._safe_acquire_float(stock, 51)
 市盈(动) = self._safe_acquire_float(stock, 52)
 市盈(静) = self._safe_acquire_float(stock, 53)
+# 共 53 个键
 
 == HKQUOTE ==
+lotSize = float(quotation[0])
+name = quotation[1]
+price = float(quotation[3])
+lastPrice = float(quotation[4])
+openPrice = float(quotation[5])
+amount = float(quotation[6])
+now_1 = float(quotation[9])
+now_2 = float(quotation[19])
+volume_2 = float(quotation[29])
+date = quotation[30][:10].replace('/', '-')
+time = quotation[30][-8:]
+Pchange = float(quotation[31])
+dtd = float(quotation[32])
+high = float(quotation[33])
+low = float(quotation[34])
+now_3 = float(quotation[35])
+volume_3 = float(quotation[36])
+amountYuan = float(quotation[37])
+Amp = float(quotation[43])
+FFMCap = float(quotation[44])
+MarketCap = float(quotation[45])
+year_high = float(quotation[48])
+year_low = float(quotation[49])
+ODR = float(quotation[51])
+turnover = float(quotation[59])
+lotSize_2 = float(quotation[60])
+FF = float(quotation[69])
+TE = float(quotation[70])
+MA = float(quotation[73])
+# 共 29 个键
 
 == 公共方法 ==
 

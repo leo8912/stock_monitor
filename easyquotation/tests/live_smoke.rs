@@ -119,7 +119,9 @@ async fn eastmoney_market_quotes() {
             println!("明盘行情 {} 只，示例: {sample:?}", quotes.len());
         }
         Err(e) => {
-            println!("[跳过] 东财明盘接口当前不可用（限流/网络）：{e}");
+            // 明确打到 stderr：CI 里该 job 为 continue-on-error，
+            // 但不能让限流/接口变更被静默吞掉（日志里必须可见）。
+            eprintln!("[WARN] 东财明盘接口当前不可用（限流/网络/契约变更）：{e}");
         }
     }
 }

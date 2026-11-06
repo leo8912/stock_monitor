@@ -103,10 +103,18 @@ pub fn parse_tencent_response(text: &str, prefix: bool) -> HashMap<String, Tence
         let Some((key_part, quoted)) = segment.split_once('=') else {
             continue;
         };
-        let Some(key_part) = key_part.rsplit_once('_').map(|(_, code)| code) else {
+        // 对应 Python 版 `grep_stock_code = re.compile(r"(?<=_)\w+")`：
+        // `re.search` 取**第一个** `_` 之后的连续 `\w+`（下划线本身属于 `\w`），
+        // 所以 `v_r_hk00700` → `r_hk00700`，而非 `hk00700`。
+        // 早期用 `rsplit_once('_')` 取最后一段，多下划线 key 下与真源不一致。
+        let Some((_, suffix)) = key_part.split_once('_') else {
             continue;
         };
-        if key_part.is_empty() {
+        let prefixed_code: String = suffix
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .collect();
+        if prefixed_code.is_empty() {
             continue;
         }
         let payload = quoted.trim_matches(|c: char| c == '"' || c == ' ');
@@ -122,7 +130,7 @@ pub fn parse_tencent_response(text: &str, prefix: bool) -> HashMap<String, Tence
         };
         q.code = if prefix {
             // 对应 Python 版 grep_stock_code `(?<=_)\w+`：`v_sh600000` → `sh600000`
-            key_part.to_string()
+            prefixed_code
         } else {
             fields[2].to_string()
         };
@@ -178,12 +186,16 @@ fn tencent_from_fields(fields: &[&str]) -> std::result::Result<TencentQuote, ()>
         turnover: fs(38),
         pe: fs(39),
         unknown: fields[40].to_string(),
-        high_2: fs(41),
-        low_2: fs(42),
-        amplitude: fs(43),
+        // Python 真源 tencent.py 对 41/42/43/46 是**无条件 float()**，
+        // 类型恒为 float（解析失败时整批抛异常）。这里用必填解析 `f()?`：
+        // 脏数据改为跳过该条记录（既有的健壮性增强），但不再产出 None。
+        // 只有 _safe_float/_safe_acquire_float 对应的 9 个字段才允许 Option。
+        high_2: f(41)?,
+        low_2: f(42)?,
+        amplitude: f(43)?,
         float_market_cap: fs(44),
         total_market_cap: fs(45),
-        pb: fs(46),
+        pb: f(46)?,
         limit_up: f(47)?,
         limit_down: f(48)?,
         volume_ratio: fs(49),
@@ -192,4 +204,62 @@ fn tencent_from_fields(fields: &[&str]) -> std::result::Result<TencentQuote, ()>
         pe_dynamic: fs(52),
         pe_static: fs(53),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_tencent_response;
+
+    /// 构造一条合法的腾讯行情行：54 个 `~` 分隔字段。
+    /// `fi()` 读取的索引必须为整数串，其余数值字段用 `"1.0"`。
+    fn line(key: &str, code: &str) -> String {
+        const INT_INDICES: [usize; 11] = [7, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28];
+        let mut fields: Vec<String> = (0..54)
+            .map(|i| {
+                if INT_INDICES.contains(&i) {
+                    "1".to_string()
+                } else {
+                    "1.0".to_string()
+                }
+            })
+            .collect();
+        fields[1] = "浦发银行".to_string();
+        fields[2] = code.to_string();
+        fields[30] = "20261105150000".to_string();
+        format!("{key}=\"{}\"", fields.join("~"))
+    }
+
+    #[test]
+    fn prefix_true_uses_first_underscore_segment() {
+        // Python 版 `(?<=_)\w+` 在 `v_sh600000` 上得到 `sh600000`
+        let rows = parse_tencent_response(&line("v_sh600000", "600000"), true);
+        assert!(
+            rows.contains_key("sh600000"),
+            "实际键：{:?}",
+            rows.keys().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn prefix_true_multi_underscore_matches_python_regex() {
+        // `\w` 包含下划线，`re.search` 从第一个 `_` 之后贪婪匹配，
+        // `v_r_hk00700` → `r_hk00700`；旧实现的 rsplit 会误得 `hk00700`。
+        let rows = parse_tencent_response(&line("v_r_hk00700", "00700"), true);
+        assert!(rows.contains_key("r_hk00700"));
+        assert!(!rows.contains_key("hk00700"));
+    }
+
+    #[test]
+    fn unconditional_float_fields_are_always_parsed() {
+        // Python 真源 tencent.py 的 41/42/43/46 是无条件 float()，
+        // Rust 侧字段类型已改为 f64（编译期保证桥不会产出 None）。
+        let rows = parse_tencent_response(&line("v_sh600000", "600000"), false);
+        let q = rows.get("600000").expect("应解析出一条记录");
+        assert_eq!(q.high_2, 1.0);
+        assert_eq!(q.low_2, 1.0);
+        assert_eq!(q.amplitude, 1.0);
+        assert_eq!(q.pb, 1.0);
+        // 9 个 _safe_float / _safe_acquire_float 字段仍为 Option<f64>，类型对称
+        let _: Option<f64> = q.volume_ratio;
+    }
 }

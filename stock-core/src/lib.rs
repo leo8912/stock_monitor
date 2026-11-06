@@ -29,14 +29,61 @@ pub mod dark;
 pub mod error;
 pub mod store;
 
+// 阶段 2 新增模块（只追加；既有 4 个 `pub mod` 一行不改）
+pub mod calendar;
+pub mod pinyin;
+pub mod session;
+
 pub use calc::{
     change_percent, clean_code, color_for_percent, corrected_name, display_name, format_change,
     format_price, large_order_info, price_info, pure_code, seal_info, LargeOrderInfo, PriceInfo,
     SealInputs, SealKind,
 };
 pub use dark::{
-    compute_dark_trade_stats, recent_trade_dates, recent_trade_dates_now, today_cn, DarkTradeStats,
-    MarketSummary, WatchlistDetail,
+    compute_dark_trade_stats, consecutive_flow_index, recent_trade_dates, recent_trade_dates_now,
+    today_cn, DarkTradeStats, MarketSummary, WatchlistDetail,
 };
 pub use error::{Error, Result};
 pub use store::{escape_like_pattern, market_type_for, StockRecord, StockStore};
+
+// ── 阶段 2 新增公开 API 重导出（T01 / T02 / T03 / T05 收口核对）──
+// 本轮新增 0 个 Cargo 依赖：以下 API 全部只依赖 stock-core 已有的 chrono /
+// rusqlite(bundled) / serde_json；stock-app 只通过 stock_core::* 调用。
+pub use calendar::{
+    current_year_cn, default_holiday_calendar, holidays_for, market_session, market_session_now,
+    market_session_now_default, set_default_holiday_calendar, HolidayCalendar, MarketSession,
+};
+pub use dark::recent_trade_dates_from_calendar;
+pub use pinyin::{apply_pinyin, fallback_pinyin, import_pinyin_from, PinyinMap};
+pub use session::{pre_market_sleep_secs, RefreshAction, RefreshDecision, RefreshState};
+
+// ── 阶段 3 新增模块（T01 一次成型；既有 6 个 mod / 5 组 pub use 一行不改）──
+pub mod export;
+pub mod indicators;
+pub mod notify;
+pub mod schedule;
+
+pub use export::{
+    build_csv_row, build_csv_rows, build_history_net, build_history_sheets, build_stats_sheets,
+    calc_consecutive, csv_bytes, csv_escape, csv_headers, csv_output_path, ensure_export_dir,
+    extra_f64, extra_str, filter_stats_details, history_output_path, py_round_str, render_csv,
+    resolve_export_dir, stats_output_path, stock_sheet_name, write_csv, write_history_xlsx,
+    write_stats_xlsx, write_workbook, Cell, CsvRow, SheetData, CSV_BASE_HEADERS,
+    DEFAULT_EXPORT_DIR, OVERVIEW_HEADERS_B, SHEET_ALL, SHEET_COMBINED, SHEET_FILTERED,
+    SHEET_OVERVIEW, SHEET_OVERVIEW_A, STATS_HEADERS,
+};
+pub use indicators::{
+    build_history_rows, build_overview_row, derived_amount, ma, rolling_mean, sort_history_desc,
+    sort_overview_desc, stock_sheet_title, IndicatorRow, OverviewRow, HISTORY_HEADERS,
+    MISSING_COLUMNS_NOTE, OVERVIEW_HEADERS_A,
+};
+pub use notify::{
+    build_app_payload, build_payload, build_webhook_payload, choose_channel, clean_dispatch_text,
+    display_date, format_dark_stats_message, format_dark_trade_message, pad_right_chars,
+    select_channel, truncate_name_chars, PushChannel, PushConfig, PUSH_TITLE,
+};
+pub use schedule::{
+    default_date_ymd, should_export, should_export_now, summarize_outcomes, CloseExportState,
+    CloseWindow, ExportDecision, ExportSummary, SkipReason, TaskOutcome, CHECK_INTERVAL_SECS,
+    CLOSE_WINDOW_END_HMS, CLOSE_WINDOW_START_HMS,
+};
