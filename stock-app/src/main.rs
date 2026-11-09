@@ -44,6 +44,10 @@ const HELP_TEXT: &str = "\
   --push-dry-run       只打印推送消息 / 通道 / payload 预览
   --push               保留参数名，等价 --push-dry-run
   --trigger-export     手动触发全部导出任务（不置位、不启动后台线程）
+  --quant-scan         阶段 4：固定日线扫描，打印信号序列（确定性 JSON）
+  --quant-dry-run      阶段 4：量化闭环 dry-run（防抖 + 合并 + payload 预览）
+  --quant-parity-emit  阶段 4：重新发射 parity 的 Rust 产物
+  --quant-log          阶段 4：显式触发 quant_alerts_log 内存库回读验证（默认关闭）
   --help / -h          显示本帮助
 
 选项：
@@ -52,6 +56,8 @@ const HELP_TEXT: &str = "\
   --output DIR             覆盖导出目录（默认 AppConfig.export_dir / analysis_reports）
 
 重要：本轮推送为 dry-run，**本轮不实发**；不发起任何 HTTP 请求、不读取或落盘任何凭据。
+阶段 4 量化闭环同样**零外发**：零 HTTP、零凭据、不启后台线程、不写 Python 侧生产库；
+闭环终点是确定性文本 / JSON，`--quant-log` 默认关闭、仅显式触发且只写 Rust 侧内存库。
 ";
 
 /// CLI 动作（阶段 3 / S3-06）。
@@ -66,6 +72,11 @@ pub enum CliAction {
     PushDryRun,
     TriggerExport,
     Help,
+    // ── 阶段 4 追加 4 变体（既有 9 变体顺序一行不改，S4-07）──
+    QuantScan,
+    QuantDryRun,
+    QuantParityEmit,
+    QuantLog,
 }
 
 /// CLI 参数（阶段 3 / S3-06）。
@@ -114,6 +125,11 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
                 out.push = true;
             }
             "--trigger-export" => out.action = CliAction::TriggerExport,
+            // ── 阶段 4 追加 4 分支（既有分支一行不改）──
+            "--quant-scan" => out.action = CliAction::QuantScan,
+            "--quant-dry-run" => out.action = CliAction::QuantDryRun,
+            "--quant-parity-emit" => out.action = CliAction::QuantParityEmit,
+            "--quant-log" => out.action = CliAction::QuantLog,
             "--codes" => {
                 if let Some(raw) = args.get(i + 1) {
                     out.codes = Some(
@@ -285,6 +301,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::ExportHistory => run_export_history(&cli),
         CliAction::PushDryRun => run_push_dry_run(&cli),
         CliAction::TriggerExport => run_trigger_export(&cli),
+        // ── 阶段 4 追加 4 分派（既有分支一行不改）──
+        CliAction::QuantScan => run_quant_scan(&cli),
+        CliAction::QuantDryRun => run_quant_dry_run(&cli),
+        CliAction::QuantParityEmit => run_quant_parity_emit(&cli),
+        CliAction::QuantLog => run_quant_log(&cli),
         CliAction::Gui => {
             let codes = resolve_codes(&cli);
             if codes.is_empty() {
@@ -580,6 +601,201 @@ fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// ── 阶段 4：4 个 CLI 动作分派（S4-07 / T04；全零外发、全部输入注入）──────────
+
+/// 真源 fixture 路径（Q-A：`pos_desc` 固定串只在真源侧定义一次，Rust 侧读同一份）。
+fn stage4_fixture_path() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("out")
+        .join("stage4_golden")
+        .join("fixture.json")
+}
+
+/// Q-A：`desc` 为**注入输入**，Rust 侧透传不加工；优先读 golden 脚本写出的同一串。
+/// fixture 缺失时回退到普通占位串（**非 emoji 基准**，保证 CLI 独立可跑、输出确定）。
+fn quant_pos_desc() -> String {
+    const FALLBACK: &str = "布林位置(注入占位，非基准)";
+    let Ok(text) = std::fs::read_to_string(stage4_fixture_path()) else {
+        return FALLBACK.to_string();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return FALLBACK.to_string();
+    };
+    value
+        .get("pos_desc")
+        .and_then(|v| v.as_str())
+        .unwrap_or(FALLBACK)
+        .to_string()
+}
+
+/// 固定日线 fixture：60 根平台 11.0 + 两个唯一极值点（与 gen 脚本对称，无 np.random）。
+fn fixed_quant_bars() -> (Vec<easyquotation::KlineBar>, Vec<f64>) {
+    let n = 60usize;
+    let mut closes = vec![11.0f64; n];
+    let mut hist = vec![0.0f64; n];
+    closes[25] = 10.0;
+    hist[25] = -0.5;
+    closes[55] = 9.5;
+    hist[55] = -0.3;
+    let bars = closes
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| easyquotation::KlineBar {
+            date: format!("bar-{i:04}"),
+            open: c,
+            close: c,
+            high: c + 0.1,
+            low: c - 0.1,
+            volume: 1000.0,
+            extra: Vec::new(),
+        })
+        .collect();
+    (bars, hist)
+}
+
+fn quant_debounce_config() -> stock_core::DebounceConfig {
+    stock_core::DebounceConfig {
+        cooldown_seconds: stock_core::DEFAULT_COOLDOWN_SECONDS,
+        score_threshold: stock_core::DEFAULT_SCORE_THRESHOLD,
+        min_push_score: stock_core::DEFAULT_MIN_PUSH_SCORE,
+    }
+}
+
+fn quant_report_config() -> stock_core::ReportConfig {
+    stock_core::ReportConfig {
+        report_times: stock_core::DEFAULT_DAILY_REPORT_TIMES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        window_minutes: stock_core::DEFAULT_REPORT_WINDOW_MINUTES,
+    }
+}
+
+fn quant_pipeline_input() -> stock_core::PipelineInput {
+    let (bars, hist) = fixed_quant_bars();
+    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
+    let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
+    let audit = stock_core::AuditInfo {
+        label: "🟢 优质 ROE稳定".to_string(),
+        reasons: Vec::new(),
+        score_offset: 0.0,
+    };
+    let merge_items = vec![
+        stock_core::MergeSignalItem {
+            sig_name: stock_core::SIGNAL_MACD_BOTTOM.to_string(),
+            score: 3,
+            is_confluence: false,
+            is_priority: false,
+            p_info: stock_core::QuantPriceInfo {
+                price: 1800.5,
+                pct: 1.2,
+            },
+            audit: audit.clone(),
+        },
+        stock_core::MergeSignalItem {
+            sig_name: stock_core::SIGNAL_OBV_ACCUM.to_string(),
+            score: 2,
+            is_confluence: false,
+            is_priority: false,
+            p_info: stock_core::QuantPriceInfo {
+                price: 1800.5,
+                pct: 1.2,
+            },
+            audit,
+        },
+    ];
+    stock_core::PipelineInput {
+        symbol: "sh600519".to_string(),
+        stock_name: "贵州茅台".to_string(),
+        closes,
+        volumes,
+        macd_hist: hist,
+        pos_desc: quant_pos_desc(),
+        now_epoch: 1000.0,
+        now_cn: "2026-11-06 11:35:00".to_string(),
+        prior_states: Vec::new(),
+        cache_data: serde_json::json!({}),
+        merge_items,
+        history_list: None,
+        last_report_marker: None,
+    }
+}
+
+/// `--quant-scan`：固定日线扫描，打印信号序列（确定性 JSON，零联网）。
+fn run_quant_scan(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let (bars, hist) = fixed_quant_bars();
+    let scan = stock_core::scan_daily_snapshot("sh600519", &bars, &hist, &quant_pos_desc());
+    println!("=== 阶段 4 固定日线扫描（零联网 / 确定性 JSON）===");
+    println!("{}", serde_json::to_string_pretty(&scan)?);
+    Ok(())
+}
+
+/// `--quant-dry-run`：防抖 + 合并 + payload 预览，闭环终点为确定性 JSON。
+/// 零 HTTP / 零凭据 / 不启后台线程 / 不写 Python 侧生产库。
+fn run_quant_dry_run(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let output = stock_core::run_quant_pipeline(
+        &quant_pipeline_input(),
+        &quant_debounce_config(),
+        &quant_report_config(),
+        stock_core::SIGNAL_CACHE_EXPIRY_SECONDS,
+    );
+    println!("=== 阶段 4 量化闭环 dry-run（零外发）===");
+    println!("{}", serde_json::to_string_pretty(&output)?);
+    println!(
+        "emitted={}（未发起任何 HTTP 请求、未读取任何凭据、未启动后台线程）",
+        output.dry_run.emitted
+    );
+    Ok(())
+}
+
+/// `--quant-parity-emit`：供 parity 脚本重新发射 Rust 产物（只写 Rust 侧 out/）。
+fn run_quant_parity_emit(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."))
+        .join("out")
+        .join("stage4_rust");
+    let path = stock_core::emit_parity_artifact(&out_dir)?;
+    println!("阶段 4 parity Rust 产物已发射：{}", path.display());
+    Ok(())
+}
+
+/// `--quant-log`：Q-C **默认关闭**，仅本动作显式触发；只写 Rust 侧内存库，
+/// 回读 9 字段 / 2 索引 / 可回读，不写 Python 侧生产库、不与真源对拍数值。
+fn run_quant_log(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let store = stock_core::StockStore::open_in_memory()?;
+    let before = stock_core::quant_alerts_log_integrity(store.connection())?;
+    let record = stock_core::QuantAlertRecord {
+        symbol: "sh600519".to_string(),
+        name: Some("贵州茅台".to_string()),
+        signal_type: stock_core::SIGNAL_MACD_BOTTOM.to_string(),
+        timeframe: stock_core::DAILY_TF.to_string(),
+        status: "dry-run".to_string(),
+        price: Some(1800.5),
+        win_rate: Some(0.62),
+    };
+    let id = stock_core::insert_quant_alert(store.connection(), &record)?;
+    let after = stock_core::quant_alerts_log_integrity(store.connection())?;
+    println!("=== 阶段 4 quant_alerts_log 落库（仅 --quant-log / 内存库）===");
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "table": stock_core::QUANT_ALERTS_LOG_TABLE,
+            "inserted_id": id,
+            "column_count": after.column_count,
+            "column_names": after.column_names,
+            "index_names": after.index_names,
+            "row_count_before": before.row_count,
+            "row_count_after": after.row_count,
+            "default_disabled": true,
+            "parity_baseline": "新增能力，无可对拍基准（F2 真源空表）"
+        }))?
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -676,5 +892,57 @@ mod tests {
         // 最后一个动作生效
         let cli3 = parse_cli(&[a("--once"), a("--stats")]);
         assert_eq!(cli3.action, CliAction::Stats);
+    }
+
+    // ── 阶段 4 新增 parse_cli 单测（S4-07，4 个；既有 6 个不回退）──
+
+    #[test]
+    fn parse_cli_quant_scan() {
+        let cli = parse_cli(&[a("--quant-scan")]);
+        assert_eq!(cli.action, CliAction::QuantScan);
+        assert_eq!(cli.days, 5);
+        assert!(!cli.push);
+    }
+
+    #[test]
+    fn parse_cli_quant_dry_run() {
+        let cli = parse_cli(&[a("--quant-dry-run")]);
+        assert_eq!(cli.action, CliAction::QuantDryRun);
+        assert!(HELP_TEXT.contains("零外发"));
+        assert!(HELP_TEXT.contains("本轮不实发"));
+        assert!(HELP_TEXT.contains("--quant-dry-run"));
+    }
+
+    #[test]
+    fn parse_cli_quant_parity_emit() {
+        let cli = parse_cli(&[a("--quant-parity-emit")]);
+        assert_eq!(cli.action, CliAction::QuantParityEmit);
+    }
+
+    #[test]
+    fn parse_cli_quant_log() {
+        let cli = parse_cli(&[a("--quant-log")]);
+        assert_eq!(cli.action, CliAction::QuantLog);
+        // 既有 9 个 CliAction 变体顺序零改动、逐项 flag 映射不回退
+        for (flag, expected) in [
+            ("--once", CliAction::Once),
+            ("--stats", CliAction::Stats),
+            ("--export-stats", CliAction::ExportStats),
+            ("--export-csv", CliAction::ExportCsv),
+            ("--export-history", CliAction::ExportHistory),
+            ("--push-dry-run", CliAction::PushDryRun),
+            ("--trigger-export", CliAction::TriggerExport),
+            ("--help", CliAction::Help),
+            ("-h", CliAction::Help),
+        ] {
+            assert_eq!(
+                parse_cli(&[a(flag)]).action,
+                expected,
+                "既有动作 {flag} 不应回退"
+            );
+        }
+        // 新动作之间「最后一个生效」
+        let last = parse_cli(&[a("--quant-scan"), a("--quant-log")]);
+        assert_eq!(last.action, CliAction::QuantLog);
     }
 }

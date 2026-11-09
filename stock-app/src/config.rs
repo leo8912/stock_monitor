@@ -77,6 +77,23 @@ pub struct AppConfig {
     pub wecom_corpid: Option<String>,
     pub wecom_corpsecret: Option<String>,
     pub wecom_agentid: Option<String>,
+    // ── 阶段 4 新增 8 个配置位（S4-06；键名/默认值对齐 PRD_STAGE4.md:260）──
+    /// 量化扫描总开关（Rust 新增能力，本轮不接后台线程，D7 顺延）。
+    pub quant_enabled: bool,
+    /// 扫描间隔（秒），对齐 `quant_page.py:69` 默认 300。
+    pub quant_scan_interval: u64,
+    /// 最低推送评分，对齐 `quant_page.py:459` 默认 2。
+    pub quant_min_push_score: i32,
+    /// 信号冷却（秒），对齐 `quant_worker.py:821` 默认 1800。
+    pub quant_alert_cooldown: u64,
+    /// 评分显著变化阈值，对齐 `quant_worker.py:822` 默认 2。
+    pub quant_alert_score_threshold: i32,
+    /// 是否合并同标的信号，对齐 `quant_page.py` SETTINGS_KEYS 默认 true。
+    pub quant_alert_merge_enabled: bool,
+    /// 每日复盘触发时刻，对齐 `quant_worker.py:44` `["11:35","15:05"]`。
+    pub daily_report_times: Vec<String>,
+    /// 复盘触发窗口（分钟），对齐 `quant_worker.py:243` 默认 30。
+    pub report_trigger_window_minutes: i64,
 }
 
 impl Default for AppConfig {
@@ -106,6 +123,15 @@ impl Default for AppConfig {
             wecom_corpid: None,
             wecom_corpsecret: None,
             wecom_agentid: None,
+            // 阶段 4：8 个 quant_* 默认值（PRD_STAGE4.md:260）。
+            quant_enabled: false,
+            quant_scan_interval: 300,
+            quant_min_push_score: 2,
+            quant_alert_cooldown: 1800,
+            quant_alert_score_threshold: 2,
+            quant_alert_merge_enabled: true,
+            daily_report_times: vec!["11:35".to_string(), "15:05".to_string()],
+            report_trigger_window_minutes: 30,
         }
     }
 }
@@ -163,6 +189,26 @@ impl AppConfig {
         self.wecom_corpid = None;
         self.wecom_corpsecret = None;
         self.wecom_agentid = None;
+
+        // ── 阶段 4 追加规则（既有 23 字段规则逐字不变；R7 凭据收敛 4 行零改动）──
+        // daily_report_times：逐项 HH:MM 校验（复用 stock_core::parse_report_time，
+        // 对齐 quant_page.py:519-524 的正则，零新增 regex crate）；全非法 → 回落默认两项。
+        let valid_times: Vec<String> = self
+            .daily_report_times
+            .iter()
+            .filter(|t| stock_core::parse_report_time(t).is_some())
+            .cloned()
+            .collect();
+        if valid_times.is_empty() {
+            self.daily_report_times = vec!["11:35".to_string(), "15:05".to_string()];
+        } else {
+            self.daily_report_times = valid_times;
+        }
+        self.report_trigger_window_minutes = self.report_trigger_window_minutes.clamp(1, 240);
+        self.quant_alert_cooldown = self.quant_alert_cooldown.clamp(1, 86400);
+        self.quant_scan_interval = self.quant_scan_interval.clamp(30, 3600);
+        self.quant_min_push_score = self.quant_min_push_score.clamp(-5, 5);
+        self.quant_alert_score_threshold = self.quant_alert_score_threshold.clamp(0, 10);
     }
 
     /// Q-D：`None`/空白 → `PathBuf::from("analysis_reports")`；否则 `PathBuf::from(trim)`。
@@ -568,7 +614,190 @@ mod tests {
         ] {
             assert!(value[key].is_null(), "默认配置 {key} 必须为 null");
         }
-        // save() 会写出全部 23 个字段
-        assert_eq!(value.as_object().map(|m| m.len()), Some(23));
+        // save() 会写出全部 31 个字段（X3：阶段 4 追加 8 个 quant_* 配置位，23 → 31）
+        assert_eq!(value.as_object().map(|m| m.len()), Some(31));
+    }
+
+    // ── 阶段 4 新增单测（S4-06，8 个）──
+
+    #[test]
+    fn default_8_quant_fields() {
+        let c = AppConfig::default();
+        assert!(!c.quant_enabled);
+        assert_eq!(c.quant_scan_interval, 300);
+        assert_eq!(c.quant_min_push_score, 2);
+        assert_eq!(c.quant_alert_cooldown, 1800);
+        assert_eq!(c.quant_alert_score_threshold, 2);
+        assert!(c.quant_alert_merge_enabled);
+        assert_eq!(c.daily_report_times, vec!["11:35", "15:05"]);
+        assert_eq!(c.report_trigger_window_minutes, 30);
+    }
+
+    #[test]
+    fn old_23_key_config_still_loads() {
+        // 旧 23 键 JSON（缺 8 个阶段 4 字段）→ #[serde(default)] 全部回退，不回写覆盖。
+        let json =
+            r#"{"transparency":70,"refresh_secs":12,"push_enabled":true,"wecom_webhook":null}"#;
+        let c: AppConfig = serde_json::from_str(json).unwrap();
+        assert_eq!(c.transparency, 70);
+        assert_eq!(c.refresh_secs, 12);
+        assert!(c.push_enabled);
+        let d = AppConfig::default();
+        assert_eq!(c.quant_enabled, d.quant_enabled);
+        assert_eq!(c.quant_scan_interval, d.quant_scan_interval);
+        assert_eq!(c.quant_min_push_score, d.quant_min_push_score);
+        assert_eq!(c.quant_alert_cooldown, d.quant_alert_cooldown);
+        assert_eq!(c.quant_alert_score_threshold, d.quant_alert_score_threshold);
+        assert_eq!(c.quant_alert_merge_enabled, d.quant_alert_merge_enabled);
+        assert_eq!(c.daily_report_times, d.daily_report_times);
+        assert_eq!(
+            c.report_trigger_window_minutes,
+            d.report_trigger_window_minutes
+        );
+    }
+
+    #[test]
+    fn hhmm_valid_and_invalid() {
+        // 对齐 quant_page.py:523 的 re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)")。
+        for good in ["11:35", "9:05", "00:00", "23:59", "15:05"] {
+            assert!(
+                stock_core::parse_report_time(good).is_some(),
+                "{good} 应为合法 HH:MM"
+            );
+        }
+        for bad in ["25:00", "11:60", "abc", "24:00", "1:5", "12:345"] {
+            assert!(
+                stock_core::parse_report_time(bad).is_none(),
+                "{bad} 应为非法 HH:MM"
+            );
+        }
+        // sanitize 过滤非法项并保留合法项；全非法 → 回落默认两项。
+        let mut c = AppConfig {
+            daily_report_times: vec![
+                "11:35".to_string(),
+                "25:00".to_string(),
+                "9:05".to_string(),
+                "abc".to_string(),
+            ],
+            ..AppConfig::default()
+        };
+        c.sanitize();
+        assert_eq!(c.daily_report_times, vec!["11:35", "9:05"]);
+        let mut d = AppConfig {
+            daily_report_times: vec!["bad".to_string()],
+            ..AppConfig::default()
+        };
+        d.sanitize();
+        assert_eq!(d.daily_report_times, vec!["11:35", "15:05"]);
+    }
+
+    #[test]
+    fn report_window_clamp() {
+        let mut hi = AppConfig {
+            report_trigger_window_minutes: 99999,
+            ..AppConfig::default()
+        };
+        hi.sanitize();
+        assert_eq!(hi.report_trigger_window_minutes, 240);
+        let mut lo = AppConfig {
+            report_trigger_window_minutes: 0,
+            ..AppConfig::default()
+        };
+        lo.sanitize();
+        assert_eq!(lo.report_trigger_window_minutes, 1);
+    }
+
+    #[test]
+    fn cooldown_clamp() {
+        let mut hi = AppConfig {
+            quant_alert_cooldown: 999999,
+            ..AppConfig::default()
+        };
+        hi.sanitize();
+        assert_eq!(hi.quant_alert_cooldown, 86400);
+        let mut lo = AppConfig {
+            quant_alert_cooldown: 0,
+            ..AppConfig::default()
+        };
+        lo.sanitize();
+        assert_eq!(lo.quant_alert_cooldown, 1);
+        // 其余量化数值位也收敛
+        let mut m = AppConfig {
+            quant_scan_interval: 0,
+            quant_min_push_score: 99,
+            quant_alert_score_threshold: 999,
+            ..AppConfig::default()
+        };
+        m.sanitize();
+        assert_eq!(m.quant_scan_interval, 30);
+        assert_eq!(m.quant_min_push_score, 5);
+        assert_eq!(m.quant_alert_score_threshold, 10);
+    }
+
+    #[test]
+    fn serde_roundtrip_31_fields() {
+        let c = AppConfig {
+            quant_enabled: true,
+            quant_scan_interval: 600,
+            quant_min_push_score: 3,
+            quant_alert_cooldown: 900,
+            quant_alert_score_threshold: 4,
+            quant_alert_merge_enabled: false,
+            daily_report_times: vec!["10:00".to_string(), "14:30".to_string()],
+            report_trigger_window_minutes: 15,
+            ..AppConfig::default()
+        };
+        let text = serde_json::to_string(&c).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value.as_object().map(|m| m.len()), Some(31));
+        let back: AppConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), text);
+        assert_eq!(back.daily_report_times, vec!["10:00", "14:30"]);
+        assert!(back.quant_enabled);
+        assert!(!back.quant_alert_merge_enabled);
+    }
+
+    #[test]
+    fn four_wecom_still_null() {
+        // R7：config.rs:161-165 凭据收敛零改动；注入非空值后 sanitize 仍全为 null。
+        let mut c = AppConfig {
+            wecom_webhook: Some("https://example.invalid/hook".to_string()),
+            wecom_corpid: Some("corp".to_string()),
+            wecom_corpsecret: Some("secret".to_string()),
+            wecom_agentid: Some("1000002".to_string()),
+            ..AppConfig::default()
+        };
+        c.sanitize();
+        let text = serde_json::to_string(&c).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for key in [
+            "wecom_webhook",
+            "wecom_corpid",
+            "wecom_corpsecret",
+            "wecom_agentid",
+        ] {
+            assert!(value[key].is_null(), "阶段 4 后 {key} 仍必须恒为 null");
+        }
+        assert!(!text.contains("https://example.invalid"));
+    }
+
+    #[test]
+    fn field_count_some_31() {
+        // X3：新增 8 字段后 AppConfig 共 31 字段，save() 写出 31 键。
+        let value: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
+        assert_eq!(value.as_object().map(|m| m.len()), Some(31));
+        for key in [
+            "quant_enabled",
+            "quant_scan_interval",
+            "quant_min_push_score",
+            "quant_alert_cooldown",
+            "quant_alert_score_threshold",
+            "quant_alert_merge_enabled",
+            "daily_report_times",
+            "report_trigger_window_minutes",
+        ] {
+            assert!(value.get(key).is_some(), "缺少阶段 4 配置位 {key}");
+        }
     }
 }

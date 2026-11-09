@@ -273,3 +273,264 @@ Rust `%LOCALAPPDATA%\stock-app`；键名 `refresh_interval` ↔ `refresh_secs`�
 > 状态：阶段 3 由软件团队按标准 SOP 交付，工程师自报 10 项门禁全绿
 > （193 passed / 0 failed / 9 ignored、产物对拍 73 项全过）。QA 独立回归结论见
 > `MIGRATION_STATUS.md` 与 `VERIFY.md` 的阶段 3 章节。
+
+---
+
+## 十六、阶段 4 量化预警最小闭环：有意偏差 / 新增能力 / 对拍口径（2026-11-06）
+
+> 本节按 `DESIGN_STAGE4.md` §9.2 的 **18 条定稿文本**原样追加，**第十五节 10 条（`:245-276`）逐字零改动**（Q-F）。
+> 本节只交付一条**固定日线**最小闭环：`tf="daily"` / `category=9`，链路为
+> 「MACD 底/顶背离判定 → 放量脉冲指标快照 → 最小评分 → 防抖/合并/缓存解析/复盘触发 →
+> dry-run Webhook payload 预览」，终点为确定性文本 / JSON；全链路**零 HTTP、零凭据、不启后台线程、
+> 不写 Python 侧生产库**。每条的 `【证据】` `【对拍】` `【分类】` 锚点按定稿文本保留。
+> `ROADMAP.md` / `VERIFY.md` / `MIGRATION_STATUS.md` 由 team-lead 同步（Q-F / Q-G），实现者不触碰。
+---
+
+**条款 16-01 · 本轮闭环范围与「四零」终点** 【分类：实现约定】
+
+> 阶段 4 只交付一条**固定日线**最小闭环：输入固定 `tf="daily"` / `category=9`（`quant_engine_constants.py:59`），链路为「MACD 底/顶背离判定 → 放量脉冲指标快照 → 最小评分 → 防抖/合并/缓存解析/复盘触发 → dry-run Webhook payload 预览」，闭环终点为**确定性文本 / JSON**。全链路**零 HTTP、零凭据、不启后台线程、不写 Python 侧生产库**。全量指标（D1）、多周期（D2）、回测（D3）、完整评分因子（D4）、真实外发（D5）、复盘报告全文（D6）、后台常驻线程（D7）、自算 MACD 柱（D8）、产物 A 补列（D9）、阶段 1/2 遗留（D10）全部顺延。
+> 【证据】`PRD_STAGE4.md:253-278`（需求池）、`:286-297`（D1–D10）、`:460-466`（不做什么）；`VERIFY.md:509-511`（零网络静态核对法）。
+> 【对拍】T04 `dry_run_emitted_false_and_no_http`、T05 `no_http_no_credentials_static`；§10 门禁静态核对。
+
+---
+
+**条款 16-02 · `desc` 注入输入口径（Q-A）** 【分类：口径订正】
+
+> 布林位置描述 `desc` 在本轮作为**注入输入**：Python 真源侧由 `gen_stage4_golden.py` monkeypatch `get_bbands_position_desc`（`quant_engine.py:662` 调用点）返回**固定串**，Rust 侧 `scan_daily(..., pos_desc: &str)` **透传同一串**、不做加工，逐字段比对信号 4 字段中的 `desc` 与透传结果。**禁止在 Rust 侧写死任何 emoji 字符串充当基准**；固定串只在真源侧定义一次并写入 `fixture.json` 供两侧共用。`get_bbands_position_desc` 的真实布林计算顺延 **D1**（`quant_indicators.py:115-317` 依赖 `df.ta.*`）。
+> 【证据】`quant_engine.py:662`、`:348-354`（委托 `quant_indicators`）；`PRD_STAGE4.md:265`（S4-01 `pos_desc` 注入参数）；Q-A 拍板。
+> 【对拍】golden `signal_records` 条目 `desc` 字段逐字符；T04 `pipeline_output_deterministic_json`。
+
+---
+
+**条款 16-03 · 零新增依赖与 MACD 柱序列注入（Q-B）** 【分类：实现约定】
+
+> 阶段 4 **零新增第三方 crate、零新增 workspace member**，`Cargo.toml`（根 + 4 crate）与 `Cargo.lock` 全部零改动，workspace 仍 4 member（`Cargo.toml:1-3`）。MACD 判定层本轮以**注入柱序列**为输入（`macd_hist: &[f64]`，等价真源 `MACDh_12_26_9` 列），判定为纯 Rust 算术，不引入 `ta` / `pandas` 等价库。真源自身测试 `tests/test_quant_algorithms.py:40-47` 即采用「注入 `df["MACDh_12_26_9"]` 绕过 `df.ta.macd`」的路径，本轮沿用该已认可口径，非规避手段。
+> 【证据】`quant_engine.py:661` `df.ta.macd(append=True)`；`test_quant_algorithms.py:40-47`；`stock-core/Cargo.toml` 既有依赖；Q-B 拍板。
+> 【对拍】§6.2 精确 diff 核对；T05 `cargo_lock_and_toml_unchanged`。
+
+---
+
+**条款 16-04 · `vol` / `volume` 列名缺陷与 Rust 补列（F1）** 【分类：有意偏差】
+
+> Python 真源 `market_data_adapter.py:236-247`（腾讯通道）、`:295-308`（新浪通道）产出的成交量列名是 **`vol`**，而 `quant_indicators.py:140-141` / `:367-368` 读取 `df["volume"]`，`KeyError` 被 `:145-147` / `:374-376` 的 `except Exception` **静默吞掉**。因此**放量脉冲在真源生产链路无产物、不存在可逐值对拍的基准**（第十五节第 5 条已就产物 A 登记同型缺陷，本条针对阶段 4 放量脉冲单独登记）。Rust 侧 `KlineBar.volume`（`easyquotation/src/kline.rs:286`）无二义性，直接补 `volume` 列；此属**修正真源缺陷的有意偏差**。parity 一律走「**注入 `volume` 列**」路径（`tests/test_quant_indicators.py:15-26` 的 `_make_ohlcv` 范式），不以真源生产链路输出为 golden。
+> 【证据】`market_data_adapter.py:236-247` / `:295-308`；`quant_indicators.py:140-141` / `:145-147` / `:367-368` / `:374-376`；`kline.rs:280-288`（`KlineBar` 无 `amount` 字段）、`:37-41`（日线 volume 单位=手）。
+> 【对拍】golden `vol_const` / `vol_pulse` / `vol_exact_2x` / `vol_avg_zero` 四条；T01 `volume_pulse_*` 5 个单测内显式注释 F1。
+
+---
+
+**条款 16-05 · `quant_alerts_log` 是空表，无写入方（F2）** 【分类：真源事实】
+
+> `stock_db.py:303-321` 只有 `quant_alerts_log` 的 DDL（9 字段）与 2 个索引，全项目检索「`quant_alerts_log`」仅 DDL 命中，**无任何 INSERT / SELECT**，真源从未写入该表。Rust 侧 `stock-core/src/store.rs:82-94` 的 DDL 与之逐字一致。因此 `ROADMAP.md:149` 「基于已有 `quant_alerts_log` 表实现最小扫描器」的表述与事实不符，已订正。真源防抖状态的真实落点是 `signal_cache.json`（`signal_cache.py:75-91`），不是 SQLite。**对拍基准是信号序列，不是数据库表**。
+> 【证据】`stock_db.py:303-321`；`store.rs:82-94`；`PRD_STAGE4.md:188`（全项目 Grep 结论）；`ROADMAP.md:149-155`（订正后）。
+> 【对拍】不适用（事实登记）；落库验收见条款 16-11。
+
+---
+
+**条款 16-06 · 「放量脉冲」不是可扫描信号常量（F3）** 【分类：真源事实】
+
+> `quant_engine_constants.py:78-89` 恰定义 **12 个** `SIGNAL_*` 常量，其中**无「放量脉冲」**；`scan_all_timeframes`（`quant_engine.py:650-787`）不产出该信号。放量脉冲只作为 `calculate_comprehensive_indicators`（`quant_indicators.py:366-371`）的**指标字段** `volume_ratio` / `pulse`，被 `build_push_snapshot`（`:379`）拼进文案。Rust 侧不得把它当可扫描 signal，`VolumePulse` 实现为「指标快照字段 + 布尔判定」，不进入 `SignalRecord` 序列、不参与 `SCORE_WEIGHTS` 评分。
+> 【证据】`quant_engine_constants.py:78-89`；`quant_engine.py:650-787`；`quant_indicators.py:366-371` / `:379-394`；`PRD_STAGE4.md:212`。
+> 【对拍】T01 `signal_names_all_12_locked`；golden `signal_names.json` 恰 12 项。
+
+---
+
+**条款 16-07 · 信号名空格事故与归一化（F4）** 【分类：有意偏差（修正真源缺陷）】
+
+> `quant_engine_constants.py:75-77` 注释自承：「引擎产出 `"MACD底背离"`（无空格）而 `scan_rules` 比对 `"MACD 底背离"`（有空格），导致策略共振在生产环境从未触发」。真源 `quant_engine.py:410` 与 `scan_rules.py:30-32` 均以 `.replace(" ", "")` 归一化规避。Rust 侧 `[Q-07] normalize_signal_name` **同样归一化**，并在 `ALL_SIGNAL_NAMES`（12 项逐字转录）上**加单测锁定**：断言每项不含空格、`normalize_signal_name("MACD 底背离") == SIGNAL_MACD_BOTTOM`。不归一化即复现该缺陷。
+> 【证据】`quant_engine_constants.py:75-89`；`quant_engine.py:410`；`scan_rules.py:30-32`；`test_quant_algorithms.py:301`（带空格名）。
+> 【对拍】T01 `signal_names_all_12_locked` / `normalize_signal_name_spaces`；golden `intensity_score` 带空格名条目。
+
+---
+
+**条款 16-08 · MACD 柱依赖 `pandas_ta`，口径未定（F5）** 【分类：真源事实 / 顺延】
+
+> `quant_engine.py:14-23` 显示真源 `try import pandas_ta_classic / pandas_ta`，异常时 `ta = None` 仅 warning；`:595-648` `_ensure_ta_active()` 还有打包环境运行时补丁；`:661` `df.ta.macd(append=True)` 生成柱序列。其 **EMA 初始化方式 / 柱体定义未经实读确认，口径未定**。本轮按 Q-B 注入柱序列，**不从 `close` 自算**（复刻 `df.ta.macd`）顺延 **D8**；`PRD_STAGE4.md:295` 要求「须先由架构师用真源生成 golden 逐值校准，不得臆断」。
+> 【证据】`quant_engine.py:14-23` / `:595-648` / `:661`；`PRD_STAGE4.md:295`（D8）；Q-B。
+> 【对拍】不适用（顺延登记）；注入口径见条款 16-03。
+
+---
+
+**条款 16-09 · 评分辅助段静默吞异常（F6）** 【分类：真源事实 / 范围收缩】
+
+> `quant_engine.py:434-486` 的 RSI / EMA / RSRS 辅助评分段整段包在 `try ... except Exception: pass`（`:485-486`）中，**无日志**，其是否执行随 `pandas_ta` 是否可用而定，属「随环境而变」的行为。完整复刻无法得到稳定基准。本轮**明确不做**该辅助段，只做 `:412-432` 权重段与 `:489` `clamp[-5,5]`，并登记为**范围收缩**（另见条款 16-10）。
+> 【证据】`quant_engine.py:434-486`（尤其 `:485-486`）、`:489`；离线验证：注入 `RSI_14=10.0` 时单条 `MACD底背离` 得分由 `3` 变 `4`，`RSI_14=90.0` 时变 `2`，证明辅助段确实执行。
+> 【对拍】golden 每条评分条目带 `"excluded_section": "quant_engine.py:435-486"`。
+
+---
+
+**条款 16-10 · 评分范围收缩与 9 条权重逐条转录** 【分类：范围收缩】
+
+> `calculate_intensity_score`（`quant_engine.py:393-489`）本轮实现范围为：`df.empty → 0`（`:399-400`）、`len(curr) < 20 → 0`（`:405-406`）、信号名 `.replace(" ","")` 归一化（`:410`）、**9 条**权重分支（实读 `:413-432`，正向 5 条 `MACD底背离 +3 / OBV碎步吸筹 +2 / 量价背离(底) +2 / KDJ金叉 +1 / 均线金叉 +1`，负向 4 条 `MACD顶背离 -3 / 量价背离(顶) -2 / KDJ死叉 -1 / 均线死叉 -1`）、`max(-5, min(5, score))`（`:489`）。**明确不含** `:434-486` 辅助段（F6）。上游 PRD/任务摘要称「10 条权重」，**实读源码为 9 条，以源码为准**（事实订正）。为使 Python golden 只代表权重段，`gen_stage4_golden.py` 须注入**中性 TA 列** `RSI_14=50.0` / `EMA_5=EMA_20=EMA_60=close` / RSRS `z=0.0`，使辅助段贡献恒为 0；验证：`score([])=0`、单条 `MACD底背离=3`。
+> 【证据】`quant_engine.py:393-432` / `:489`；`quant_engine_constants.py:78-89`；离线验证数据见 §8.5。
+> 【对拍】T01 `score_weights_9_branches_and_clamp`；golden `intensity_score`（9 条 + 组合 + clamp 上下界 + 带空格名）。
+
+---
+
+**条款 16-11 · `quant_alerts_log` 落库为「新增能力，无可对拍基准」（Q-C）** 【分类：新增能力】
+
+> `quant_alerts_log` 落库**做但默认关闭**（S4-11 保留 P1）：仅 `--quant-log` CLI 显式触发；只写 Rust 侧 `%LOCALAPPDATA%\stock-app\stocks.db`（`config.rs:196-201` `data_dir()`）；经 `StockStore::connection()`（`store.rs:280-282`）INSERT 7 个显式列（`id` / `timestamp` 由 DB 生成，对齐 `SCHEMA :82-92` 共 9 列）；**`store.rs` 一行不改**。因 F2（真源从未写入），该功能属**新增能力，无可对拍基准**，不得写成「对齐真源」。验收只验 **9 字段 / 2 索引（`idx_qlog_symbol` / `idx_qlog_time`）/ 可回读 / 空表不报错**，**不验与真源一致**。
+> 【证据】`stock_db.py:303-321`；`store.rs:82-94` / `:280-282`；`PRD_STAGE4.md:265`（S4-11）；Q-C 拍板。
+> 【对拍】T04 `insert_quant_alert_9_columns` / `insert_quant_alert_2_indexes` / `insert_quant_alert_readback` / `quant_log_default_disabled`（内存库 `open_in_memory`，`store.rs:162-167`）。
+
+---
+
+**条款 16-12 · 24h 滑动过期（Q-D）** 【分类：口径订正】
+
+> 信号缓存去重按真源实现为 **`SIGNAL_CACHE_EXPIRY_SECONDS = 86400` 的 24h 滑动过期**（`quant_worker.py:45`；`signal_cache.py:53-59`：`now - v > expiry_seconds` 才剔除，**严格大于**，等于不过期；非数值 / 非有限 `NaN` / `Inf` 一律剔除），**不是按自然日清零**。Rust `[Q-17] parse_cache_payload` 逐条复刻，含键格式 `"symbol::signal_name"`（`KEY_SEPARATOR = "::"`，`signal_cache.py:17`）、新旧格式兼容（`:43-49`）、坏键跳过（`:37-39`）。跨自然日但 `elapsed < 86400` 的条目仍保留。
+> 【证据】`quant_worker.py:45` / `:130`；`signal_cache.py:17` / `:20-64`；`ROADMAP.md:144-170`（订正后原文）；Q-D 拍板。
+> 【对拍】T02 `cache_expiry_strictly_greater` / `cache_24h_sliding_not_natural_day`；golden `cache_parse` 含「恰好 86400 / 86401」两条。
+
+---
+
+**条款 16-13 · 报告当日去重口径订正** 【分类：口径订正】
+
+> 定时复盘的去重是**报告级当日去重**：`report_key = f"{today}_{report_type}"`（`quant_worker.py:262`，`report_type` 为 `morning` / `afternoon`），`_last_report_date == report_key` 则跳过（`:263-264`），命中后 `break`（`:270`）。`ROADMAP.md:144-170` 订正后已删除「按自然日清零」的错误表述。Rust `[Q-20]` 以 `ReportDecision.report_key` / `next_marker` 复刻，**不引入信号级自然日清零**；另有「未来日期 marker 视为脏状态全面停止触发」（`:237-241`）与周末跳过（`:233-235`）。
+> 【证据】`quant_worker.py:220-272`（尤其 `:231-235` / `:237-241` / `:261-270`）；`:44`（`["11:35","15:05"]`）、`:243`（窗口 30min）；`ROADMAP.md:144-170`。
+> 【对拍】T02 `report_1135_morning` / `report_1505_afternoon` / `report_1535_right_boundary` / `report_1536_outside_and_weekend` / `report_already_generated_dedup`；golden `report_triggers` 6 条。
+
+---
+
+**条款 16-14 · 复盘触发独立实现，不复用 `schedule.rs`（Q-E）** 【分类：实现约定】
+
+> `schedule.rs` 的 `should_export` / `CloseExportState` 固定收盘窗口 `15:05–15:30`（`schedule.rs:29-31`），而定时复盘为 `11:35` / `15:05` + 30min 窗口（`quant_worker.py:44` / `:243`）：`11:35` 会被 `should_export` 判为 `OutsideWindow` 永不触发。因此**不复用、不修改 `schedule.rs`**，在 `quant.rs` 新建独立纯函数 `[Q-20] check_and_trigger_reports`，复用 `calendar::cn_offset()`（`calendar.rs:23`）/ `hms()`（`:28`）、闭区间构造与 `reset_if_new_day`（`schedule.rs:248`）的**日期防重结构思路**（以 `next_marker` 返回新状态，由调用方写回）。`calendar.rs` 两个函数为 `pub(crate)`，`quant.rs` 同属 `stock-core` crate 可直接调用，**无需改可见性**。
+> 【证据】`schedule.rs:29-31` / `:37-60` / `:248`；`calendar.rs:22-30`；`quant_worker.py:44` / `:220-272`；Q-E 拍板。
+> 【对拍】T02 复盘 5 个单测；§2.2 边界表 `schedule.rs` 行「零 diff · 不复用」。
+
+---
+
+**条款 16-15 · 时区差异与 `now` 一律注入** 【分类：口径订正】
+
+> 真源防抖用 `time.time()`（epoch，`quant_worker.py:817`）、复盘用 `datetime.now()`（**本地时区**，`:230`）；Rust 侧 `calendar.rs:12-13` 注释明确「时区统一 chrono UTC+8；Python 用本地时区 `datetime.now()`」。为消除差异，本轮所有 `now` **一律由调用方注入**：防抖用 `f64` epoch、复盘用 `DateTime<FixedOffset>`（UTC+8，复用 `cn_offset()`），函数内**不读系统时钟**，golden 侧用 `patch('...quant_worker.time.time', return_value=1000.0)` 与 `patch('datetime.datetime', FakeDT)` 注入固定时刻。输入 `now_cn` 用 `"YYYY-MM-DD HH:MM:SS"` 字符串以避免 chrono 序列化差异。
+> 【证据】`quant_worker.py:817` / `:230`；`calendar.rs:12-13` / `:23`；`signal_cache.py:28`（`now` 参数）；`PRD_STAGE4.md:264`（时区口径差异）。
+> 【对拍】golden `push_decisions` / `report_triggers`；T02 防抖 7 + 复盘 5 单测。
+
+---
+
+**条款 16-16 · parity 容差、累加顺序差与假 golden 防线** 【分类：对拍口径】
+
+> parity 逐字段比对：**纯算术容差 `1e-9`**；**文本 / 枚举 / int / 信号名逐字符零容差**；**不放宽容差**。`pandas DataFrame.rolling(20).mean()` 与 Rust `rolling_mean`（`indicators.rs:68-79` 朴素滑动累加）的累加顺序差单列登记，固定输入用常量序列使二者在 `1e-9` 内一致，个别超差样本单列说明而非放宽全局容差。`Python` 的 `f"{x:.0f}"` 与 Rust `format!("{:.0}", x)` 的 ties-to-even 差异同 `VERIFY.md:270-271` 登记，fixture 避开 `x.x5` 边界。另：`quant_engine.py:782-783` 与 `quant_indicators` 内部多处 `try...except` 会**静默吞异常并残留信号**（离线验证见 §8.6），故 golden 脚本**优先直接调纯函数**、不走 `scan_all_timeframes` 作为数值基准，并断言 `app_logger.warning` / `error` 零命中，防止「假 golden」。
+> 【证据】`indicators.rs:63-81`；`quant_engine.py:782-783`；`quant_indicators.py:95-97` / `:374-376`；`VERIFY.md:270-271` / `:488-493`。
+> 【对拍】§8.3 容差表；§8.6 防线三条；T05 删除实验（`--no-emit` → exit 1）。
+
+---
+
+**条款 16-17 · 事实差异订正登记（3 项）** 【分类：口径订正】
+
+> 架构师独立实读后对上游描述作 3 项订正，实现者以**源码行号**为准：
+> 1. `lib.rs` 当前为 **11 个 `pub mod`**（`:27-30` 4 个 + `:33-35` 3 个 + `:61-64` 4 个）与 **12 组 `pub use` 起始行**（`:37/:42/:46/:47/:52/:56/:57/:58/:66/:75/:80/:85`），非阶段 3 旧注释所称「6 mod / 5 组」或任务摘要「6 mod / 9 组」；阶段 4 **所有既有行零改动**，只追加 `pub mod quant;` 与 1 组 `pub use`。
+> 2. 评分权重实读为 **9 条**（`quant_engine.py:413-432`），非「10 条」，逐条转录见条款 16-10 与 §3.1.2。
+> 3. `AppConfig` 当前 **23 字段**（`config.rs:49-79`：15 + 8），`config::tests:571-572` 硬编码 `Some(23)`；追加 8 个 `quant_*` 字段后须改为 `Some(31)`。所有既有 `AppConfig { ... }` 字面量带 `..AppConfig::default()`，不编译缺字段。
+> 【证据】`lib.rs:27-85`；`quant_engine.py:412-432`；`config.rs:49-80` / `:571-572`；§0.4 X1/X2/X3。
+> 【对拍】T03 `field_count_some_31` / `serde_roundtrip_31_fields`；§6.3 `lib.rs` 精确 diff。
+
+---
+
+**条款 16-18 · dry-run payload 预览与第十五节零改动** 【分类：实现约定】
+
+> dry-run 推送通道复用 `notify.rs` 且不修改该模块：`clean_dispatch_text`（`:160-174`）/ `build_webhook_payload`（`:178-185`）/ `select_channel`（`:243-246`）/ `build_payload`（`:250-261`）；`push_enabled=false`、`has_app_credentials=false`、`has_webhook=false` → `PushChannel::Disabled`，`emitted` 恒 `false`，只 `println!` 确定性 JSON。`notify.rs:8-12` 「绝不发 HTTP / 不读取落盘凭据」硬约束原样保留。`HELP_TEXT` 追加「零外发」。`docs/endpoint-contract.md` **第十五节 10 条（`:245-276`）零改动**，第十六节以新章节追加于其后；`ROADMAP.md` / `VERIFY.md` / `MIGRATION_STATUS.md` 由 team-lead 同步（Q-F / Q-G）。
+> 【证据】`notify.rs:8-12` / `:160-261`；`main.rs:34-55`（`HELP_TEXT`）；`endpoint-contract.md:245-276`；Q-F / Q-G 拍板。
+> 【对拍】T04 `dry_run_*` 4 个单测；T05 `no_http_no_credentials_static`；§9.1 第十五节零改动声明。
+
+### 16.A 逐条对拍证据索引（T05/T06 实跑，2026-11-06）
+
+> **【计数更新 · 2026-11-09 Round 2 收口】** 下表为 Round 1 前的历史实跑快照，保留不改。
+> Round 2 收口后实测：**58 条 golden / 59 emit cases / 133 逐字段项 / 673 PASS / 0 SKIP / 0 FAIL**，
+> 删除实验 **19 FAIL / exit 1**、`cargo test` **266 passed / 0 failed / 9 ignored**。
+> Q-23 行为不等价与 history 非空覆盖缺口已收敛，详见 16.B / 16.C 与 `VERIFY.md` §11。
+>
+> 证据口径：golden 条目见 `out/stage4_golden/*.json`（12 类 / 52 条，每条 `source="python_truth"`）；
+> Rust 产物见 `out/stage4_rust/stage4_signals.json`（`source="rust_emit"`，53 个固定 case）；
+> 逐字段比对报告见 `out/stage4_parity_report.txt`。单测名对应
+> `stock-core/src/quant.rs::tests`（50 个）、`stock-core/tests/stage4_signals.rs`（6 个）、
+> `stock-app/src/config.rs` / `src/main.rs`（12 个）。门禁编号对应 `DESIGN_STAGE4.md` §10 G01～G17。
+
+| 条款 | golden 条目 / Rust 产物 case | 单测名 | 门禁 / 实跑结论 |
+|---|---|---|---|
+| 16-01 | `signal_records` / `divergence_text` / `volume_pulse` / `intensity_score` 全类 | `dry_run_emitted_false_and_no_http`、`no_http_no_credentials_static`、`pipeline_output_deterministic_json` | G13/G14/G15：dry-run `emitted=false`；生产区 `reqwest`/`std::net`/`TcpStream`/`http(s)://` 零命中 |
+| 16-02 | `signal_records_bottom.desc`（`pos_desc` 注入串逐字符） | `pipeline_output_deterministic_json`、`fixture_is_deterministic` | G07/G08：`fixture.json` 的 `pos_desc` 与 golden `desc` 一致；Rust 侧无写死 emoji |
+| 16-03 | `macd_bottom` / `macd_top` / `macd_none`（注入 `MACDh_12_26_9`） | `macd_bottom_detail_six_fields`、`macd_top_detail_six_fields` | G16：`Cargo.toml`/`Cargo.lock` SHA-256 零改动；workspace 仍 4 member；T05 `cargo_lock_and_toml_unchanged` |
+| 16-04 | `vol_const` / `vol_pulse` / `vol_exact_2x` / `vol_avg_zero` | `volume_pulse_ratio_1e9`、`volume_pulse_avg_zero`、`volume_pulse_exactly_2x_false`、`volume_pulse_text_exact`、`volume_pulse_short_sample` | G07/G08：4 条 `volume_ratio`/`is_pulse`/`pulse_text` 逐字段 `1e-9`/零容差全过 |
+| 16-05 | 不适用（事实登记） | `quant_log_default_disabled`、`insert_quant_alert_readback` | G14：`--quant-log` 内存库 9 字段 / 2 索引 / 可回读；默认关闭 |
+| 16-06 | `signal_names_12`（恰 12 项，无「放量脉冲」） | `signal_names_all_12_locked`、`signal_names_12_exact` | G08：`signal_names.json` 12 项逐字一致 |
+| 16-07 | `intensity_score.score_spaced_name`（带空格名归一化） | `normalize_signal_name_spaces`、`signal_names_all_12_locked` | G08：带空格名得分 `3` 与无空格名一致 |
+| 16-08 | 不适用（顺延 D8 登记） | `macd_len_less_than_2window_none`（注入柱序列路径） | G16：零新增 crate；柱序列由 `fixture.json` 注入 |
+| 16-09 | `intensity_score` 15 条均带 `excluded_section="quant_engine.py:435-486"` | `score_weights_9_branches_and_clamp` | G08：parity 逐条校验 `neutral_ta=true` 与 `excluded_section`，辅助段不做 |
+| 16-10 | `intensity_score` 15 条（9 权重 + `clamp` 上/下界 + 带空格名 + 组合） | `score_weights_9_branches_and_clamp` | G08：`score_empty=0` / `score_short=0` / `score_all_nine=2` / `score_clamp_up=5` / `score_clamp_down=-5` 全过 |
+| 16-11 | 不适用（新增能力，无可对拍基准） | `insert_quant_alert_9_columns`、`insert_quant_alert_2_indexes`、`insert_quant_alert_readback`、`quant_log_default_disabled` | G14：`idx_qlog_symbol` / `idx_qlog_time` 存在；`store.rs` 零改动 |
+| 16-12 | `cache_parse` 6 条（含恰好 86400 / 86401、跨自然日） | `cache_expiry_strictly_greater`、`cache_24h_sliding_not_natural_day`、`cache_parse_non_finite_removed`、`cache_parse_bad_key_skipped`、`cache_parse_legacy_timestamp` | G08：`expired_count` / `skipped_bad_keys` / `last_signal_time` / `signal_states` 逐字段零容差全过 |
+| 16-13 | `report_triggers` 7 条（11:35 / 15:05 / 15:35 / 15:36 / 周末 / 已生成 / 未来 marker） | `report_1135_morning`、`report_1505_afternoon`、`report_1535_right_boundary`、`report_1536_outside_and_weekend`、`report_already_generated_dedup` | G08：`triggered` / `report_key` / `skip_reason` / `next_marker` 逐字符全过 |
+| 16-14 | `report_triggers.report_1135_morning`（`should_export` 会判窗外） | T02 复盘 5 个单测、`check_and_trigger_reports` 注入 `DateTime<FixedOffset>` | G08；`schedule.rs` 零 diff、不调用；`calendar.rs` 两个 `pub(crate)` 函数同 crate 复用 |
+| 16-15 | `push_decisions`（`now=1000.0` 注入）/ `report_triggers`（`now` 字符串注入） | T02 防抖 7 + 复盘 5 单测 | G08：5 类 `(allow, reason_text, placeholder)` 与 7 类复盘判定逐字符零容差全过 |
+| 16-16 | 12 类 golden 全量（52 条 / 逐字段 127 项） | `emit_writes_stage4_signals_json`、`pipeline_matches_golden_in_memory` | G07（captured_warnings=0）/ G08（611 PASS / 0 SKIP / 0 FAIL）/ G09（删除实验 `exit 1`、13 FAIL、0 SKIP）/ G10（默认含 emit `exit 0`、产物重新生成） |
+| 16-17 | `signal_names_12`；`config` 31 字段；`lib.rs` 11 mod / 12 组 `pub use` | `field_count_some_31`、`serde_roundtrip_31_fields`、`default_8_quant_fields`、`parse_cli_quant_log` | G02/G04/G06：`Some(31)` 生效；既有 9 个 `CliAction` 变体与 6 个 `parse_cli` 单测不回退 |
+| 16-18 | `divergence_text` / `signal_records` / `merge_signals`（payload 结构） | `dry_run_clean_dispatch_text_exact`、`dry_run_webhook_payload_structure`、`dry_run_channel_disabled`、`dry_run_emitted_false_and_no_http` | G13/G15/G17：第十五节 `:245-276` 10 条逐字零改动；第十六节以 `## 十六、` 追加于其后 |
+
+> 实跑结论：G07 12 类 golden / 52 条（`source="python_truth"`、`captured_warnings=0`）；
+> G08 `通过 611 / 跳过 0 / 失败 0`（默认强制重新发射）；G09 `--no-emit` 删除实验
+> `exit 1` / 13 FAIL / 0 SKIP（未把 `check(False)` 降级为 skip）；G10 默认含 emit `exit 0`、
+> 产物重新生成 53 个 case。容差：纯算术 `1e-9`，文本 / 枚举 / int / 信号名 / bool 零容差，未放宽。
+
+### 16.B 实现侧编译强制偏差（在 §9.2 定稿文本之外登记，均为真实编译事实）
+
+| # | 设计标注 | 编译 / lint 根因 | 实际修正 | 影响 |
+|---|---|---|---|---|
+| 1 | `lib.rs` 直接重导出 `PriceInfo` | `E0252`：与 `calc::PriceInfo` 同名冲突 | 重导出层别名 `PriceInfo as QuantPriceInfo`（`quant.rs` 内类名不变）；`main.rs` 用 `stock_core::QuantPriceInfo` | 仅导出名变化，结构体与签名零改动 |
+| 2 | `VolumePulse` derive `Copy` | `E0204`：字段 `pulse_text: Option<String>` 不实现 `Copy` | 去掉 `Copy` derive | 语义不变；`Clone` / `PartialEq` / `Serialize` 保留 |
+| 3 | `sort_signals(signals: &mut Vec<SignalRecord>)` | G03 `clippy -D warnings` 的 `clippy::ptr_arg`（§3.4 设计签名） | 改为 `&mut [SignalRecord]`（按「定位根因、不加 `#[allow]` 掩盖 lint」） | 行为等价；全部调用点传 `&mut Vec` 自动解引用为切片，`sort_by_key` 稳定排序不变 |
+
+> **Round 1 订正（2026-11-06）**：原「另登记 2 项真源实读差异」中的 ① **升级为
+> 「确定性行为不等价 → 已修正」**，不再是单纯的文案标注差异（详见下表与 16.C）。
+>
+> | # | 项 | 修正前 | 修正后 | 证据 |
+> |---|---|---|---|---|
+> | Q-23 | `format_history_text` / `merge_signals_text` | `HistoryEntry { win_rate, avg_profit_pct }`；`format_history_text` 产出「历史复盘」；`merge_signals_text` 在 history 非空时把「历史复盘」追加进 `cycle_info` | `HistoryEntry { time, name }`；`format_history_text` 逐字对齐真源 `alert_text.py:14-20`「今日轨迹」（取最后 5 条、`" → "` 连接、空则 `""`）；新增 `format_backtest_stats` / `BacktestStats` 对齐 `:35-42`「历史复盘」（`total_signals >= 3` 门槛 + 三档 icon）；`merge_signals_text` 的 history 分支追加「今日轨迹」，与真源 `:104-115` 逐字符一致 | 新增 6 条真源 golden + 6 个 Rust emit case + 5 个 Rust 单测；见 16.C |
+>
+> ② `_truth_volume_pulse` 标注订正：**并非「逐行转录」**，而是按真源
+> `quant_indicators.py:367-371` 4 行语义**等价重写 + 字段映射**（真源无独立纯函数；
+> `volume_ratio` / `pulse` → golden 的 `volume_ratio` / `is_pulse` / `pulse_text`）；
+> 额外 `pd.isna(vol_avg20)` 保护为**有意增强**（真源无该保护，避免 NaN 比较）；
+> 刻意不调用 `calculate_comprehensive_indicators`（其内部 `try...except` 会静默吞异常
+> 打 WARNING，§8.6 假 golden 陷阱）。等价性已由 QA 独立重算 4/4 MATCH 验证；
+> 本轮函数体零改动，4 条 volume golden 的值与 `volume_pulse.json` SHA-256
+> （`d3664415…`）保持不变，逻辑未动。
+>
+> ③ `gen_stage4_golden.py` 的 `STOCK_ROOT` / `sys.path.insert` **仅作辅助定位与打印**；
+> 真源模块实际由 venv editable install finder
+> （`__editable___stock_monitor_4_10_0_finder.py:9` 的 `MAPPING`）解析。import 逻辑与
+> 「真源不可导入直接 `exit 1`、无 fallback」**零改动**（QA 的 CF1b 已证 `exit 1`）。
+
+> 环境 `[WARN]` 登记：Windows 并发删除 incremental lock 时偶发
+> `warning: error deleting lock file for incremental compilation session directory ... (os error 5)`；
+> G03 用 `CARGO_INCREMENTAL=0` 后零 warning，`cargo check -p stock-core` 亦零 warning，
+> 编译 / 测试 / parity 结论不受影响。
+
+### 16.C Q-23 Round 1：新增对拍 case 与覆盖缺口补齐（2026-11-06）
+
+> **覆盖缺口**：Round 1 前 `merge_signals` 的 2 条 golden 均传 `history_list=None`，
+> 原 611 PASS **未覆盖** `merge_signals_text` 的 history 非空分支，因而没能发现
+> Q-23 的确定性行为不等价。本节 6 条新增 case 全部为 **Python 真源函数真实调用**。
+>
+> | 新增 case（`merge_signals.json`） | 真源函数 / 行号 | 验证内容 |
+> |---|---|---|
+> | `today_track_nonempty` | `format_history_text` / `alert_text.py:14-20` | 6 条截断到后 5 条、`" → "` 连接、`"\n今日轨迹："` 前缀 |
+> | `today_track_empty` | `format_history_text` / `:14-20` | 空列表返回 `""` |
+> | `merge_with_history` | `merge_signals_text` / `:45-123`、`:104-115` | history 非空时 `cycle_info` 逐字符追加「今日轨迹」 |
+> | `backtest_stats_icon_bolt` | `format_backtest_stats` / `:35-42` | `wr=50` → ⚡ 档 |
+> | `backtest_stats_icon_warn` | `format_backtest_stats` / `:35-42` | `wr=30`、负均益 → ⚠️ 档 |
+> | `backtest_stats_below_threshold` | `format_backtest_stats` / `:35-42` | `total_signals=2 < 3` → `""` |
+>
+> 原 `history_text_nonempty` 保留：golden 来自真源 `format_backtest_stats`，Rust 侧由
+> 新增 `format_backtest_stats` 产出，逐字符一致（✅ 档 / `wr=62`）。6 条新 case 均带
+> `source="python_truth"` / `truth_ref` / `no_swallowed_exception`；
+> `parity_stage4_signals.py` 用 `Q23_REQUIRED_CASES` 显式锁定 6 个 case 的**存在性**与
+> **逐字段比对完成**，并加「`cycle_info` 含『今日轨迹』且不含『历史复盘』」的语义反向守卫
+> （防止「两侧都错但一致」的假对拍）；删除实验分支同样点名这 6 个 case 并 `check(False)`。
+> `stock-core/tests/stage4_signals.rs` 同步新增 2 个 `#[test]`、`run_in_memory_assertions`
+> 追加 2 条语义断言、emit 产物 case 数门槛 `52 → 58` 并锁定 6 个新 case 名。
+> `lib.rs` 追加 `format_backtest_stats` / `BacktestStats` 重导出（既有 11 mod / 12 组
+> `pub use` 起始行零删除）。
+>
+> 16.A 证据索引中的「52 条 / 611 PASS」为 **Round 1 前的历史实跑记录**，保留不改；
+> Round 1 后的实测计数见 Round 2 回归报告。第十五节 10 条与 §9.2 的 18 条定稿文本
+> 均逐字零改动。
+
