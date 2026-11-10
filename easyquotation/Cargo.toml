@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2021"
 description = "Rust 移植版 easyquotation：A 股免费实时行情（新浪/腾讯）、港股、集思录、腾讯日K线"
 license = "MIT"
-documentation = "https://github.com/shidenggui/easyquotation"
+documentation = "https://docs.rs/easyquotation"
 keywords = ["stock", "china", "a-share", "quotation", "finance"]
 categories = ["finance", "api-bindings"]
-
+readme = "README.md"
 [dependencies]
 encoding_rs = "0.8"
 futures = "0.3"

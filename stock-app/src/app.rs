@@ -634,10 +634,9 @@ pub(crate) fn hex(h: &str) -> Color32 {
 fn now_hhmm() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() + 8 * 3600)
-        .unwrap_or(0)
-        % 86400;
-    format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    easyquotation::hhmm_from_epoch_secs(secs as i64)
 }
 
 /// 加载中文粗体字体。

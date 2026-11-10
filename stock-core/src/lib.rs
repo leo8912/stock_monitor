@@ -195,3 +195,14 @@ pub use quant::{
     VOLUME_PULSE_MULTIPLIER,
     VOLUME_PULSE_TEXT_PREFIX,
 };
+
+// ── 阶段 5：长尾模块（只追加 pub mod；pub use 重导出在收口统一追加）──
+pub mod hk_codes;
+pub mod hk_diff;
+pub mod log_cleaner;
+pub mod stage5_error;
+pub mod update_install;
+pub mod updater;
+pub mod wave;
+pub mod wave_prediction;
+pub mod wave_report;

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "stock_monitor 的业务层 Rust 移植：行情业务计算 + SQLite 持久化（与 Python 版数据库文件兼容）"
 license = "MIT"
-
+readme = "README.md"
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 easyquotation = { path = "../easyquotation" }

@@ -253,26 +253,7 @@ pub fn today_ymd_cn() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    // 16:00 UTC = 次日 00:00（北京时间）
-    let bump: i64 = if secs % 86_400 >= 57_600 { 1 } else { 0 };
-    let days = (secs / 86_400) as i64 + bump;
-    let (y, m, d) = civil_from_days(days);
-    format!("{y:04}{m:02}{d:02}")
-}
-
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    // Howard Hinnant civil_from_days
-    let far = z + 719_468;
-    let era = far / 146_097;
-    let doe = far - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
+    crate::time_cn::utc8_ymd_from_epoch_secs(secs as i64)
 }
 
 #[cfg(test)]
@@ -283,7 +264,7 @@ mod tests {
     fn civil_epoch() {
         // 2026-10-28（UTC+8 附近）→ 20676 天?
         // 已知：1970-01-01 → days=0；2024-01-01 → 19723 天
-        let (y, m, d) = civil_from_days(19_723);
+        let (y, m, d) = crate::time_cn::civil_from_days(19_723);
         assert_eq!((y, m, d), (2024, 1, 1));
     }
 

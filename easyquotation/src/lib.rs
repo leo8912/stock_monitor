@@ -65,3 +65,7 @@ pub use model::{HkQuote, KlineBar, Quote, SinaQuote, Source, TencentQuote};
 pub use quotation::{use_source, Quotation, SourceKind};
 pub use sina::Sina;
 pub use tencent::Tencent;
+
+// ── 阶段 5：UTC+8 单一时间底座（只追加）──
+pub mod time_cn;
+pub use time_cn::{hhmm_from_epoch_secs, utc8_ymd_from_epoch_secs};

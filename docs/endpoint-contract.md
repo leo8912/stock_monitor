@@ -534,3 +534,193 @@ Rust `%LOCALAPPDATA%\stock-app`；键名 `refresh_interval` ↔ `refresh_secs`�
 > Round 1 后的实测计数见 Round 2 回归报告。第十五节 10 条与 §9.2 的 18 条定稿文本
 > 均逐字零改动。
 
+
+## 17. 阶段 5 长尾增量契约（纯 LF 追加；§14 / §15 / §16 逐字零改动）
+
+本节为 `stock_monitor → Rust` 迁移阶段 5（长尾）的增量约定。§14（10 条）、§15（10 条）、
+§16（18 条 + 16.A/16.B/16.C）逐字零改动；本节全部内容以 LF 换行追加，文件整体 CRLF=0 / 裸 CR=0。
+本节条款编号 17-01 ~ 17-20，共 20 条。
+
+**条款 17-01 · 第十七节追加口径与既有章节冻结（Q27 已裁决批准追加）** 【分类：实现约定】
+Q27 已由主理人裁决：批准本阶段追加第十七节，且必须追加、不顺延；R3 的「契约零改动 / 第十七节顺延」
+默认建议作废。第十七节由 **team-lead 在阶段 5 收口、全量门禁跑绿后统一以纯 LF 追加**到文件末尾，
+落笔即照抄本节 17-01 ~ 17-20 定稿文本，不得插入、改写、重编号 §14 / §15 / §16 的任何字符。
+§14 / §15 / §16 **逐字零改动**，由 `git show HEAD:docs/endpoint-contract.md` 前缀逐字比对 +
+字节级 `CRLF=0 / 裸 CR=0` 复核守护（G19）。追加前 52504 bytes 是开工/A31 交付时点快照、非永久不变量；
+`.gitattributes` 单行 `docs/endpoint-contract.md text eol=lf` 已由 A31 交付，**正是追加时生效**，
+永久固化 LF，禁止全仓 renormalize；`check_publish_ready.py` 不硬编码字节数，纯 LF 追加后仍 exit 0。
+追加后契约文件合法进入 `git status` modified 列表（预期、非违规），`.gitattributes` 始终未修改。
+
+**条款 17-02 · 本轮闭环范围、「四零」终点与 B/C 类口径** 【分类：实现约定】
+阶段 5 的终点是确定性文本 / JSON / 内存 SQLite / GBK 字节，延续「零 HTTP、零凭据、
+不写 Python 侧生产库、不启后台线程」四零红线。A 类 31 项（A01~A31）全部闭环：
+其中 A31 已由发布准备侧实跑交付、本轮只做门禁复核。B 类 12 项保持显式开关且默认 false，
+真实外发需用户拍板；C 类 16 项只登记不执行（含 PNG 绘制、Qt 弹窗、写 Python 生产库、
+git push / Release / cargo publish 等物理不可完成项）。零新增 workspace member。
+
+**条款 17-03 · L2 内部一致性验收边界（不进 Python golden）** 【分类：验收口径】
+A25 / A26 / A27 属「Rust 内部一致性」层：两个 epoch 秒纯函数的结果由
+`stock-core/tests/stage5_time_cn.rs` 用 chrono UTC+8 逐值对拍，不进入
+`gen_stage5_golden.py` 的 Python 真源 golden，也不得声称「对齐 Python 真源」。
+固定 epoch 样本覆盖 `57600`（16:00 UTC 次日起算）边界、`unwrap_or(0)` 退化与负 secs 取模语义。
+
+**条款 17-04 · 统一时间源与 chrono 对拍基准（Q9 升级 / Q10 / 主理人裁决 1）** 【分类：架构约定】
+`utc8_ymd_from_epoch_secs(secs: i64) -> String` 与 `hhmm_from_epoch_secs(secs: i64) -> String`
+统一实现于 `easyquotation/src/time_cn.rs`（唯一底层 crate，零循环依赖），
+`easyquotation` 无 chrono，故原样抽纯既有 `civil_from_days` + `57600` bump 算法并保留
+`unwrap_or(0)` 退化。`eastmoney.rs::today_ymd_cn()` 与 `stock-app/src/app.rs::now_hhmm()`
+改为薄包装调用，行为逐字符零变化；`calendar.rs::cn_offset()` 保持 `pub(crate)` 一行不改，
+`jsl.rs:170-175` / `sina.rs:29-34` 缓存时间戳一行不改。
+**Q10 明确：A27 的对拍基准是 chrono UTC+8，不是 Python 真源。**
+负 `secs` 的取模/整除语义与 `u64` 实现不同，登记为契约边界，不进 golden。
+
+**条款 17-05 · A13 `.replace("v","")` 全局替换真源缺陷** 【分类：真源缺陷登记】
+`checker.py` 中 `tag_name.replace("stock_monitor_", "").replace("v", "")` 是**全局替换**，
+会把版本号内部的字母 `v` 一并删除（如 `"1.0.dev1"` → `"1.0.de1"`）。
+Rust 侧 `normalize_tag_name` / `compare_pep440_strings` 必须**逐字复刻该缺陷行为**用于 golden 对拍，
+本轮**不修正真源**、不把「修正版」当作对齐结果；缺陷仅在此登记，留待后续版本由用户拍板。
+
+**条款 17-06 · Q21 / A10 图表数据规格纯逻辑，不生成 PNG** 【分类：范围约定】
+A10 只抽取 `wave_chart.py` 的图表数据规格纯逻辑：`MAX_PLOT_LEN=80` 的 `plot_len`、
+`valid_swings` 过滤、`WAVE_LABELS` 标签序列、斐波那契颜色表与 `info_text` 的
+**确定性文本 / JSON**。`build_chart_spec` 的产物是 `WaveChartSpec` 结构体，不含任何图像字节。
+PNG 绘制、`matplotlib` / `mplfinance` 渲染、Qt 弹窗均归 C 类登记不执行，
+本轮不为其设计实现步骤或 golden。
+
+**条款 17-07 · Q21 / A11 零副作用纯逻辑抽取与 `store.rs` 末尾追加** 【分类：范围约定】
+A11 只抽取 `wave_prediction_service.py:22-356` 的零副作用纯逻辑：8 条 SQL 文本常量、
+`profit_loss_pct`、`success_rate`、`round(..., 2)`、14 列映射、空表统计全 0。
+`wave_predictions` 表 DDL 已在 `store.rs:96-114`，新增 `wave_*` 访问函数
+**只允许追加在 `store.rs` 物理末尾**；`SCHEMA` / `UPSERT_SQL` / `search()` 一行不改。
+写 Python 侧生产库、UPSERT 到 `stock_codes.conf` 均归 C 类，本轮不执行。
+
+**条款 17-08 · A11 SQL 文本、时钟注入与内存 SQLite 不写生产库（主理人裁决 8）** 【分类：验收口径】
+`UNVERIFIED_SQL` 等 8 条 SQL 常量逐字符复刻真源，**保留 `datetime('now', ?)` 原样**，
+不因可注入时钟而改写 SQL 文本；确定性由极端固定 `prediction_time` 样本
+（`2000-01-01` / `2999-12-31`）保证。`verify_prediction` 的
+`datetime.datetime.now().isoformat()` 由 `now_iso: &str` 参数注入，两侧
+`verification_time` 逐字符一致。Rust 侧使用 `rusqlite::Connection::open_in_memory()`，
+golden 侧使用 `sqlite3.connect(":memory:")`，**均不打开、不写入 Python 侧生产库**。
+
+**条款 17-09 · A19 BAT/VBS GBK 编码口径与禁止自证循环（主理人裁决 4）** 【分类：防假对拍】
+真源 BAT `installer.py:137` / VBS `:158` 均以 `encoding="gbk"` 写文件，`_bat_escape`（`:10-16`）
+只把 `%` → `%%`。**BAT 模板（`:84-134`）命令正文为 ASCII，但 8 条 `::` 注释
+（`:87/:102/:106/:109/:115/:118/:121/:127`）含汉字与全角标点 `（` `）` `：`，
+共 69 个去重非 ASCII 字符 / 89 次出现，故中文注释按 GBK 落盘；VBS 模板字面（`:155`）为纯 ASCII，
+其非 ASCII 仅来自注入的中文 `bat_path`。** 两处 `UnicodeEncodeError` 失败分支
+（BAT `:139-141`、VBS `:160-162`）真源均捕获后 `return False`，不得推导出「无需 GBK / 无编码失败分支」；
+Rust 侧以 `Stage5Error::GbkUnmappable(ch)` 对齐。
+golden 侧从真源源码真实读取模板文本并 `str.encode("gbk")` 生成 `bat_gbk.bin` / `vbs_gbk.bin`；
+Rust 侧用 UTF-8 模板常量 + **至少覆盖**「模板注释汉字 + 全角标点 + fixture 注入中文路径样本」的
+静态 GBK 双字节映射表 `GBK_MAP` **自行编码**（`encode_gbk`）。
+**禁止 Rust 侧 `include_bytes!` / `include_str!` / `fs::read` 读取 golden 字节后原样输出**（自证循环）。
+映射表来源在 golden 侧 `gbk_map_source.json` 登记 **81 个去重非 ASCII 字符**（模板 69 /
+注入路径 19 / 重叠 7），逐字符由真源 Python `codecs 'gbk'` 求值并带 `origin` 标注，
+属常量数据而非答案本身。**81 是该登记数与 Rust 侧必须覆盖的最小字符集合，
+不是 `GBK_MAP.len()` 的断言；Rust 侧允许超集，门禁只断言 81 个必需字符全部可查到。**
+parity 逐字节比对并实跑删除实验 / 反事实
+（改错映射表 1 字节必须 FAIL、改真源模板 1 字符 golden 必须变化）。
+
+**条款 17-10 · 五重防假对拍与真源真实调用口径** 【分类：验收口径】
+`gen_stage5_golden.py` 必须真实 import `D:\code\stock` 真源，禁止 `except ImportError` 后本地重算兜底、
+禁止逐字转录真源函数体；模块不可导入即 `exit 1`。数值 golden 直调纯函数，绕开
+`analyze_and_record` / `record_prediction` / `WaveChart.generate` / `_fetch_hk_stocks` 四个吞异常容器；
+`captured_warnings` 必须为 0（默认无白名单）。`parity_stage5_longtail.py` 默认以
+`STAGE5_EMIT=1` **强制重新发射** Rust 产物，产物顶层 `source = "rust_emit"`；
+删除实验 `--no-emit` 在产物缺失时必须 `exit 1`。固定构造数据禁用 `np.random`、
+禁用当前日期 / 网络 / 环境变量决定输入；逐字段容差为整数·字符串·枚举·字节零容差、
+浮点 `abs(a-b) <= 1e-9`、字段集合必须完全相等。
+
+**条款 17-11 · A28 文档告警口径（禁止 `#![warn(missing_docs)]`，主理人裁决 2）** 【分类：实现约定】
+不得在任何 crate 根添加 `#![warn(missing_docs)]`：既有约 8304 行 pub 项会全量告警，
+使 `CARGO_INCREMENTAL=0 cargo clippy --all-targets -- -D warnings` 必然失败。
+替代口径：新增 M1~M11 模块每个 pub 项带 `///` 文档注释、补 crate 级 `//!`，
+并以 `cargo doc --no-deps` 相对 HEAD 基线**新增警告数 = 0** 作为门禁（G07）。
+
+**条款 17-12 · 新增能力无可对拍基准与 `documentation` 订正（裁决 3）** 【分类：验收口径】
+A23（新股退市判定 / 代码表 diff）、A25~A30 属「新增能力或文档/发布能力无可对拍基准」层：
+只验确定性输出、Rust 离线单测与静态检查，**不声称对齐 Python 真源**，不构造伪 golden。
+`easyquotation/Cargo.toml:7` 的 `documentation` 原值错指上游 Python 项目
+`https://github.com/shidenggui/easyquotation`，本轮**保留键并改值**为
+`https://docs.rs/easyquotation`（与 `check_publish_ready.py` 既有断言自洽）；
+`repository` / `homepage` 因仓库无 remote **不填、不编造**，在 `docs/VERSIONING.md`
+列为「发布前待用户补 remote」。
+
+**条款 17-13 · A30 `[BLOCKED-BY-USER]` 与 `easyquotation` 独立 package（裁决 5）** 【分类：发布阻塞】
+仅 `easyquotation` 可单独 `cargo package`（A28 后 `--list` 为 25 项，含 `README.md`、不含 `LICENSE`）。
+`stock-core` / `stock-app` / `pyeasyquotation` 因 4 处 path 依赖无 version
+（`stock-core/Cargo.toml:10`、`stock-app/Cargo.toml:13-14`、`pyeasyquotation/Cargo.toml:13`）
+本轮**不修不改**，只由 `scripts/check_publish_ready.py` 如实列出并标 `[BLOCKED-BY-USER]`，
+**不计 FAIL、不阻塞 exit 0**。禁止为通过 package 而擅自给 path 依赖加 version
+（会改动 `Cargo.lock` 与已验收行为）。
+
+**条款 17-14 · 发布元数据、双时点打包基线、A31 字节级固化与版本不 bump** 【分类：实现约定】
+4 份 `Cargo.toml` 的 `[package]` 段只把原有空行替换为 `readme = "README.md"`，**净增 0 行**，
+因此 4 处 path 依赖行号（开工时点引用）仍精确有效；`easyquotation` 原有 `keywords` / `categories` 保留，
+其余 3 个 crate 本轮**不补** `keywords` / `categories`。A28 范围按主理人白名单收敛为：
+4 份 `readme` + per-crate README + 订正 `documentation`；`repository` / `homepage` 不填，
+在 `docs/VERSIONING.md` 列为待用户补 remote 第 2 条。
+**双时点打包基线**：`cargo package --list` 开工时点 **22 项**（不含 README/LICENSE）→
+A28 落地后 **25 项**（含 `README.md`、仍不含 `LICENSE`），**A30 验收以 25 项为基线**；
+`52504 bytes / 契约未修改 / 22 项 / status 12 项` 均为时点快照、非永久不变量。
+`easyquotation/src/assets/stock_codes.conf`（5613 行）以 **`include_str!` 编入 crate 并随
+`cargo package` 发布属预期行为**，不得当作误打包或零 diff 违规，本轮对该文件一行不改。
+A31 `.gitattributes` 单行 `docs/endpoint-contract.md text eol=lf` 已交付，
+`git ls-files --eol` 为 `i/lf w/lf attr/text eol=lf`；契约文件追加第十七节前为
+52504 bytes / CRLF=0 / 裸 CR=0，追加后仍 CRLF=0 / 裸 CR=0。
+4 份 `version = "0.1.0"` 保持不 bump（Q12），`env!("CARGO_PKG_VERSION")` 行为不变。
+`check_publish_ready.py` 实跑 38 断言 / 0 FAIL / 4 `[BLOCKED-BY-USER]`。
+
+**条款 17-15 · A21 `zhconv` 繁简有意偏差（golden 限已简体 / ASCII）** 【分类：验收口径】
+`data/fetcher.py` 的 HKEX 名称经 `zhconv` 做繁简转换，Rust 侧 `strip_st_prefix` / `build_pinyin`
+不做等价转换，二者存在**有意偏差**。本轮 golden 输入**限定已简体中文或纯 ASCII 名称**，
+不构造繁体输入、不对拍繁体输出；该偏差在此登记，不视为 parity 失败。
+「对齐哪一段（HKEX 下载解析 + UPSERT 已有可对拍）/ 新增哪一段（新股退市判定无可对拍）」
+按 R2 §1.4 订正 11 执行。
+
+**条款 17-16 · `stage5-` 命名空间与 13 个 `CliAction` 冻结（Q26）** 【分类：接口约定】
+阶段 5 新增 CLI 动作统一使用 `stage5-` 命名空间，命名一次性定稿为
+`--stage5-wave` / `--stage5-dry-run` / `--stage5-parity-emit` / `--stage5-publish-check`。
+本轮按 PRD R2 §2.6「预留即不新增」执行：**只预留命名，不新增 `CliAction` 变体**。
+`stock-app/src/main.rs` 既有 13 个 `CliAction`（`Gui` / `Once` / `Stats` / `ExportStats` /
+`ExportCsv` / `ExportHistory` / `PushDryRun` / `TriggerExport` / `Help` / `QuantScan` /
+`QuantDryRun` / `QuantParityEmit` / `QuantLog`）的**语义与分支顺序一行不改**，
+`--help` 输出仍为 13 个动作（G24）。
+
+**条款 17-17 · 静态零网络断言范围限定（裁决 7）** 【分类：实现约定】
+静态零网络断言**只扫描 M1~M11 这 11 个新增 / 改造模块文件**，
+`reqwest` / `std::net` / `TcpStream` 调用命中必须为 0；`OFFICIAL_HOSTS`、HKEX URL 等
+`http(s)://` 字面量属解析输入的字符串常量，以「常量数据 + 零网络调用」判定合规。
+**不扫描** `easyquotation` 既有数据层（`http.rs` / `sina.rs` / `eastmoney.rs` 的 `reqwest`
+属阶段 0~4 已验收行为），避免误报（阶段 4 `VERIFY.md:598` 的 0 命中为「生产区推送模块」口径）。
+B 类真实外发开关默认 false，零 HTTP / 零凭据。
+
+**条款 17-18 · 真源真实 import、R22 关闭与既有 INFO 初始化日志** 【分类：验收口径】
+固定 venv `D:\code\stock\.venv\Scripts\python.exe`（3.13.17）已实跑验证 11 个真源模块
+（`wave_analyzer` / `wave_report` / `wave_prediction_service` / `version` /
+`core.app_update.{checker,downloader,installer}` / `updater` / `log_cleaner` / `fetcher` /
+`data.stock.stock_updater`）逐个真实 import 全 OK，pandas 3.0.2 / numpy 2.2.6 /
+packaging 26.0 / openpyxl 3.1.5 / zhconv / matplotlib 3.10.9 / mplfinance 0.12.10b0 零缺失，
+**R22（pandas/numpy 2.x 兼容）标记「已实跑关闭」**。import 真源会输出既有初始化 INFO
+（「使用配置目录」「股票数据服务 / 数据库连接池 / 股票数据库初始化完成」），
+这是 Python 真源 import 的既有行为、**不是本轮新引入的生产写入**；golden 按需延迟 import
+子模块以减少该类副作用，parity 报告单列「真源侧既有初始化日志」，
+**不得据此把 A 类误判为「零副作用已破」**。`captured_warnings = 0` 约束不变
+（warnings 捕获 ≠ INFO 日志）。
+
+**条款 17-19 · Q8 对 §14 第 10 条「三套并存」的过时订正** 【分类：历史订正】
+§14 第 10 条原文记载「三套并存：`eastmoney.rs` 固定 +8、`dark.rs` chrono、
+`app.rs::now_hhmm()` 手写 `+8*3600`」并写「统一实现留阶段 5」。该描述在阶段 5 收口后
+已成为历史状态：按主理人裁决 1，两个 `*_from_epoch_secs` 已统一到
+`easyquotation/src/time_cn.rs`，`eastmoney.rs` 与 `app.rs` 均改为薄包装且行为逐字符零变化，
+`calendar.rs::cn_offset()` 保持 `pub(crate)` 不改。
+**§14 第 10 条逐字零改动**，本条仅作订正说明，不构成对 §14 的编辑授权。
+
+**条款 17-20 · 零新增依赖、workspace 冻结与不回退基线（Q13 / 裁决 6）** 【分类：红线】
+零新增第三方 crate、零新增 workspace member（仍 4 member）、4 份 `Cargo.toml` 的
+`[dependencies]` / `[dev-dependencies]` 一行不改、`Cargo.lock` 零新增包零改写。
+不回退基线：Rust `266 passed / 0 failed / 9 ignored`、stage3 parity `73 / 0 / 0`、
+stage4 parity `673 / 0 / 0`、Python pytest `752 / 3`、`check_contract.py`
+`3 源 / 114 键 / 6 约束`；阶段 5 新增 golden/parity `246 / 0 / 0` 与 102 个 Rust 离线单测。
+严禁通过放宽容差、跳过 case、给 path 依赖加 version、加 `#![warn(missing_docs)]`
+或全仓 renormalize 来「过门禁」。

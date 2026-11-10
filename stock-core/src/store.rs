@@ -434,3 +434,213 @@ mod tests {
         );
     }
 }
+
+// ── 阶段 5 追加：wave_predictions 访问函数（A11 / 裁决 8；只在末尾追加）──
+// 不改动 `SCHEMA` / `UPSERT_SQL` / `search()` / 任何既有 `pub fn`。
+// 沿用既有 `crate::error::Result<T>`（`Error::Store`），不新增错误枚举。
+
+use crate::wave_prediction::{
+    empty_stats, profit_loss_pct, stats_from_row, unverified_days_modifier, PredictionInput,
+    PredictionRow, PredictionStats, INSERT_PREDICTION_SQL, RECENT_SQL_ALL, RECENT_SQL_SYMBOL,
+    SELECT_PRICE_SQL, STATS_SQL_ALL, STATS_SQL_SYMBOL, UNVERIFIED_SQL, UPDATE_VERIFY_SQL,
+};
+
+/// S-098 内存库回读校验结构（14 列 / 3 索引 / 行数）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaveTableIntegrity {
+    /// 列数。
+    pub column_count: usize,
+    /// 列名（DDL 顺序）。
+    pub column_names: Vec<String>,
+    /// 索引名（字典序，保证确定性）。
+    pub index_names: Vec<String>,
+    /// 行数。
+    pub row_count: i64,
+}
+
+/// S-099 对齐 `record_prediction`：返回 `lastrowid`；异常映射为 `Err`（真源返回 `-1`）。
+pub fn record_wave_prediction(conn: &rusqlite::Connection, input: &PredictionInput) -> Result<i64> {
+    conn.execute(
+        INSERT_PREDICTION_SQL,
+        rusqlite::params![
+            input.symbol,
+            input.wave,
+            input.trend,
+            input.confidence,
+            input.price_at_prediction,
+            input.target_price,
+            input.timeframe,
+            input.notes
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// S-100 对齐 `verify_prediction`；`now_iso` **注入**（真源 `:135` 的 `datetime.now().isoformat()`）。
+/// 查不到 id → `Ok(false)`；`price_at_prediction` 为 0 → 盈亏 0.0；成功 → `Ok(true)`。
+pub fn verify_wave_prediction(
+    conn: &rusqlite::Connection,
+    id: i64,
+    outcome: &str,
+    current_price: f64,
+    notes: &str,
+    now_iso: &str,
+) -> Result<bool> {
+    let row: Option<Option<f64>> = conn
+        .query_row(SELECT_PRICE_SQL, [id], |r| r.get::<_, Option<f64>>(0))
+        .optional()?;
+    let price_at_prediction = match row {
+        None => return Ok(false),
+        Some(value) => value.unwrap_or(0.0),
+    };
+    let pl = profit_loss_pct(current_price, price_at_prediction);
+    conn.execute(
+        UPDATE_VERIFY_SQL,
+        rusqlite::params![now_iso, outcome, pl, notes, id],
+    )?;
+    Ok(true)
+}
+
+/// S-101 对齐 `get_prediction_stats`，空表 7 字段全 0。
+pub fn wave_prediction_stats(
+    conn: &rusqlite::Connection,
+    symbol: Option<&str>,
+) -> Result<PredictionStats> {
+    let row = if let Some(sym) = symbol {
+        conn.query_row(STATS_SQL_SYMBOL, [sym], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<f64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })
+        .optional()?
+    } else {
+        conn.query_row(STATS_SQL_ALL, [], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, Option<i64>>(3)?,
+                r.get::<_, Option<f64>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+            ))
+        })
+        .optional()?
+    };
+
+    match row {
+        None => Ok(empty_stats()),
+        Some((total, correct, wrong, partial, avg_profit, verified_count)) => {
+            if total == 0 {
+                return Ok(empty_stats());
+            }
+            Ok(stats_from_row(
+                total,
+                correct.unwrap_or(0),
+                wrong.unwrap_or(0),
+                partial.unwrap_or(0),
+                avg_profit.unwrap_or(0.0),
+                verified_count.unwrap_or(0),
+            ))
+        }
+    }
+}
+
+/// 映射 `get_recent_predictions` 的 14 列。
+fn map_recent_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PredictionRow> {
+    Ok(PredictionRow {
+        id: row.get(0)?,
+        symbol: row.get(1)?,
+        prediction_time: row.get(2)?,
+        wave: row.get(3)?,
+        trend: row.get(4)?,
+        confidence: row.get(5)?,
+        price_at_prediction: row.get(6)?,
+        target_price: row.get(7)?,
+        timeframe: row.get(8)?,
+        is_verified: row.get(9)?,
+        verification_time: row.get(10)?,
+        actual_outcome: row.get(11)?,
+        profit_loss_pct: row.get(12)?,
+        notes: row.get(13)?,
+    })
+}
+
+/// 映射 `get_unverified_predictions` 的 10 列（其余字段保持默认 `None`）。
+fn map_unverified_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<PredictionRow> {
+    Ok(PredictionRow {
+        id: row.get(0)?,
+        symbol: row.get(1)?,
+        prediction_time: row.get(2)?,
+        wave: row.get(3)?,
+        trend: row.get(4)?,
+        confidence: row.get(5)?,
+        price_at_prediction: row.get(6)?,
+        target_price: row.get(7)?,
+        timeframe: row.get(8)?,
+        notes: row.get(9)?,
+        ..PredictionRow::default()
+    })
+}
+
+/// S-102 对齐 `get_recent_predictions`，14 列映射。
+pub fn recent_wave_predictions(
+    conn: &rusqlite::Connection,
+    symbol: Option<&str>,
+    limit: i64,
+) -> Result<Vec<PredictionRow>> {
+    let sql = if symbol.is_some() {
+        RECENT_SQL_SYMBOL
+    } else {
+        RECENT_SQL_ALL
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let rows = if let Some(sym) = symbol {
+        stmt.query_map(rusqlite::params![sym, limit], map_recent_row)?
+    } else {
+        stmt.query_map([limit], map_recent_row)?
+    };
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// S-103 对齐 `get_unverified_predictions`，SQL **逐字复刻**（含 `datetime('now', ?)`）。
+pub fn unverified_wave_predictions(
+    conn: &rusqlite::Connection,
+    days: i64,
+) -> Result<Vec<PredictionRow>> {
+    let modifier = unverified_days_modifier(days);
+    let mut stmt = conn.prepare(UNVERIFIED_SQL)?;
+    let rows = stmt.query_map([modifier], map_unverified_row)?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+/// S-104 内存库回读 14 列 / 3 索引 / 空表不报错。
+pub fn wave_predictions_integrity(conn: &rusqlite::Connection) -> Result<WaveTableIntegrity> {
+    let column_names: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA table_info(wave_predictions)")?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        names
+    };
+    let mut index_names: Vec<String> = {
+        let mut stmt = conn.prepare("PRAGMA index_list(wave_predictions)")?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        names
+    };
+    index_names.sort();
+    let row_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM wave_predictions", [], |r| r.get(0))?;
+    Ok(WaveTableIntegrity {
+        column_count: column_names.len(),
+        column_names,
+        index_names,
+        row_count,
+    })
+}

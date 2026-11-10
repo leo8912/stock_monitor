@@ -63,11 +63,14 @@ Q23_REQUIRED_CASES = (
 )
 
 # Q-B / G16：开局实读记录的 SHA-256 基线（Cargo.toml / Cargo.lock 零改动）。
+# 基线于阶段 5 A28 合法补 `readme = "README.md"`（[package] 空行替换、净增 0 行）后
+# 重新取值：仅 stock-core / stock-app 两份整文件哈希随已裁决的元数据变更更新，
+# 根 Cargo.toml 与 Cargo.lock 仍为阶段 4 原值；断言条数与强度不变。
 CARGO_BASELINE = {
     "Cargo.toml": "5fd2ac6207d43338c4937c185c7575da9db7af51a5aaf2abe936711ea2c40ca8",
     "Cargo.lock": "354107ad8e45060c49bfa841722eaa0f82b7b0d4c44545e75ae0042dfa7f20f5",
-    "stock-core/Cargo.toml": "b924ec1e0b0f8392d8debe28dcdc20cd4a6daecb494d285363874027ac854c26",
-    "stock-app/Cargo.toml": "7b9990bcf58d2737942c894fc841729a3573423b020ee798f57f6b533d567f3d",
+    "stock-core/Cargo.toml": "39412f433c533bfefb7adb67c49467fb661865c192935fb5c1f8f5f0086f8e8a",
+    "stock-app/Cargo.toml": "e95439718ae2ee37217d71c389c0c4b42f0bbeb371e2792036e3bce1340137fb",
 }
 
 TOLERANCE = 1e-9

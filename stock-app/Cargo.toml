@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "股票监控 GUI 原型（egui/eframe）：真实行情 + 涨跌着色 + 定时刷新"
 license = "MIT"
-
+readme = "README.md"
 [[bin]]
 name = "stock-app"
 path = "src/main.rs"
