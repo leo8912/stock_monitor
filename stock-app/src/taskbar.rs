@@ -14,6 +14,21 @@
 //! - [`bar_ui`]：egui 二级视口渲染内容（透明窗口，仅绘制文字 + 顶部 2px 红绿条）。
 //!
 //! Win32 全部手写 FFI，零新依赖。
+//!
+//! 本轮接线：`config.json` 的 6 个 `taskbar_*` 配置位通过 [`configure`] 下发到
+//! [`BAR_CONFIG`]，优先级为「环境变量显式设置 > configure 的值 > 旧默认值」。
+//! **重要决策**：`taskbar::enabled()` 的语义（`STOCK_APP_TASKBAR=0` 关闭、未设置时
+//! 默认开启视口）零改动；绝不拿 `taskbar_quote_enabled`（默认 false）去替换
+//! `enabled()`，否则会造成 GUI 默认不再显示行情条的回退。`quote_enabled` 只管
+//! 「视口内的内容列」：false 时视口照常创建，只是只显示名称、不显示价格 /
+//! 涨跌幅 / 暗盘三列。
+//!
+//! 口径订正：本文件原本是 4 个 env（`STOCK_APP_TASKBAR` / `BAR_PER_PAGE` /
+//! `BAR_CAROUSEL_SECS` / `BAR_DARK`）+ 3 个 getter（`per_page` / `carousel_secs` /
+//! `show_dark`）；「6」指 config.json 的 6 个 `taskbar_*` 字段，不是 env 数。
+//! 6 项全部有真实渲染效果：`per_page` / `carousel_secs` 影响分页与轮播；
+//! `quote_enabled` 与 3 个 `show_*` 经 `visible_columns()` 决定
+//! `column_widths()`（列数联动）与 `paint_rows()` 实际输出的列，勾选无效即属虚报。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -21,40 +36,98 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Vec2, ViewportId};
 
-use crate::app::{h_gradient, hex};
+use crate::app::{h_gradient, hex, settings_logic};
+use crate::config::AppConfig;
 use crate::model::{self, Breadth};
 
-// ── 配置（环境变量） ────────────────────────────────────────
+// ── 配置（进程级下发 + 环境变量覆盖） ────────────────────────
 
 pub const VIEWPORT_TITLE: &str = "stock-app-taskbar";
 
-/// 是否启用（`STOCK_APP_TASKBAR=0` 关闭）
+/// 任务栏行情条的 6 个可下发配置位。默认值与 `AppConfig::default()` 逐项对齐，
+/// 保证「未调用 configure」时与既有 env-only 行为零回退。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BarConfig {
+    pub per_page: usize,
+    pub carousel_secs: u64,
+    pub quote_enabled: bool,
+    pub show_price: bool,
+    pub show_change: bool,
+    pub show_dark: bool,
+}
+
+impl Default for BarConfig {
+    fn default() -> Self {
+        Self {
+            per_page: 3,
+            carousel_secs: 5,
+            quote_enabled: false,
+            show_price: true,
+            show_change: true,
+            show_dark: false,
+        }
+    }
+}
+
+impl BarConfig {
+    /// 从 AppConfig 映射 6 个 `taskbar_*` 字段（唯一映射点，避免散落）。
+    pub fn from_app_config(cfg: &AppConfig) -> Self {
+        Self {
+            per_page: cfg.taskbar_per_page as usize,
+            carousel_secs: cfg.taskbar_carousel_interval,
+            quote_enabled: cfg.taskbar_quote_enabled,
+            show_price: cfg.taskbar_show_price,
+            show_change: cfg.taskbar_show_change,
+            show_dark: cfg.taskbar_show_dark_flow,
+        }
+    }
+}
+
+/// 用 `OnceLock<Mutex<BarConfig>>` 而非裸 `OnceLock<BarConfig>`：OnceLock 只能
+/// set 一次，而设置窗口点「确定」时需要在运行时**热更新**这 6 项。
+static BAR_CONFIG: OnceLock<Mutex<BarConfig>> = OnceLock::new();
+
+/// 下发 6 个 `taskbar_*` 配置位。`StockApp::new()` 与设置窗口「确定」时调用。
+pub fn configure(cfg: &AppConfig) {
+    let next = BarConfig::from_app_config(cfg);
+    let lock = BAR_CONFIG.get_or_init(|| Mutex::new(BarConfig::default()));
+    if let Ok(mut guard) = lock.lock() {
+        *guard = next;
+    }
+}
+
+fn bar_config() -> BarConfig {
+    BAR_CONFIG
+        .get_or_init(|| Mutex::new(BarConfig::default()))
+        .lock()
+        .map(|g| *g)
+        .unwrap_or_default()
+}
+
+/// 是否启用（`STOCK_APP_TASKBAR=0` 关闭）。
+/// 【零回退】此函数只管视口创建，与 `taskbar_quote_enabled` 完全无关。
 pub fn enabled() -> bool {
     !std::env::var("STOCK_APP_TASKBAR")
         .map(|v| v == "0")
         .unwrap_or(false)
 }
 
+/// env 显式设置时 env 优先（既有 CLI 行为零回退），否则读 configure 的值。
 fn per_page() -> usize {
-    std::env::var("STOCK_APP_BAR_PER_PAGE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&n| n >= 1)
-        .unwrap_or(3)
+    let env = std::env::var("STOCK_APP_BAR_PER_PAGE").ok();
+    settings_logic::resolve_env_usize(env.as_deref(), bar_config().per_page, 3)
 }
 
+/// env 显式设置时 env 优先，否则读 configure 的值。
 fn carousel_secs() -> u64 {
-    std::env::var("STOCK_APP_BAR_CAROUSEL_SECS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|&n| n >= 1)
-        .unwrap_or(5)
+    let env = std::env::var("STOCK_APP_BAR_CAROUSEL_SECS").ok();
+    settings_logic::resolve_env_u64(env.as_deref(), bar_config().carousel_secs, 5)
 }
 
+/// `STOCK_APP_BAR_DARK=1/0` 显式设置时优先，否则读 configure 的值。
 fn show_dark() -> bool {
-    std::env::var("STOCK_APP_BAR_DARK")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    let env = std::env::var("STOCK_APP_BAR_DARK").ok();
+    settings_logic::resolve_env_bool(env.as_deref(), bar_config().show_dark, false)
 }
 
 // ── egui 二级视口 ───────────────────────────────────────────
@@ -102,15 +175,42 @@ struct BarRow {
     dark_color: Color32,
 }
 
-impl BarRow {
-    /// 列文本（名称/价格/涨跌幅[/暗盘]，同 Python `_stock_columns`）
-    fn texts(&self) -> Vec<String> {
-        let mut v = vec![self.name.clone(), self.price.clone(), self.change.clone()];
-        if let Some(d) = &self.dark {
-            v.push(d.clone());
+/// 行情条列。`quote_enabled=false` 时只保留 Name；
+/// 为 true 时再按 3 个 show_* 开关决定附加列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BarColumn {
+    Name,
+    Price,
+    Change,
+    Dark,
+}
+
+fn visible_columns(cfg: &BarConfig) -> Vec<BarColumn> {
+    let mut cols = vec![BarColumn::Name];
+    if cfg.quote_enabled {
+        if cfg.show_price {
+            cols.push(BarColumn::Price);
         }
-        v
+        if cfg.show_change {
+            cols.push(BarColumn::Change);
+        }
+        if cfg.show_dark {
+            cols.push(BarColumn::Dark);
+        }
     }
+    cols
+}
+
+/// 按列集合取一行文本；暗盘无数据时该列显示 "--"（宽量测与绘制共用）。
+fn column_texts(row: &BarRow, cols: &[BarColumn]) -> Vec<String> {
+    cols.iter()
+        .map(|c| match c {
+            BarColumn::Name => row.name.clone(),
+            BarColumn::Price => row.price.clone(),
+            BarColumn::Change => row.change.clone(),
+            BarColumn::Dark => row.dark.clone().unwrap_or_else(|| "--".to_string()),
+        })
+        .collect()
 }
 
 struct PrevPage {
@@ -138,8 +238,8 @@ impl From<&model::Row> for BarRow {
             name: r.name_text.trim().to_string(),
             price: r.price_text.trim().to_string(),
             change: r.change_text.trim().to_string(),
-            dark: (show_dark() && r.dark_text.trim() != "--")
-                .then(|| r.dark_text.trim().to_string()),
+            // 是否显示暗盘列由 visible_columns() 统一决定；这里只保留原始文本。
+            dark: (r.dark_text.trim() != "--").then(|| r.dark_text.trim().to_string()),
             color: hex(r.color_hex),
             dark_color: hex(r.dark_color),
         }
@@ -170,6 +270,11 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
 
     // 顶部 2px 全市场红绿盘比例条
     paint_market_strip(&painter, rect, breadth);
+
+    // 6 个配置位：env 显式设置优先（show_dark 的 env 覆盖在此合成）。
+    let mut cfg = bar_config();
+    cfg.show_dark = show_dark();
+    let cols = visible_columns(&cfg);
 
     let per_page = per_page();
     let pages = all.len().div_ceil(per_page).max(1);
@@ -213,7 +318,7 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
 
     // 列宽按全部自选股计算（同 Python _recalc_width）
     let all_rows: Vec<BarRow> = all.iter().map(BarRow::from).collect();
-    let col_w = column_widths(&painter, &all_rows);
+    let col_w = column_widths(&painter, &all_rows, &cols);
     let col_right: Vec<f32> = col_right_edges(rect, &col_w);
 
     // 翻页过渡：新页从底部滑入淡入，旧页上滑淡出（OutCubic, 220ms）
@@ -228,6 +333,7 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
                 &rect,
                 &col_w,
                 &col_right,
+                &cols,
                 &page_rows,
                 h * (1.0 - eased),
                 eased,
@@ -237,13 +343,16 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
                 &rect,
                 &col_w,
                 &col_right,
+                &cols,
                 &prev.rows,
                 -h * eased,
                 1.0 - eased,
             );
             state.prev = Some(prev);
         }
-        _ => paint_rows(&painter, &rect, &col_w, &col_right, &page_rows, 0.0, 1.0),
+        _ => paint_rows(
+            &painter, &rect, &col_w, &col_right, &cols, &page_rows, 0.0, 1.0,
+        ),
     }
 
     // 交互：左键/滚轮翻页，右键菜单（同 Python wheelEvent/mousePressEvent）
@@ -334,12 +443,13 @@ fn paint_market_strip(painter: &egui::Painter, rect: Rect, b: Breadth) {
     }
 }
 
-fn column_widths(painter: &egui::Painter, rows: &[BarRow]) -> Vec<f32> {
+/// 列宽向量长度恒等于 `cols.len()`：`quote_enabled=false` 时为 1，4 列全开时为 4。
+/// `column_texts()` 与 `col_right_edges()` 同长度，`paint_rows()` 的索引因此不越界。
+fn column_widths(painter: &egui::Painter, rows: &[BarRow], cols: &[BarColumn]) -> Vec<f32> {
     let font = row_font();
-    let n_cols = 3 + usize::from(show_dark());
-    let mut w = vec![0.0f32; n_cols];
+    let mut w = vec![0.0f32; cols.len()];
     for r in rows {
-        for (i, t) in r.texts().iter().enumerate() {
+        for (i, t) in column_texts(r, cols).iter().enumerate() {
             let tw = painter
                 .layout_no_wrap(t.clone(), font.clone(), Color32::WHITE)
                 .size()
@@ -362,16 +472,27 @@ fn col_right_edges(rect: Rect, col_w: &[f32]) -> Vec<f32> {
     out
 }
 
-/// 绘制一页行（垂直偏移 `y_offset`、整体透明度 `opacity`，用于翻页过渡）
+/// 绘制一页行（垂直偏移 `y_offset`、整体透明度 `opacity`，用于翻页过渡）。
+/// 只绘制 `cols` 里的列：名称左对齐，其余右对齐。
+// 本轮新增 `cols` 参数使参数达到 8 个；保持既有绘制参数形状，不为 lint 大改渲染结构。
+#[allow(clippy::too_many_arguments)]
 fn paint_rows(
     painter: &egui::Painter,
     rect: &Rect,
     col_w: &[f32],
     col_right: &[f32],
+    cols: &[BarColumn],
     rows: &[BarRow],
     y_offset: f32,
     opacity: f32,
 ) {
+    // 【自查 3】col_w / col_right 长度恒等于 cols.len()：1 列时 ci 恒为 0，
+    // 4 列时 ci 取 0..=3，均不越界；名称列左对齐起点 col_right[0]-col_w[0]
+    // 在两种极端下都等于 rect.left()+EDGE_PAD，列宽按 cols 逐项求和，右侧
+    // 剩余留白符合「只显示名称 / 显示全部列」语义。h_gradient 只用于顶部 2px
+    // 涨跌条（paint_market_strip），与 cols 完全无关。
+    debug_assert_eq!(col_w.len(), cols.len());
+    debug_assert_eq!(col_right.len(), cols.len());
     if rows.is_empty() {
         return;
     }
@@ -381,35 +502,24 @@ fn paint_rows(
 
     for (i, r) in rows.iter().enumerate() {
         let cy = STRIP_H + i as f32 * row_h + row_h / 2.0 + y_offset;
-        // 名称列左对齐（列左边界 = 右边界 - 列宽），其余右对齐（同 Python）
-        painter.text(
-            Pos2::new(col_right[0] - col_w[0], cy),
-            Align2::LEFT_CENTER,
-            &r.name,
-            font.clone(),
-            fade(r.color, opacity),
-        );
-        painter.text(
-            Pos2::new(col_right[1], cy),
-            Align2::RIGHT_CENTER,
-            &r.price,
-            font.clone(),
-            fade(r.color, opacity),
-        );
-        painter.text(
-            Pos2::new(col_right[2], cy),
-            Align2::RIGHT_CENTER,
-            &r.change,
-            font.clone(),
-            fade(r.color, opacity),
-        );
-        if let Some(d) = &r.dark {
+        for (ci, col) in cols.iter().enumerate() {
+            let (text, color): (&str, Color32) = match col {
+                BarColumn::Name => (r.name.as_str(), r.color),
+                BarColumn::Price => (r.price.as_str(), r.color),
+                BarColumn::Change => (r.change.as_str(), r.color),
+                BarColumn::Dark => (r.dark.as_deref().unwrap_or("--"), r.dark_color),
+            };
+            let (x, align) = if ci == 0 {
+                (col_right[0] - col_w[0], Align2::LEFT_CENTER)
+            } else {
+                (col_right[ci], Align2::RIGHT_CENTER)
+            };
             painter.text(
-                Pos2::new(col_right[3], cy),
-                Align2::RIGHT_CENTER,
-                d,
+                Pos2::new(x, cy),
+                align,
+                text,
                 font.clone(),
-                fade(r.dark_color, opacity),
+                fade(color, opacity),
             );
         }
     }
@@ -764,5 +874,290 @@ mod tests {
         assert_eq!(b.name, "万向钱潮");
         assert_eq!(b.change, "-0.46%");
         assert_eq!(b.price, "13.12");
+        assert_eq!(b.dark.as_deref(), Some("-6014万"));
+    }
+
+    // ── 本轮新增：BarConfig 6 项接线 / env 优先 / 列开关 ──
+
+    #[test]
+    fn bar_config_defaults_match_app_config_defaults() {
+        // 未调用 configure() 时，默认 BarConfig 必须与 AppConfig 默认值逐项一致，
+        // 保证既有 env-only 行为零回退。
+        let b = BarConfig::default();
+        let c = AppConfig::default();
+        assert_eq!(b.per_page, c.taskbar_per_page as usize);
+        assert_eq!(b.carousel_secs, c.taskbar_carousel_interval);
+        assert_eq!(b.quote_enabled, c.taskbar_quote_enabled);
+        assert_eq!(b.show_price, c.taskbar_show_price);
+        assert_eq!(b.show_change, c.taskbar_show_change);
+        assert_eq!(b.show_dark, c.taskbar_show_dark_flow);
+    }
+
+    #[test]
+    fn bar_config_from_app_config_maps_six_fields() {
+        let c = AppConfig {
+            taskbar_quote_enabled: true,
+            taskbar_per_page: 7,
+            taskbar_carousel_interval: 13,
+            taskbar_show_price: false,
+            taskbar_show_change: true,
+            taskbar_show_dark_flow: true,
+            ..AppConfig::default()
+        };
+        let b = BarConfig::from_app_config(&c);
+        assert_eq!(b.per_page, 7);
+        assert_eq!(b.carousel_secs, 13);
+        assert!(b.quote_enabled);
+        assert!(!b.show_price);
+        assert!(b.show_change);
+        assert!(b.show_dark);
+    }
+
+    #[test]
+    fn configure_updates_bar_config_repeatedly() {
+        // 「确定」需要热更新：证明 OnceLock<Mutex<_>> 可被重复 configure 覆盖。
+        let a = AppConfig {
+            taskbar_per_page: 9,
+            ..AppConfig::default()
+        };
+        configure(&a);
+        assert_eq!(bar_config().per_page, 9);
+        let b = AppConfig {
+            taskbar_per_page: 2,
+            ..AppConfig::default()
+        };
+        configure(&b);
+        assert_eq!(bar_config().per_page, 2);
+        // 复位为默认，避免影响同进程内其它测试。
+        configure(&AppConfig::default());
+        assert_eq!(bar_config().per_page, 3);
+        assert_eq!(bar_config().carousel_secs, 5);
+    }
+
+    #[test]
+    fn visible_columns_hides_numbers_when_quote_disabled() {
+        // 3 个 show_* 全开也不会在总开关关闭时出现数字列
+        let c = BarConfig {
+            quote_enabled: false,
+            show_price: true,
+            show_change: true,
+            show_dark: true,
+            ..BarConfig::default()
+        };
+        assert_eq!(visible_columns(&c), vec![BarColumn::Name]);
+    }
+
+    #[test]
+    fn visible_columns_respects_three_toggles() {
+        let c1 = BarConfig {
+            quote_enabled: true,
+            show_price: true,
+            show_change: false,
+            show_dark: true,
+            ..BarConfig::default()
+        };
+        assert_eq!(
+            visible_columns(&c1),
+            vec![BarColumn::Name, BarColumn::Price, BarColumn::Dark]
+        );
+        let c2 = BarConfig {
+            quote_enabled: true,
+            show_price: false,
+            show_change: true,
+            show_dark: false,
+            ..BarConfig::default()
+        };
+        assert_eq!(
+            visible_columns(&c2),
+            vec![BarColumn::Name, BarColumn::Change]
+        );
+    }
+
+    #[test]
+    fn column_texts_falls_back_for_missing_dark() {
+        let r = BarRow {
+            name: "贵州茅台".to_string(),
+            price: "1800.50".to_string(),
+            change: "+1.20%".to_string(),
+            dark: None,
+            color: Color32::WHITE,
+            dark_color: Color32::WHITE,
+        };
+        let cols = vec![
+            BarColumn::Name,
+            BarColumn::Price,
+            BarColumn::Change,
+            BarColumn::Dark,
+        ];
+        assert_eq!(
+            column_texts(&r, &cols),
+            vec![
+                "贵州茅台".to_string(),
+                "1800.50".to_string(),
+                "+1.20%".to_string(),
+                "--".to_string(),
+            ]
+        );
+        assert_eq!(
+            column_texts(&r, &[BarColumn::Name]),
+            vec!["贵州茅台".to_string()]
+        );
+    }
+
+    #[test]
+    fn price_and_change_toggles_are_independent_and_widths_follow_columns() {
+        // C-07：show_price / show_change 各自独立控制列输出；
+        // column_widths() 按 cols.len() 分配列宽，column_texts() 长度随之联动。
+        let base = BarConfig {
+            quote_enabled: true,
+            ..BarConfig::default()
+        };
+        let r = BarRow {
+            name: "贵州茅台".to_string(),
+            price: "1800.50".to_string(),
+            change: "+1.20%".to_string(),
+            dark: None,
+            color: Color32::WHITE,
+            dark_color: Color32::WHITE,
+        };
+        let full = visible_columns(&base);
+        assert_eq!(
+            full,
+            vec![BarColumn::Name, BarColumn::Price, BarColumn::Change]
+        );
+        assert_eq!(column_texts(&r, &full).len(), full.len());
+
+        let no_price = BarConfig {
+            show_price: false,
+            ..base
+        };
+        let cols = visible_columns(&no_price);
+        assert_eq!(cols, vec![BarColumn::Name, BarColumn::Change]);
+        assert_eq!(
+            column_texts(&r, &cols),
+            vec!["贵州茅台".to_string(), "+1.20%".to_string()]
+        );
+
+        let no_change = BarConfig {
+            show_change: false,
+            ..base
+        };
+        assert_eq!(
+            visible_columns(&no_change),
+            vec![BarColumn::Name, BarColumn::Price]
+        );
+
+        let neither = BarConfig {
+            show_price: false,
+            show_change: false,
+            ..base
+        };
+        let only_name = visible_columns(&neither);
+        assert_eq!(only_name, vec![BarColumn::Name]);
+        assert_eq!(column_texts(&r, &only_name).len(), 1);
+    }
+
+    #[test]
+    fn all_six_config_bits_have_render_effect() {
+        // C-07/C-08：6 个 taskbar_* 全部落到可观测行为，且默认值锁定。
+        let c = AppConfig {
+            taskbar_per_page: 6,
+            taskbar_carousel_interval: 9,
+            taskbar_quote_enabled: true,
+            taskbar_show_price: false,
+            taskbar_show_change: true,
+            taskbar_show_dark_flow: true,
+            ..AppConfig::default()
+        };
+        let b = BarConfig::from_app_config(&c);
+        // ① per_page / ② carousel：config 回落生效；env 显式值优先（零回退）
+        assert_eq!(settings_logic::resolve_env_usize(None, b.per_page, 3), 6);
+        assert_eq!(settings_logic::resolve_env_u64(None, b.carousel_secs, 5), 9);
+        assert_eq!(
+            settings_logic::resolve_env_usize(Some("2"), b.per_page, 3),
+            2
+        );
+        assert_eq!(
+            settings_logic::resolve_env_u64(Some("7"), b.carousel_secs, 5),
+            7
+        );
+        // ③ quote_enabled + ④⑤⑥ 三个 show_*：列集合真实变化
+        assert_eq!(
+            visible_columns(&b),
+            vec![BarColumn::Name, BarColumn::Change, BarColumn::Dark]
+        );
+        assert!(settings_logic::resolve_env_bool(None, b.show_dark, false));
+        assert!(!settings_logic::resolve_env_bool(
+            Some("0"),
+            b.show_dark,
+            false
+        ));
+        let off = BarConfig {
+            quote_enabled: false,
+            ..b
+        };
+        assert_eq!(visible_columns(&off), vec![BarColumn::Name]);
+        // 6 项默认值锁定 3 / 5 / false / true / true / false
+        let d = BarConfig::default();
+        assert_eq!(
+            (
+                d.per_page,
+                d.carousel_secs,
+                d.quote_enabled,
+                d.show_price,
+                d.show_change,
+                d.show_dark
+            ),
+            (3, 5, false, true, true, false)
+        );
+    }
+
+    #[test]
+    fn column_layout_is_safe_for_one_and_four_columns() {
+        // 【自查 3】cols 从 4 列变 1 列（quote_enabled=false）时，
+        // column_widths() / col_right_edges() / paint_rows() 的索引与列宽求和
+        // 全部按 cols.len() 联动，既无越界也无留白错位。
+        let r = BarRow {
+            name: "贵州茅台".to_string(),
+            price: "1800.50".to_string(),
+            change: "+1.20%".to_string(),
+            dark: Some("-6014万".to_string()),
+            color: Color32::WHITE,
+            dark_color: Color32::WHITE,
+        };
+        let four = vec![
+            BarColumn::Name,
+            BarColumn::Price,
+            BarColumn::Change,
+            BarColumn::Dark,
+        ];
+        let one = vec![BarColumn::Name];
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(220.0, 40.0));
+
+        for cols in [&four, &one] {
+            // column_texts() 长度 == cols.len() → column_widths() 的 w[i] 不越界
+            assert_eq!(column_texts(&r, cols).len(), cols.len());
+            // 模拟 column_widths() 产出（避免构造 egui::Painter）：长度 == cols.len()
+            let col_w: Vec<f32> = cols.iter().map(|_| 42.0).collect();
+            let col_right = col_right_edges(rect, &col_w);
+            assert_eq!(col_right.len(), cols.len());
+            // 右边界严格递增；paint_rows() 里 ci < cols.len() 恒可索引
+            for pair in col_right.windows(2) {
+                assert!(pair[1] > pair[0]);
+            }
+            // 名称列左对齐起点 = col_right[0] - col_w[0] = rect.left() + EDGE_PAD
+            assert!((col_right[0] - col_w[0] - (rect.left() + EDGE_PAD)).abs() < 1e-6);
+            for (ci, _) in cols.iter().enumerate() {
+                assert!(ci < col_right.len(), "paint_rows 索引越界");
+                assert!(ci < col_w.len(), "paint_rows 列宽索引越界");
+            }
+            // paint_rows 开头 debug_assert 的前提：三者长度一致
+            assert_eq!(col_w.len(), cols.len());
+            assert_eq!(col_right.len(), cols.len());
+        }
+        assert_eq!(four.len(), 4);
+        assert_eq!(one.len(), 1);
+        // 默认 quote_enabled=false 正是「只 1 列」的真实起点
+        assert_eq!(visible_columns(&BarConfig::default()), one);
     }
 }

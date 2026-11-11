@@ -6,6 +6,11 @@
 //! - 行高 30px，无表头/网格/滚动条
 //! - 列宽：名称 90 / 价格 66 / 涨跌幅 70 / (封单 70) / 暗盘 78，另留 5px
 //! - 字体 13px 粗体，名称左对齐，其余右对齐
+//!
+//! 本轮（阶段 5 后增量）补全设置界面，对齐 Python 真源
+//! `stock_monitor/ui/dialogs/settings_dialog.py` 的编排结构：3 个页签 + 底部 P0
+//! 系统设置行 + 确定/取消栏；引入真正的 draft（草稿）语义，取消 / ✕ 一律回滚。
+//! 可测逻辑集中在 [`settings_logic`] 纯函数模块，离线单测见文件末 `settings_tests`。
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -118,6 +123,285 @@ async fn fetch_breadth_if_due(
     fetch_breadth().await
 }
 
+// ── 设置窗口的纯逻辑层 ────────────────────────────────────────────────
+//
+// 全部函数零 IO / 零网络 / 零环境变量读取；env 值一律以参数注入，便于离线单测。
+// UI 只负责把控件绑到 `SettingsDraft`，把「确定」的结果交给 `validate_draft` +
+// `apply_draft`，把「取消」交给 `discard_draft`。这样「编辑只作用于草稿」是
+// 结构性的：草稿之外没有任何写 `app_cfg` / `watchlist` 的路径。
+
+pub(crate) mod settings_logic {
+    use super::*;
+
+    // 区间常量：Slider 与「确定」时的兜底都以 sanitize() 的既有规则为准。
+    pub const MIN_FONT_SIZE: u8 = 8;
+    pub const MAX_FONT_SIZE: u8 = 32;
+    /// 与 model.rs 的 `FONT_SIZE`(13.0) 及 `AppConfig::default().font_size` 一致。
+    pub const DEFAULT_FONT_SIZE: u8 = FONT_SIZE as u8;
+    pub const MIN_TRANSPARENCY: u8 = 0;
+    pub const MAX_TRANSPARENCY: u8 = 100;
+    pub const MIN_PER_PAGE: u32 = 1;
+    pub const MAX_PER_PAGE: u32 = 20;
+    pub const MIN_CAROUSEL: u64 = 1;
+    pub const MAX_CAROUSEL: u64 = 60;
+
+    // 【C-06 / 决策文档 §6 S1 最终裁决】`font_family` 本轮为「仅配置位」：
+    // 不注册多字体族，`row_font()` 恒用 `cjk_bold`；实际字体文件由
+    // `STOCK_APP_FONT` 环境变量优先指定、重启后生效。UI 只做文本记录并醒目标注。
+    // 【§6 S2】该方案下 `STOCK_APP_FONT` 优先级回归自动消解：`install_fonts()`
+    // 的候选链首即 `STOCK_APP_FONT`，`cjk_bold` 的字体文件由它决定，主窗口行文本
+    // 恒用 `cjk_bold`，与 `b0d7f03` 逐字一致，零回退。下方 `font_candidates()`
+    // 把这条优先级抽成可离线断言的纯函数；渲染热路径 `row_font()` 从不读 env。
+
+    /// 3 个页签，顺序对齐真源 QTabWidget 的 P1 / P2 / P3。
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub enum SettingsTab {
+        #[default]
+        Watchlist,
+        Display,
+        Quant,
+    }
+
+    impl SettingsTab {
+        pub const ALL: [SettingsTab; 3] = [
+            SettingsTab::Watchlist,
+            SettingsTab::Display,
+            SettingsTab::Quant,
+        ];
+
+        pub fn label(self) -> &'static str {
+            match self {
+                SettingsTab::Watchlist => "自选股管理",
+                SettingsTab::Display => "显示设置",
+                SettingsTab::Quant => "量化预警",
+            }
+        }
+    }
+
+    /// 独立的设置草稿。打开窗口时从当前生效的 cfg / watchlist 克隆，
+    /// 取消 / ✕ 直接丢弃，不写盘、不 commit。
+    #[derive(Debug, Clone)]
+    pub struct SettingsDraft {
+        pub cfg: AppConfig,
+        pub watchlist: Vec<String>,
+        pub new_code: String,
+        pub search_kw: String,
+        /// 底部 P0「刷新频率」文本输入缓冲（确定时校验 1..=60）
+        pub refresh_text: String,
+        /// 量化页「复盘时刻」逗号分隔文本缓冲
+        pub report_times_text: String,
+        /// 窗口内红色错误文本
+        pub error: Option<String>,
+    }
+
+    /// 复盘时刻解析结果：合法保留、非法剔除、全非法回落默认两项。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ReportTimesParse {
+        pub times: Vec<String>,
+        pub rejected: Vec<String>,
+        pub used_fallback: bool,
+    }
+
+    /// 校验通过后的规范化输入，供 apply_draft 写入。
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct DraftValues {
+        pub refresh_secs: u64,
+        pub report_times: Vec<String>,
+    }
+
+    /// 打开窗口：从当前生效配置 + 自选股初始化草稿。
+    pub fn new_draft(cfg: &AppConfig, watchlist: &[String]) -> SettingsDraft {
+        SettingsDraft {
+            cfg: cfg.clone(),
+            watchlist: watchlist.to_vec(),
+            new_code: String::new(),
+            search_kw: String::new(),
+            refresh_text: cfg.refresh_secs.to_string(),
+            report_times_text: cfg.daily_report_times.join(","),
+            error: None,
+        }
+    }
+
+    /// 页签切换（纯函数，便于离线单测）。
+    pub fn select_tab(current: &mut SettingsTab, target: SettingsTab) {
+        *current = target;
+    }
+
+    /// 丢弃草稿；返回之前是否存在草稿。调用方无需（也不应）回滚其它字段，
+    /// 因为编辑期从未写过它们。
+    pub fn discard_draft(slot: &mut Option<SettingsDraft>) -> bool {
+        let had = slot.is_some();
+        *slot = None;
+        had
+    }
+
+    /// 草稿自选股添加：格式校验 + 去重。成功返回规范化代码。
+    pub fn add_watchlist_code(list: &mut Vec<String>, raw: &str) -> Result<String, String> {
+        let code = normalize_code(raw).ok_or_else(|| "代码格式不对".to_string())?;
+        if list.contains(&code) {
+            return Err("已在列表中".to_string());
+        }
+        list.push(code.clone());
+        Ok(code)
+    }
+
+    /// 草稿自选股删除（越界安全）。
+    pub fn remove_watchlist_code(list: &mut Vec<String>, index: usize) -> bool {
+        if index < list.len() {
+            list.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 逗号分隔 HH:MM 解析，复用 `stock_core::parse_report_time`。
+    /// 与 `AppConfig::sanitize()` 的收敛语义一致：合法保留、非法剔除、
+    /// 全非法（含留空）回落 `["11:35","15:05"]`。
+    pub fn parse_report_times(text: &str) -> ReportTimesParse {
+        let mut times: Vec<String> = Vec::new();
+        let mut rejected: Vec<String> = Vec::new();
+        for part in text.split(',') {
+            let t = part.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if stock_core::parse_report_time(t).is_some() {
+                times.push(t.to_string());
+            } else {
+                rejected.push(t.to_string());
+            }
+        }
+        let used_fallback = times.is_empty();
+        if used_fallback {
+            times = vec!["11:35".to_string(), "15:05".to_string()];
+        }
+        ReportTimesParse {
+            times,
+            rejected,
+            used_fallback,
+        }
+    }
+
+    /// 确定前的硬校验：刷新频率数值区间 + 复盘时刻 HH:MM。
+    /// 其余数值位由 `apply_draft` 里的 `sanitize()` 统一收敛（对齐既有规则），
+    /// 不在此重复实现 clamp，避免与 config.rs 出现两份不一致的区间定义。
+    /// 校验失败返回 Err，UI 显示红字并保持窗口打开、不落盘。
+    pub fn validate_draft(d: &SettingsDraft) -> Result<DraftValues, String> {
+        let refresh_secs = d
+            .refresh_text
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .filter(|n| (1..=60).contains(n))
+            .ok_or_else(|| "刷新频率需为 1-60 的整数".to_string())?;
+        let parsed = parse_report_times(&d.report_times_text);
+        if !parsed.rejected.is_empty() {
+            return Err(format!(
+                "复盘时刻含非法 HH:MM：{}（请用英文逗号分隔，如 11:35,15:05）",
+                parsed.rejected.join("、")
+            ));
+        }
+        Ok(DraftValues {
+            refresh_secs,
+            report_times: parsed.times,
+        })
+    }
+
+    /// 「确定」的纯逻辑部分：写入规范化值 → `sanitize()` 收敛全部 31 字段
+    /// （含 H4 的 4 个 wecom_* 恒 None）→ 返回待下发的 cfg 与 watchlist。
+    /// 副作用（save / interval.store / taskbar::configure / commit_watchlist）
+    /// 由 UI 层在此函数返回后执行，刻意不进纯函数，便于离线单测。
+    pub fn apply_draft(d: &SettingsDraft, values: DraftValues) -> (AppConfig, Vec<String>) {
+        let mut cfg = d.cfg.clone();
+        cfg.refresh_secs = values.refresh_secs;
+        cfg.daily_report_times = values.report_times;
+        cfg.sanitize();
+        (cfg, d.watchlist.clone())
+    }
+
+    /// 「确定」的完整纯逻辑入口：校验 + 收敛一次完成（C-03）。
+    /// 返回 Err 时**不产生任何新 cfg / watchlist**，UI 据此显示红字、保持窗口
+    /// 打开，既不写 config.json 也不更新后台刷新间隔；绝不依赖 `sanitize()`
+    /// 静默夹取非法刷新频率，避免「UI 显示 5、实际存 60」的语义错位。
+    pub fn try_apply_draft(d: &SettingsDraft) -> Result<(AppConfig, Vec<String>), String> {
+        let values = validate_draft(d)?;
+        Ok(apply_draft(d, values))
+    }
+
+    /// 行高跟随字号：默认 13px 时 13+8=21 < ROW_HEIGHT(30)，取 30 →
+    /// 既有布局与 `window_size()` 逐值不变；字号 >22 时才抬高，避免文字重叠。
+    /// 不改 `model.rs` 的 ROW_HEIGHT 常量区，其它渲染保持原样。
+    pub fn effective_row_height(font_size: u8) -> f32 {
+        ROW_HEIGHT.max(font_size as f32 + 8.0)
+    }
+
+    /// 字体文件候选链：`STOCK_APP_FONT` 显式指定时**恒排首位**，否则回落系统字体。
+    ///
+    /// 纯函数：env 值由调用方（`install_fonts`）注入，本体零 IO / 零环境变量读取，
+    /// 便于离线单测断言「`STOCK_APP_FONT` 既有能力零回退」。返回顺序即尝试顺序；
+    /// 路径读取失败时 `install_fonts()` 继续尝试下一项，静默回落 `cjk_bold` 默认链。
+    pub fn font_candidates(stock_app_font: Option<&str>) -> Vec<String> {
+        let mut out = Vec::with_capacity(4);
+        if let Some(v) = stock_app_font.filter(|s| !s.trim().is_empty()) {
+            out.push(v.to_string());
+        }
+        out.push(r"C:\Windows\Fonts\msyhbd.ttc".to_string());
+        out.push(r"C:\Windows\Fonts\simhei.ttf".to_string());
+        out.push(r"C:\Windows\Fonts\Deng.ttf".to_string());
+        out
+    }
+
+    // ── 任务栏配置优先级：env 显式设置优先（既有 CLI 行为零回退），
+    //    否则读 `taskbar::configure()` 下发的值，二者都不可用时回落旧默认值。
+    //    纯函数注入 env 值，单测无需设置真实环境变量。
+    //    非 Windows 平台 taskbar.rs 不编译，这些函数仅保留 API 与离线单测。
+
+    #[allow(dead_code)]
+    pub fn resolve_env_usize(env: Option<&str>, config_value: usize, fallback: usize) -> usize {
+        match env {
+            Some(s) => s
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .unwrap_or(fallback),
+            None => config_value,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn resolve_env_u64(env: Option<&str>, config_value: u64, fallback: u64) -> u64 {
+        match env {
+            Some(s) => s
+                .parse::<u64>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .unwrap_or(fallback),
+            None => config_value,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn resolve_env_bool(env: Option<&str>, config_value: bool, fallback: bool) -> bool {
+        match env {
+            Some("1") => true,
+            Some("0") => false,
+            Some(_) => fallback,
+            None => config_value,
+        }
+    }
+}
+
+use self::settings_logic::{SettingsDraft, SettingsTab};
+
+/// 设置窗口底部按钮栏的动作（在 UI 闭包里收集，闭包外执行副作用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettingsAction {
+    None,
+    Confirm,
+    Cancel,
+}
+
 pub struct StockApp {
     cfg: Arc<SharedCfg>,
     rx: Receiver<WorkerMsg>,
@@ -137,12 +421,10 @@ pub struct StockApp {
 
     watchlist: Vec<String>,
     show_settings: bool,
-    new_code: String,
-    /// 股票库搜索关键词（代码 / 名称 / 拼音 / 首字母；拼音由目录导入时填充）
-    search_kw: String,
-    /// 设置窗口里「刷新间隔」的文本输入缓冲
-    interval_text: String,
-    input_error: Option<String>,
+    /// 当前选中的设置页签（UI 状态，不属于草稿）
+    settings_tab: SettingsTab,
+    /// 设置草稿：`Some` 仅当设置窗口打开；取消 / ✕ / 确定成功后一律丢弃
+    settings_draft: Option<SettingsDraft>,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
@@ -164,6 +446,11 @@ impl StockApp {
             s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         });
         app_cfg.sanitize();
+
+        // 6 个 taskbar_* 配置位进程级下发。注意：这不改变 taskbar::enabled()
+        // 的视口开关语义（STOCK_APP_TASKBAR=0 关闭、未设置时默认开启视口）。
+        #[cfg(windows)]
+        taskbar::configure(&app_cfg);
 
         let cfg = Arc::new(SharedCfg {
             codes: Mutex::new(codes.clone()),
@@ -206,10 +493,8 @@ impl StockApp {
             last_update: None,
             watchlist: codes,
             show_settings: false,
-            new_code: String::new(),
-            search_kw: String::new(),
-            interval_text: app_cfg.refresh_secs.to_string(),
-            input_error: None,
+            settings_tab: SettingsTab::default(),
+            settings_draft: None,
             last_size: Vec2::ZERO,
             last_resize: None,
             #[cfg(windows)]
@@ -260,9 +545,14 @@ impl StockApp {
     ///
     /// 注意：窗口创建时 DPI 可能还是 1.0，进入事件循环后才变成 1.5，
     /// 所以不能只在“期望尺寸变化”时下发，必须比对**实际** inner_rect 才稳。
+    /// 字号大于 22px 时行高会抬高，此处按行数补上高度差；默认 13px 时
+    /// `effective_row_height == ROW_HEIGHT`，补值为 0，既有 309×218 布局零变化。
     fn sync_window_size(&mut self, ctx: &egui::Context) {
-        let (w, h) = window_size(self.rows.len().max(1), self.has_seal);
-        let want = Vec2::new(w, h);
+        let n = self.rows.len().max(1);
+        let (w, h) = window_size(n, self.has_seal);
+        let extra =
+            (settings_logic::effective_row_height(self.app_cfg.font_size) - ROW_HEIGHT) * n as f32;
+        let want = Vec2::new(w, h + extra.max(0.0));
 
         let current = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
         let needs = match current {
@@ -336,6 +626,161 @@ impl StockApp {
             );
         }
     }
+
+    /// 关闭设置窗口并丢弃草稿（取消 / 右上角 ✕）。零写盘、零 commit、零回滚需求：
+    /// 编辑期从未写过 `app_cfg` / `watchlist`。
+    fn close_settings(&mut self) {
+        settings_logic::discard_draft(&mut self.settings_draft);
+        self.show_settings = false;
+        self.settings_tab = SettingsTab::default();
+    }
+
+    /// 「确定」：校验 → `sanitize()` → 落盘 → 下发真生效项 → commit 自选股 → 关闭。
+    /// 校验或写盘失败：窗口内红字、保持打开、不改任何生效状态。
+    fn confirm_settings(&mut self) {
+        let Some(d) = self.settings_draft.as_ref() else {
+            self.show_settings = false;
+            return;
+        };
+        // C-03：非法刷新频率 / 非法 HH:MM 在此被拒绝，`try_apply_draft` 返回 Err，
+        // 不会产生任何待落盘的 cfg；下面的写盘与 interval.store 都只在 Ok 分支。
+        let outcome: Result<(AppConfig, Vec<String>), String> = settings_logic::try_apply_draft(d);
+
+        match outcome {
+            Err(msg) => {
+                if let Some(d) = self.settings_draft.as_mut() {
+                    d.error = Some(msg);
+                }
+                // 校验失败：保持窗口打开，不写盘、不改 app_cfg / watchlist
+            }
+            Ok((cfg, watchlist)) => {
+                // 先落盘，失败则不改任何生效状态（对齐「确定前不产生副作用」）。
+                if let Err(e) = config::save(&cfg) {
+                    if let Some(d) = self.settings_draft.as_mut() {
+                        d.error = Some(format!("配置保存失败: {e}"));
+                    }
+                    return;
+                }
+                self.app_cfg = cfg;
+                // 真生效项 ①：行情刷新间隔下发到后台线程
+                self.cfg
+                    .interval
+                    .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
+                // 真生效项 ②：任务栏 6 项下发（仅 Windows）
+                #[cfg(windows)]
+                taskbar::configure(&self.app_cfg);
+                // 真生效项 ③：字号 / 透明度由渲染直接读 self.app_cfg，无需额外
+                // 下发；下一次 ui() 立即生效。字体族按 C-06 仅记录偏好、不参与渲染。
+                self.watchlist = watchlist;
+                self.commit_watchlist();
+                self.cfg.force.store(true, Ordering::Relaxed);
+                self.close_settings();
+            }
+        }
+    }
+
+    /// 设置窗口整体：页签行 + 可滚动页内容 + 底部 P0 系统行 + 诚实标注 + 按钮栏。
+    fn draw_settings(
+        &mut self,
+        ui: &mut egui::Ui,
+        search_results: &[(String, String)],
+    ) -> SettingsAction {
+        let mut action = SettingsAction::None;
+        let tab = self.settings_tab;
+
+        // 顶部 3 个页签按钮，选中态由 SelectableLabel 高亮。
+        let mut clicked_tab: Option<SettingsTab> = None;
+        ui.horizontal(|ui| {
+            let mut current = tab;
+            for t in SettingsTab::ALL {
+                if ui.selectable_value(&mut current, t, t.label()).clicked() {
+                    clicked_tab = Some(t);
+                }
+            }
+        });
+        if let Some(t) = clicked_tab {
+            settings_logic::select_tab(&mut self.settings_tab, t);
+        }
+        ui.separator();
+
+        // 渲染期只读快照，避免在持有草稿可变借用时再借 self 的其它字段。
+        let last_update = self.last_update.clone().unwrap_or_else(|| "--".to_string());
+        let dark_date = self
+            .dark_date
+            .clone()
+            .unwrap_or_else(|| "未取到".to_string());
+        let runtime_errors = self.errors.clone();
+
+        let Some(d) = self.settings_draft.as_mut() else {
+            return SettingsAction::Cancel;
+        };
+
+        egui::ScrollArea::vertical()
+            .max_height(400.0)
+            .show(ui, |ui| match tab {
+                SettingsTab::Watchlist => settings_watchlist_page(ui, &mut *d, search_results),
+                SettingsTab::Display => settings_display_page(ui, &mut *d),
+                SettingsTab::Quant => settings_quant_page(ui, &mut *d),
+            });
+
+        ui.separator();
+        settings_general_row(ui, &mut *d);
+
+        // 通用诚实标注：区分「即时生效」与「仅配置位、能力顺延」。
+        // 【§6 S3】点名 taskbar_quote_enabled：默认 false 会让首次启动只显示名称，
+        // 必须给出可操作的勾选指引，避免用户误判为「行情条坏了」。
+        ui.label(
+            RichText::new(
+                "即时生效：字号 / 透明度 / 刷新频率 / 任务栏显示项（含行情数字开关：默认关闭，勾选后显示价格 / 涨跌幅 / 暗盘）",
+            )
+            .small()
+            .color(Color32::from_rgb(120, 200, 120)),
+        );
+        ui.label(
+            RichText::new(
+                "仅配置位、能力顺延：字体族 / 开机启动 / 量化扫描 / 定时复盘 / 真实推送 / 收盘导出",
+            )
+            .small()
+            .color(Color32::from_rgb(220, 180, 120)),
+        );
+
+        if let Some(e) = &d.error {
+            ui.label(
+                RichText::new(format!("⚠ {e}"))
+                    .small()
+                    .color(Color32::from_rgb(255, 120, 120)),
+            );
+        }
+        ui.label(
+            RichText::new(format!(
+                "刷新 {}s · 上次 {} · 暗盘 {}",
+                d.cfg.refresh_secs, last_update, dark_date
+            ))
+            .small()
+            .weak(),
+        );
+        if !runtime_errors.is_empty() {
+            ui.label(
+                RichText::new(runtime_errors.join("\n"))
+                    .small()
+                    .color(Color32::from_rgb(255, 120, 120)),
+            );
+        }
+
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // right_to_left：先放的靠右 → 视觉顺序「确定 | 取消」，同真源。
+                if ui.button("取消").clicked() {
+                    action = SettingsAction::Cancel;
+                }
+                if ui.button("确定").clicked() {
+                    action = SettingsAction::Confirm;
+                }
+            });
+        });
+        action
+    }
 }
 
 impl eframe::App for StockApp {
@@ -358,9 +803,11 @@ impl eframe::App for StockApp {
 
         self.paint_breadth(&painter, rect);
 
-        // 行
+        // 行：字号 / 行高按当前生效配置构造（默认 13px 与旧版逐值一致）；
+        // 字体族恒为 cjk_bold（C-06：font_family 仅配置位、不参与渲染）
         let cols = columns(self.has_seal);
-        let font = row_font();
+        let font = row_font(&self.app_cfg);
+        let row_h = settings_logic::effective_row_height(self.app_cfg.font_size);
         let top = rect.top() + STATUS_BAR_HEIGHT;
         let mut right_edge = rect.left();
         let mut col_rights = Vec::with_capacity(cols.len());
@@ -370,15 +817,13 @@ impl eframe::App for StockApp {
         }
 
         for (i, row) in self.rows.iter().enumerate() {
-            let y = top + i as f32 * ROW_HEIGHT;
-            let row_rect = Rect::from_min_size(
-                Pos2::new(rect.left(), y),
-                Vec2::new(rect.width(), ROW_HEIGHT),
-            );
+            let y = top + i as f32 * row_h;
+            let row_rect =
+                Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), row_h));
             if let Some(bg) = row.bg_hex() {
                 painter.rect_filled(row_rect, 0.0, hex(bg));
             }
-            let cy = y + ROW_HEIGHT / 2.0;
+            let cy = y + row_h / 2.0;
 
             painter.text(
                 Pos2::new(rect.left() + 4.0, cy),
@@ -447,139 +892,56 @@ impl eframe::App for StockApp {
             }
         });
 
-        // 设置窗口（原程序设置对话框的精简版：自选股 + 搜索 + 刷新间隔）
-        // 搜索结果在 UI 闭包外算好，避免在闭包里同时借用 store 与 &mut self
-        let search_results: Vec<(String, String)> =
-            if !self.show_settings || self.search_kw.trim().is_empty() {
-                Vec::new()
-            } else {
-                self.store
-                    .as_ref()
-                    .and_then(|s| s.search(self.search_kw.trim(), 8).ok())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|r| (r.code, r.name))
-                    .collect()
-            };
+        // 草稿生命周期：窗口关闭时清理残留；打开且无草稿时从生效状态初始化。
+        if !self.show_settings && self.settings_draft.is_some() {
+            settings_logic::discard_draft(&mut self.settings_draft);
+        }
+        if self.show_settings && self.settings_draft.is_none() {
+            self.settings_draft = Some(settings_logic::new_draft(&self.app_cfg, &self.watchlist));
+            self.settings_tab = SettingsTab::default();
+        }
+
+        // 搜索结果在 UI 闭包外算好：避免在闭包里同时借用只读 store 与 &mut self。
+        let search_kw: String = if self.show_settings {
+            self.settings_draft
+                .as_ref()
+                .map(|d| d.search_kw.trim().to_string())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let search_results: Vec<(String, String)> = if search_kw.is_empty() {
+            Vec::new()
+        } else {
+            self.store
+                .as_ref()
+                .and_then(|s| s.search(&search_kw, 8).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.code, r.name))
+                .collect()
+        };
+
         if self.show_settings {
             let mut open = true;
-            egui::Window::new("设置")
+            let mut action = SettingsAction::None;
+            egui::Window::new("A 股行情监控设置")
                 .open(&mut open)
-                .resizable(false)
-                .default_width(320.0)
+                .resizable(true)
+                .default_width(560.0)
                 .show(&ctx, |ui| {
-                    ui.label(RichText::new("自选股").strong());
-                    let mut remove: Option<usize> = None;
-                    for (i, code) in self.watchlist.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.monospace(code);
-                            if ui.small_button("✕").clicked() {
-                                remove = Some(i);
-                            }
-                        });
-                    }
-                    if let Some(i) = remove {
-                        self.watchlist.remove(i);
-                        self.commit_watchlist();
-                    }
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut self.new_code)
-                                .hint_text("600519 / sz000559 / hk00700")
-                                .desired_width(150.0),
-                        );
-                        let submit =
-                            resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                        if submit || ui.button("添加").clicked() {
-                            match normalize_code(&self.new_code) {
-                                Some(code) if !self.watchlist.contains(&code) => {
-                                    self.watchlist.push(code);
-                                    self.new_code.clear();
-                                    self.input_error = None;
-                                    self.commit_watchlist();
-                                }
-                                Some(_) => self.input_error = Some("已在列表中".into()),
-                                None => {
-                                    self.input_error = Some("代码格式不对".into());
-                                }
-                            }
-                        }
-                    });
-                    if let Some(e) = &self.input_error {
-                        ui.colored_label(Color32::from_rgb(255, 120, 120), e);
-                    }
-
-                    ui.separator();
-                    ui.label(RichText::new("搜索股票（代码 / 名称 / 拼音 / 首字母）").strong());
-                    let _ = ui.add(
-                        egui::TextEdit::singleline(&mut self.search_kw)
-                            .hint_text("600519 / 茅台 / gzmt / mt")
-                            .desired_width(200.0),
-                    );
-                    if !self.search_kw.trim().is_empty() && search_results.is_empty() {
-                        ui.label(
-                            RichText::new("无匹配（首次启动需等一次全市场刷新建库）")
-                                .small()
-                                .weak(),
-                        );
-                    }
-                    let mut add_from_search: Option<String> = None;
-                    for (code, name) in &search_results {
-                        if ui.button(format!("{code}  {name}")).clicked() {
-                            add_from_search = Some(code.clone());
-                        }
-                    }
-                    if let Some(code) = add_from_search {
-                        if self.watchlist.contains(&code) {
-                            self.input_error = Some("已在列表中".into());
-                        } else {
-                            self.watchlist.push(code);
-                            self.input_error = None;
-                            self.commit_watchlist();
-                        }
-                    }
-
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        ui.label("刷新间隔(秒)");
-                        let _ = ui.add(
-                            egui::TextEdit::singleline(&mut self.interval_text).desired_width(50.0),
-                        );
-                    });
-                    if ui.button("保存设置").clicked() {
-                        match self.interval_text.trim().parse::<u64>() {
-                            Ok(n) if (1..=60).contains(&n) => {
-                                self.app_cfg.refresh_secs = n;
-                                self.cfg.interval.store(n, Ordering::Relaxed);
-                                let save_result = config::save(&self.app_cfg);
-                                self.input_error = match save_result {
-                                    Ok(()) => None,
-                                    Err(e) => Some(format!("配置保存失败: {e}")),
-                                };
-                                self.cfg.force.store(true, Ordering::Relaxed);
-                            }
-                            _ => self.input_error = Some("刷新间隔需为 1-60 秒".into()),
-                        }
-                    }
-
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!(
-                            "刷新 {}s · 上次 {} · 暗盘 {}",
-                            self.app_cfg.refresh_secs,
-                            self.last_update.as_deref().unwrap_or("--"),
-                            self.dark_date.as_deref().unwrap_or("未取到")
-                        ))
-                        .small()
-                        .weak(),
-                    );
-                    if !self.errors.is_empty() {
-                        ui.colored_label(Color32::from_rgb(255, 120, 120), self.errors.join("\n"));
-                    }
+                    action = self.draw_settings(ui, &search_results);
                 });
+
+            // 右上角 ✕ 与「取消」同语义：丢弃草稿，不改配置、不写盘、不 commit。
             if !open {
-                self.show_settings = false;
+                self.close_settings();
+            } else {
+                match action {
+                    SettingsAction::Confirm => self.confirm_settings(),
+                    SettingsAction::Cancel => self.close_settings(),
+                    SettingsAction::None => {}
+                }
             }
         }
 
@@ -596,9 +958,297 @@ impl eframe::App for StockApp {
     }
 }
 
-/// 行文本字体（粗体中文）
-fn row_font() -> FontId {
-    FontId::new(FONT_SIZE, FontFamily::Name("cjk_bold".into()))
+// ── 设置窗口各页（只绑草稿，不触碰 self.app_cfg / self.watchlist）────────
+
+/// P1 自选股管理：增删 / 格式校验 / 去重 / 搜索添加（搜索结果来自只读 store）。
+fn settings_watchlist_page(
+    ui: &mut egui::Ui,
+    d: &mut SettingsDraft,
+    search_results: &[(String, String)],
+) {
+    ui.label(RichText::new("自选股（编辑仅作用于草稿，点「确定」才生效；「取消」回滚）").strong());
+    let mut remove: Option<usize> = None;
+    for (i, code) in d.watchlist.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.monospace(code);
+            if ui.small_button("✕").clicked() {
+                remove = Some(i);
+            }
+        });
+    }
+    if let Some(i) = remove {
+        settings_logic::remove_watchlist_code(&mut d.watchlist, i);
+        d.error = None;
+    }
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut d.new_code)
+                .hint_text("600519 / sz000559 / hk00700")
+                .desired_width(150.0),
+        );
+        let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if submit || ui.button("添加").clicked() {
+            match settings_logic::add_watchlist_code(&mut d.watchlist, &d.new_code) {
+                Ok(_) => {
+                    d.new_code.clear();
+                    d.error = None;
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+    });
+
+    ui.separator();
+    ui.label(RichText::new("搜索股票（代码 / 名称 / 拼音 / 首字母，最多 8 条）").strong());
+    let _ = ui.add(
+        egui::TextEdit::singleline(&mut d.search_kw)
+            .hint_text("600519 / 茅台 / gzmt / mt")
+            .desired_width(200.0),
+    );
+    if !d.search_kw.trim().is_empty() && search_results.is_empty() {
+        ui.label(
+            RichText::new("无匹配（首次启动需等一次全市场刷新建库）")
+                .small()
+                .weak(),
+        );
+    }
+    let mut add_from_search: Option<String> = None;
+    for (code, name) in search_results {
+        if ui.button(format!("{code}  {name}")).clicked() {
+            add_from_search = Some(code.clone());
+        }
+    }
+    if let Some(code) = add_from_search {
+        match settings_logic::add_watchlist_code(&mut d.watchlist, &code) {
+            Ok(_) => d.error = None,
+            Err(e) => d.error = Some(e),
+        }
+    }
+}
+
+/// P2 显示设置：字号 / 透明度（真生效）+ 字体族（仅配置位）+ 任务栏行情条 6 项。
+fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
+    ui.label(RichText::new("字体与窗口（字号 / 透明度确定后即时生效）").strong());
+    ui.add(
+        egui::Slider::new(
+            &mut d.cfg.font_size,
+            settings_logic::MIN_FONT_SIZE..=settings_logic::MAX_FONT_SIZE,
+        )
+        .text("字体大小(px)"),
+    );
+    ui.label(
+        RichText::new(
+            "有意差异：真源 font_size 滑块为 10..40；Rust 以 sanitize() 的 clamp(8,32) 为准，故取 8..32。",
+        )
+        .small()
+        .weak(),
+    );
+
+    // 【§6 S1】字体族仅记录偏好：用文本输入保留「可填写偏好」的形态，醒目标注
+    // 不生效；row_font() 恒用 cjk_bold，本轮绝不注册多字体族。
+    ui.horizontal(|ui| {
+        ui.label("字体族");
+        ui.add(egui::TextEdit::singleline(&mut d.cfg.font_family).desired_width(140.0));
+    });
+    ui.label(
+        RichText::new(
+            "仅记录偏好、不生效：主窗口行文本恒用 cjk_bold，其字体文件优先由 STOCK_APP_FONT 指定（未设置时依次尝试 msyhbd.ttc / simhei.ttf / Deng.ttf），重启后生效；与旧版零回退",
+        )
+        .small()
+        .color(Color32::from_rgb(255, 190, 90)),
+    );
+
+    ui.add(
+        egui::Slider::new(
+            &mut d.cfg.transparency,
+            settings_logic::MIN_TRANSPARENCY..=settings_logic::MAX_TRANSPARENCY,
+        )
+        .text("透明度(%)"),
+    );
+    ui.label(
+        RichText::new("已生效（bg_color 直接读该值）；默认 86% 与真源默认 80% 的差异维持不变。")
+            .small()
+            .weak(),
+    );
+
+    ui.separator();
+    ui.label(RichText::new("任务栏行情条（6 项，确定后即时生效）").strong());
+    ui.checkbox(
+        &mut d.cfg.taskbar_quote_enabled,
+        "显示行情数字（价格 / 涨跌幅 / 暗盘）",
+    );
+    // 【§6 S3】首次启动默认 false 时行情条只剩名称，必须给可操作的勾选指引。
+    ui.label(
+        RichText::new(
+            "默认关闭；勾选后显示价格 / 涨跌幅 / 暗盘。关闭时视口仍创建、只显示股票名称（视口开关由 STOCK_APP_TASKBAR 控制，与本项无关）；首次使用请勾选本项并点「确定」。",
+        )
+        .small()
+        .color(Color32::from_rgb(255, 190, 90)),
+    );
+    ui.add(
+        egui::Slider::new(
+            &mut d.cfg.taskbar_per_page,
+            settings_logic::MIN_PER_PAGE..=settings_logic::MAX_PER_PAGE,
+        )
+        .text("每页只数"),
+    );
+    ui.add(
+        egui::Slider::new(
+            &mut d.cfg.taskbar_carousel_interval,
+            settings_logic::MIN_CAROUSEL..=settings_logic::MAX_CAROUSEL,
+        )
+        .text("轮播间隔(秒)"),
+    );
+    ui.label(
+        RichText::new(
+            "有意差异：真源每页 1..10；Rust 以 sanitize() 的 clamp(1,20) 为准，故取 1..20。轮播 1..60 与真源一致。",
+        )
+        .small()
+        .weak(),
+    );
+    ui.checkbox(&mut d.cfg.taskbar_show_price, "显示价格");
+    ui.checkbox(&mut d.cfg.taskbar_show_change, "显示涨跌幅");
+    ui.checkbox(&mut d.cfg.taskbar_show_dark_flow, "显示暗盘");
+}
+
+/// P3 量化预警：仅非凭据、非外发的配置位；能力顺延部分显式标注。
+fn settings_quant_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
+    ui.label(
+        RichText::new(
+            "以上配置仅落盘保存；智能扫描后台线程 / 定时复盘 / 真实推送属 C16 D 项顺延，本轮未启用",
+        )
+        .strong()
+        .color(Color32::from_rgb(255, 190, 90)),
+    );
+    ui.separator();
+    ui.checkbox(
+        &mut d.cfg.quant_enabled,
+        "开启智能扫描（仅配置位，不启后台线程）",
+    );
+    ui.add(egui::Slider::new(&mut d.cfg.quant_scan_interval, 30u64..=3600u64).text("扫描间隔(秒)"));
+    ui.label(
+        RichText::new(
+            "有意差异：真源扫描间隔 1..3600；Rust 以 sanitize() 的 clamp(30,3600) 为准，故取 30..3600。",
+        )
+        .small()
+        .weak(),
+    );
+    ui.horizontal(|ui| {
+        ui.label("复盘时刻(HH:MM，英文逗号分隔)");
+        ui.add(egui::TextEdit::singleline(&mut d.report_times_text).desired_width(180.0));
+    });
+    let parsed = settings_logic::parse_report_times(&d.report_times_text);
+    if parsed.used_fallback {
+        ui.label(
+            RichText::new(
+                "留空 → 回落默认 11:35,15:05；含任何非法 HH:MM 时「确定」会红字提示且不保存",
+            )
+            .small()
+            .weak(),
+        );
+    }
+    ui.add(egui::Slider::new(&mut d.cfg.quant_min_push_score, -5i32..=5i32).text("最低推送评分"));
+    ui.add(
+        egui::Slider::new(&mut d.cfg.quant_alert_cooldown, 1u64..=86400u64).text("同信号冷却(秒)"),
+    );
+    ui.add(
+        egui::Slider::new(&mut d.cfg.quant_alert_score_threshold, 0i32..=10i32)
+            .text("评分显著变化阈值"),
+    );
+    ui.checkbox(&mut d.cfg.quant_alert_merge_enabled, "同一股票多信号合并");
+    ui.add(
+        egui::Slider::new(&mut d.cfg.report_trigger_window_minutes, 1i64..=240i64)
+            .text("复盘触发窗口(分钟)"),
+    );
+
+    ui.separator();
+    ui.label(
+        RichText::new(
+            "企微凭据不在本界面配置、不落盘；真实外发需 B 类显式授权 + webhook + 可信 IP 白名单",
+        )
+        .small()
+        .weak(),
+    );
+    ui.label(
+        RichText::new(format!(
+            "仅配置位（只读展示，不触发任何动作）：收盘导出={} / 导出目录={} / 推送开关={} / 推送模式={}",
+            on_off(d.cfg.close_export_enabled),
+            d.cfg.export_dir.as_deref().unwrap_or("未设置"),
+            on_off(d.cfg.push_enabled),
+            d.cfg.push_mode.as_deref().unwrap_or("未设置"),
+        ))
+        .small()
+        .weak(),
+    );
+    ui.label(
+        RichText::new(
+            "斐波那契系数 / 收盘自动导出（auto_export_excel）未迁移：31 字段已冻结，不新增字段与控件",
+        )
+        .small()
+        .weak(),
+    );
+    ui.horizontal(|ui| {
+        ui.add_enabled(false, egui::Button::new("测试推送"))
+            .on_hover_text(
+                "需 B 类显式 --*-live 授权 + webhook + 可信 IP 白名单；本轮未启用，点击不联网",
+            );
+        ui.add_enabled(false, egui::Button::new("导出指标 Excel"))
+            .on_hover_text("收盘导出能力顺延（C16 D 项），本轮未启用，点击不写盘");
+        ui.add_enabled(false, egui::Button::new("抓取全网数据"))
+            .on_hover_text("需 B 类显式联网授权，本轮未启用，点击不联网");
+        ui.add_enabled(false, egui::Button::new("手动刷新暗盘"))
+            .on_hover_text("需 B 类显式联网授权，本轮未启用，点击不联网");
+    });
+    ui.label(
+        RichText::new(
+            "以上按钮均为 disabled，仅保留形态；本界面不发起任何网络请求、导出或外发动作。",
+        )
+        .small()
+        .weak(),
+    );
+}
+
+/// 底部 P0 系统设置行（真源为一行；560px 宽度下拆为两行以免控件挤压）。
+fn settings_general_row(ui: &mut egui::Ui, d: &mut SettingsDraft) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut d.cfg.auto_start, "开机启动");
+        ui.label(
+            RichText::new("仅记录偏好，不写启动项 / 注册表（C04 实机项未执行）")
+                .small()
+                .weak(),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label("刷新频率(秒)");
+        ui.add(egui::TextEdit::singleline(&mut d.refresh_text).desired_width(50.0));
+        ui.label(RichText::new("1-60，确定后即时生效").small().weak());
+        ui.label(RichText::new("版本号 v0.1.0").small());
+        ui.add_enabled(false, egui::Button::new("检查更新"))
+            .on_hover_text("需 B 类显式 --*-live 授权，当前不联网");
+        ui.label(RichText::new("（不可用）").small().weak());
+    });
+}
+
+fn on_off(v: bool) -> &'static str {
+    if v {
+        "开"
+    } else {
+        "关"
+    }
+}
+
+/// 行文本字体（C-06）：本轮**只改字号**，字体族恒为 `cjk_bold`。
+/// `font_family` 仅记录偏好，实际字体文件由 `STOCK_APP_FONT` 指定、重启后生效；
+/// 这里刻意不读 `cfg.font_family`，避免出现「UI 声称已生效但渲染未变」的虚报。
+fn row_font(cfg: &AppConfig) -> FontId {
+    let size = if cfg.font_size == 0 {
+        settings_logic::DEFAULT_FONT_SIZE as f32
+    } else {
+        cfg.font_size as f32
+    };
+    FontId::new(size, FontFamily::Name("cjk_bold".into()))
 }
 
 fn bg_color(transparency: u8) -> Color32 {
@@ -639,21 +1289,23 @@ fn now_hhmm() -> String {
     easyquotation::hhmm_from_epoch_secs(secs as i64)
 }
 
-/// 加载中文粗体字体。
+/// 加载中文粗体字体（C-06 / §6 S1：本轮**不注册多字体族**）。
 ///
-/// 优先 `STOCK_APP_FONT` 指定文件；否则用系统的等线/黑体（TTF，egui 可直接解析）。
-/// 注：`msyh.ttc`/`msyhbd.ttc` 是字体集合（TTC），egui 不一定支持，故不默认使用。
+/// 优先级：`STOCK_APP_FONT` 指定文件 > 微软雅黑 Bold > 黑体 > 等线
+/// （TTF/TTC，egui 可直接解析）。链首由 [`settings_logic::font_candidates`]
+/// 保证，env 只在启动期此处读一次，**不**在每帧 `row_font()` 里读（渲染热路径）。
+/// `font_family` 只是配置位：真正决定主窗口行文本字形的是 `cjk_bold` 的字体文件，
+/// 而该文件优先由 `STOCK_APP_FONT` 指定、重启后生效；`row_font()` 恒用 `cjk_bold`，
+/// 因此与 `b0d7f03` 的既有用法逐字一致、零回退（§6 S2）。
+///
+/// 注：`msyhbd.ttc` 是字体集合（TTC），epaint 取 index 0，阶段 5 已验证可解析；
+/// 重设 `FontDefinitions` 注册多族的风险高且无像素级离线基准，按 §6 S1 一律不做。
 fn install_fonts(ctx: &egui::Context) {
-    // 优先微软雅黑 Bold（与 PyQt 版一致；.ttc 为字体集合，epaint 取 index 0）
-    let bold_candidates = [
-        std::env::var("STOCK_APP_FONT").unwrap_or_default(),
-        r"C:\Windows\Fonts\msyhbd.ttc".to_string(),
-        r"C:\Windows\Fonts\simhei.ttf".to_string(),
-        r"C:\Windows\Fonts\Deng.ttf".to_string(),
-    ];
+    let env_font = std::env::var("STOCK_APP_FONT").ok();
+    let bold_candidates = settings_logic::font_candidates(env_font.as_deref());
     let mut fonts = egui::FontDefinitions::default();
 
-    let mut bold_bytes = None;
+    let mut bold_bytes: Option<Vec<u8>> = None;
     for path in bold_candidates {
         if path.is_empty() {
             continue;
@@ -718,4 +1370,420 @@ pub fn default_watchlist() -> Vec<String> {
     .iter()
     .map(|s| s.to_string())
     .collect()
+}
+
+// ── 设置界面离线单测（零网络 / 零写盘 / 零环境变量污染 / 零文件扫描）──────
+#[cfg(test)]
+mod settings_tests {
+    use super::settings_logic::*;
+    use super::*;
+
+    fn sample_watchlist() -> Vec<String> {
+        vec!["sz000559".to_string(), "sh600879".to_string()]
+    }
+
+    #[test]
+    fn t01_draft_initializes_from_active_config_and_watchlist() {
+        let cfg = AppConfig::default();
+        let wl = sample_watchlist();
+        let d = new_draft(&cfg, &wl);
+        assert_eq!(d.cfg.refresh_secs, cfg.refresh_secs);
+        assert_eq!(d.cfg.font_size, cfg.font_size);
+        assert_eq!(d.cfg.transparency, cfg.transparency);
+        assert_eq!(d.cfg.font_family, cfg.font_family);
+        assert_eq!(d.cfg.taskbar_quote_enabled, cfg.taskbar_quote_enabled);
+        assert_eq!(d.watchlist, wl);
+        assert_eq!(d.refresh_text, cfg.refresh_secs.to_string());
+        assert_eq!(d.report_times_text, "11:35,15:05");
+        assert!(d.error.is_none());
+        // 草稿是独立副本：改草稿不影响生效配置
+        assert_eq!(cfg.daily_report_times, vec!["11:35", "15:05"]);
+    }
+
+    #[test]
+    fn t02_apply_writes_values_and_watchlist() {
+        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
+        d.cfg.font_size = 20;
+        d.cfg.transparency = 55;
+        d.cfg.taskbar_quote_enabled = true;
+        d.refresh_text = "12".to_string();
+        d.report_times_text = "10:00,14:30".to_string();
+        d.watchlist.push("sh600519".to_string());
+
+        let values = validate_draft(&d).expect("合法草稿应通过校验");
+        let (cfg, wl) = apply_draft(&d, values);
+        assert_eq!(cfg.refresh_secs, 12);
+        assert_eq!(cfg.font_size, 20);
+        assert_eq!(cfg.transparency, 55);
+        assert!(cfg.taskbar_quote_enabled);
+        assert_eq!(cfg.daily_report_times, vec!["10:00", "14:30"]);
+        assert_eq!(wl.len(), 3);
+        assert_eq!(wl[2], "sh600519");
+    }
+
+    #[test]
+    fn t03_apply_clamps_all_numeric_ranges() {
+        let hi = AppConfig {
+            font_size: 200,
+            transparency: 200,
+            taskbar_per_page: 99,
+            taskbar_carousel_interval: 999,
+            quant_scan_interval: 0,
+            quant_min_push_score: -99,
+            quant_alert_cooldown: 0,
+            quant_alert_score_threshold: 999,
+            report_trigger_window_minutes: 999,
+            ..AppConfig::default()
+        };
+        let d = SettingsDraft {
+            cfg: hi,
+            refresh_text: "5".to_string(),
+            report_times_text: "11:35,15:05".to_string(),
+            ..new_draft(&AppConfig::default(), &sample_watchlist())
+        };
+        let (cfg, _) = apply_draft(&d, validate_draft(&d).unwrap());
+        assert_eq!(cfg.font_size, 32);
+        assert_eq!(cfg.transparency, 100);
+        assert_eq!(cfg.taskbar_per_page, 20);
+        assert_eq!(cfg.taskbar_carousel_interval, 60);
+        assert_eq!(cfg.quant_scan_interval, 30);
+        assert_eq!(cfg.quant_min_push_score, -5);
+        assert_eq!(cfg.quant_alert_cooldown, 1);
+        assert_eq!(cfg.quant_alert_score_threshold, 10);
+        assert_eq!(cfg.report_trigger_window_minutes, 240);
+
+        let lo = AppConfig {
+            font_size: 0,
+            taskbar_per_page: 0,
+            taskbar_carousel_interval: 0,
+            quant_min_push_score: 99,
+            quant_alert_score_threshold: -99,
+            report_trigger_window_minutes: 0,
+            ..AppConfig::default()
+        };
+        let d2 = SettingsDraft {
+            cfg: lo,
+            refresh_text: "1".to_string(),
+            report_times_text: "11:35".to_string(),
+            ..new_draft(&AppConfig::default(), &sample_watchlist())
+        };
+        let (cfg2, _) = apply_draft(&d2, validate_draft(&d2).unwrap());
+        assert_eq!(cfg2.font_size, 8);
+        assert_eq!(cfg2.taskbar_per_page, 1);
+        assert_eq!(cfg2.taskbar_carousel_interval, 1);
+        assert_eq!(cfg2.quant_min_push_score, 5);
+        assert_eq!(cfg2.quant_alert_score_threshold, 0);
+        assert_eq!(cfg2.report_trigger_window_minutes, 1);
+        assert_eq!(cfg2.refresh_secs, 1);
+    }
+
+    #[test]
+    fn t04_discard_leaves_active_state_untouched() {
+        // 模拟「打开 → 编辑 → 取消」：生效状态从未被任何纯函数写入。
+        let active_cfg = AppConfig::default();
+        let active_wl = sample_watchlist();
+        let mut slot = Some(new_draft(&active_cfg, &active_wl));
+        {
+            let d = slot.as_mut().unwrap();
+            d.cfg.font_size = 32;
+            d.cfg.transparency = 12;
+            d.cfg.refresh_secs = 30;
+            d.watchlist.push("sh600519".to_string());
+            d.cfg.taskbar_quote_enabled = true;
+        }
+        assert!(discard_draft(&mut slot));
+        assert!(slot.is_none());
+        assert!(!discard_draft(&mut slot));
+
+        assert_eq!(active_cfg.font_size, 13);
+        assert_eq!(active_cfg.transparency, 86);
+        assert_eq!(active_cfg.refresh_secs, 5);
+        assert!(!active_cfg.taskbar_quote_enabled);
+        assert_eq!(active_wl, sample_watchlist());
+    }
+
+    #[test]
+    fn t05_add_watchlist_normalizes_and_dedups() {
+        let mut wl = sample_watchlist();
+        assert_eq!(add_watchlist_code(&mut wl, "600519").unwrap(), "sh600519");
+        assert_eq!(add_watchlist_code(&mut wl, "hk700").unwrap(), "hk00700");
+        assert_eq!(add_watchlist_code(&mut wl, "SZ000001").unwrap(), "sz000001");
+        assert_eq!(
+            add_watchlist_code(&mut wl, "600519"),
+            Err("已在列表中".to_string())
+        );
+        assert_eq!(wl.len(), 5);
+    }
+
+    #[test]
+    fn t06_add_watchlist_rejects_invalid_code() {
+        let mut wl = sample_watchlist();
+        for bad in ["", "123", "abcdef", "sh12", "   "] {
+            assert!(
+                add_watchlist_code(&mut wl, bad).is_err(),
+                "{bad:?} 应被拒绝"
+            );
+        }
+        assert_eq!(wl, sample_watchlist());
+    }
+
+    #[test]
+    fn t07_remove_watchlist_and_cancel_keeps_active_watchlist() {
+        let mut draft_wl = sample_watchlist();
+        assert!(remove_watchlist_code(&mut draft_wl, 0));
+        assert!(!remove_watchlist_code(&mut draft_wl, 99));
+        assert_eq!(draft_wl, vec!["sh600879".to_string()]);
+        // 取消后生效列表仍是打开窗口前的快照
+        assert_eq!(sample_watchlist(), vec!["sz000559", "sh600879"]);
+    }
+
+    #[test]
+    fn t08_parse_report_times_keeps_valid_and_drops_invalid() {
+        let p = parse_report_times("11:35,9:05,25:00,abc, 15:05 ,,");
+        assert_eq!(p.times, vec!["11:35", "9:05", "15:05"]);
+        assert_eq!(p.rejected, vec!["25:00", "abc"]);
+        assert!(!p.used_fallback);
+    }
+
+    #[test]
+    fn t09_parse_report_times_all_invalid_falls_back_to_defaults() {
+        for text in ["bad,24:00,11:60", "not-a-time", "", "  ,  ,"] {
+            let p = parse_report_times(text);
+            assert_eq!(p.times, vec!["11:35", "15:05"], "{text:?} 应回落默认两项");
+            assert!(p.used_fallback);
+        }
+        assert!(parse_report_times("").rejected.is_empty());
+        assert_eq!(
+            parse_report_times("bad,24:00").rejected,
+            vec!["bad", "24:00"]
+        );
+    }
+
+    #[test]
+    fn t10_validate_rejects_bad_refresh_range() {
+        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
+        for bad in ["0", "61", "abc", "", "-1", "3.5"] {
+            d.refresh_text = bad.to_string();
+            let err = validate_draft(&d).unwrap_err();
+            assert!(err.contains("1-60"), "{bad:?} 应触发区间校验");
+        }
+        d.refresh_text = "1".to_string();
+        assert_eq!(validate_draft(&d).unwrap().refresh_secs, 1);
+        d.refresh_text = "60".to_string();
+        assert_eq!(validate_draft(&d).unwrap().refresh_secs, 60);
+    }
+
+    #[test]
+    fn t11_validate_rejects_bad_hhmm_and_keeps_window_open() {
+        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
+        d.report_times_text = "11:35,25:00,abc".to_string();
+        let err = validate_draft(&d).unwrap_err();
+        assert!(err.contains("HH:MM"));
+        assert!(err.contains("25:00"));
+        // 校验失败返回 Err，UI 据此显示红字并保持窗口打开、不落盘
+        d.report_times_text = "11:35,15:05".to_string();
+        assert!(validate_draft(&d).is_ok());
+    }
+
+    #[test]
+    fn t12_tab_default_and_switch() {
+        assert_eq!(SettingsTab::default(), SettingsTab::Watchlist);
+        assert_eq!(SettingsTab::ALL.len(), 3);
+        assert_eq!(SettingsTab::ALL[0].label(), "自选股管理");
+        assert_eq!(SettingsTab::ALL[1].label(), "显示设置");
+        assert_eq!(SettingsTab::ALL[2].label(), "量化预警");
+        let mut tab = SettingsTab::default();
+        select_tab(&mut tab, SettingsTab::Quant);
+        assert_eq!(tab, SettingsTab::Quant);
+        select_tab(&mut tab, SettingsTab::Display);
+        assert_eq!(tab, SettingsTab::Display);
+        select_tab(&mut tab, SettingsTab::Watchlist);
+        assert_eq!(tab, SettingsTab::Watchlist);
+    }
+
+    #[test]
+    fn t13_credentials_stay_none_after_apply() {
+        // H4：即使有人手改 config.json 注入非空凭据，apply → sanitize 后仍全为 None。
+        let cfg = AppConfig {
+            wecom_webhook: Some("fake-hook-placeholder".to_string()),
+            wecom_corpid: Some("corp-id".to_string()),
+            wecom_corpsecret: Some("secret".to_string()),
+            wecom_agentid: Some("1000002".to_string()),
+            ..AppConfig::default()
+        };
+        let d = SettingsDraft {
+            cfg,
+            refresh_text: "5".to_string(),
+            report_times_text: "11:35,15:05".to_string(),
+            ..new_draft(&AppConfig::default(), &sample_watchlist())
+        };
+        let (out, _) = apply_draft(&d, validate_draft(&d).unwrap());
+        assert_eq!(out.wecom_webhook, None);
+        assert_eq!(out.wecom_corpid, None);
+        assert_eq!(out.wecom_corpsecret, None);
+        assert_eq!(out.wecom_agentid, None);
+        assert!(!serde_json::to_string(&out)
+            .unwrap()
+            .contains("fake-hook-placeholder"));
+    }
+
+    #[test]
+    fn t14_font_family_is_config_only_and_row_font_only_uses_size() {
+        // C-06：字体族仅配置位，row_font() 恒用 cjk_bold，只按字号变化。
+        let base = row_font(&AppConfig::default());
+        assert_eq!(base.size, FONT_SIZE);
+        assert_eq!(base.family, FontFamily::Name("cjk_bold".into()));
+
+        let cfg = AppConfig {
+            font_family: "黑体".to_string(),
+            font_size: 20,
+            ..AppConfig::default()
+        };
+        let f = row_font(&cfg);
+        assert_eq!(f.size, 20.0);
+        assert_eq!(f.family, FontFamily::Name("cjk_bold".into()));
+
+        assert_eq!(DEFAULT_FONT_SIZE, AppConfig::default().font_size);
+        assert_eq!(DEFAULT_FONT_SIZE as f32, FONT_SIZE);
+        // 默认字号下零布局回退；大字号才抬高行高。
+        assert_eq!(effective_row_height(13), ROW_HEIGHT);
+        assert_eq!(effective_row_height(8), ROW_HEIGHT);
+        assert_eq!(effective_row_height(32), 40.0);
+    }
+
+    #[test]
+    fn t15_bar_config_env_priority_over_config_fallback() {
+        // env 显式合法值 → env 优先
+        assert_eq!(resolve_env_usize(Some("7"), 3, 3), 7);
+        assert_eq!(resolve_env_u64(Some("12"), 5, 5), 12);
+        assert!(resolve_env_bool(Some("1"), false, false));
+        assert!(!resolve_env_bool(Some("0"), true, false));
+        // env 未设置 → 读 configure() 下发的 config 值
+        assert_eq!(resolve_env_usize(None, 9, 3), 9);
+        assert_eq!(resolve_env_u64(None, 30, 5), 30);
+        assert!(resolve_env_bool(None, true, false));
+        assert!(!resolve_env_bool(None, false, false));
+        // env 非法 → 回落旧默认（既有 CLI 行为零回退）
+        assert_eq!(resolve_env_usize(Some("0"), 9, 3), 3);
+        assert_eq!(resolve_env_usize(Some("abc"), 9, 3), 3);
+        assert_eq!(resolve_env_u64(Some("0"), 30, 5), 5);
+        assert!(!resolve_env_bool(Some("x"), true, false));
+    }
+
+    #[test]
+    fn t16_apply_preserves_quant_toggles_and_report_times_roundtrip() {
+        let cfg = AppConfig {
+            quant_enabled: true,
+            quant_alert_merge_enabled: false,
+            taskbar_show_dark_flow: true,
+            ..AppConfig::default()
+        };
+        let d = SettingsDraft {
+            cfg,
+            refresh_text: "7".to_string(),
+            report_times_text: "9:05,14:30".to_string(),
+            ..new_draft(&AppConfig::default(), &sample_watchlist())
+        };
+        let (out, wl) = apply_draft(&d, validate_draft(&d).unwrap());
+        assert!(out.quant_enabled);
+        assert!(!out.quant_alert_merge_enabled);
+        assert!(out.taskbar_show_dark_flow);
+        assert_eq!(out.refresh_secs, 7);
+        assert_eq!(out.daily_report_times, vec!["9:05", "14:30"]);
+        assert_eq!(wl, d.watchlist);
+        // 空复盘时刻 → 回落默认两项，且不阻止保存
+        let mut d2 = new_draft(&AppConfig::default(), &sample_watchlist());
+        d2.report_times_text = String::new();
+        let out2 = apply_draft(&d2, validate_draft(&d2).unwrap()).0;
+        assert_eq!(out2.daily_report_times, vec!["11:35", "15:05"]);
+    }
+
+    #[test]
+    fn t17_invalid_refresh_is_rejected_before_any_write() {
+        // C-03：非法刷新频率在 UI 校验层被拒绝，try_apply_draft 返回 Err，
+        // 不产生任何新 cfg → 不写 config.json、不更新 self.cfg.interval。
+        let active_cfg = AppConfig::default();
+        let active_wl = sample_watchlist();
+        let mut d = new_draft(&active_cfg, &active_wl);
+        d.cfg.font_size = 24; // 同时改了别的字段，验证「整体不落盘」
+        for bad in ["0", "61", "-1", "abc", "3.5", ""] {
+            d.refresh_text = bad.to_string();
+            let err = try_apply_draft(&d).unwrap_err();
+            assert!(err.contains("1-60"), "{bad:?} 应触发区间校验");
+        }
+        // 校验失败后生效状态零改动（纯函数从不写 active_cfg / watchlist）
+        assert_eq!(active_cfg.font_size, 13);
+        assert_eq!(active_cfg.refresh_secs, 5);
+        assert_eq!(active_wl, sample_watchlist());
+        // 合法值才产生新 cfg，且 sanitize 生效
+        d.refresh_text = "12".to_string();
+        let (cfg, wl) = try_apply_draft(&d).unwrap();
+        assert_eq!(cfg.refresh_secs, 12);
+        assert_eq!(cfg.font_size, 24);
+        assert_eq!(wl, active_wl);
+    }
+
+    /// 主理人独立复核关切：`STOCK_APP_FONT` 指定字体文件必须零回退。
+    /// 【§6 S2】(b) 方案下该回归自动消解；这里把候选链优先级固化成可断言事实。
+    #[test]
+    fn t18_stock_app_font_takes_priority_in_font_candidates() {
+        let custom = r"D:\my_fonts\custom_cjk.ttf";
+        let c = font_candidates(Some(custom));
+        assert_eq!(c.len(), 4);
+        assert_eq!(c[0], custom, "STOCK_APP_FONT 必须排候选链首位");
+        assert_eq!(c[1], r"C:\Windows\Fonts\msyhbd.ttc");
+        assert_eq!(c[2], r"C:\Windows\Fonts\simhei.ttf");
+        assert_eq!(c[3], r"C:\Windows\Fonts\Deng.ttf");
+        // 自定义路径存在与否由 install_fonts() 读取时决定，读取失败继续回落下一项；
+        // 纯函数只保证「优先级顺序」，零 IO、零环境变量污染。
+        let with_spaces = font_candidates(Some("  "));
+        assert_eq!(with_spaces.len(), 3);
+        assert_eq!(with_spaces[0], r"C:\Windows\Fonts\msyhbd.ttc");
+    }
+
+    #[test]
+    fn t19_blank_or_missing_stock_app_font_falls_back_to_system_fonts() {
+        let expected = vec![
+            r"C:\Windows\Fonts\msyhbd.ttc".to_string(),
+            r"C:\Windows\Fonts\simhei.ttf".to_string(),
+            r"C:\Windows\Fonts\Deng.ttf".to_string(),
+        ];
+        assert_eq!(font_candidates(None), expected);
+        assert_eq!(font_candidates(Some("")), expected);
+        assert_eq!(font_candidates(Some("   ")), expected);
+        // 纯函数不读真实环境变量，因此单测之间零污染、可并行。
+        assert_eq!(font_candidates(None), font_candidates(Some("")));
+    }
+
+    #[test]
+    fn t20_row_font_stays_cjk_bold_for_any_font_family() {
+        // 主窗口行文本恒用 cjk_bold：无论页面里 font_family 填什么、字号多少，
+        // 都不会改走别的族，因此 STOCK_APP_FONT 决定的 cjk_bold 字体文件始终生效。
+        for name in ["微软雅黑", "黑体", "等线", "Consolas", "任意未知族", ""] {
+            let cfg = AppConfig {
+                font_family: name.to_string(),
+                ..AppConfig::default()
+            };
+            assert_eq!(
+                row_font(&cfg).family,
+                FontFamily::Name("cjk_bold".into()),
+                "{name:?} 不应改变行文本字体族"
+            );
+        }
+        let big = AppConfig {
+            font_family: "黑体".to_string(),
+            font_size: 32,
+            ..AppConfig::default()
+        };
+        assert_eq!(row_font(&big).size, 32.0);
+        assert_eq!(row_font(&big).family, FontFamily::Name("cjk_bold".into()));
+
+        // 字号为 0 时回落默认值，字体族依旧不受 font_family 影响。
+        let zero = AppConfig {
+            font_size: 0,
+            ..AppConfig::default()
+        };
+        assert_eq!(row_font(&zero).size, DEFAULT_FONT_SIZE as f32);
+        assert_eq!(row_font(&zero).family, FontFamily::Name("cjk_bold".into()));
+    }
 }
