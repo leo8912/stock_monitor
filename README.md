@@ -119,10 +119,16 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
   量化扫描 / 定时复盘 / 真实推送、收盘导出。企微凭据不提供输入控件、不落盘；
   「检查更新」等外网按钮为 disabled，点击零联网。详见
   `docs/DECISIONS_2026-11-11.md` §6 / §7。
-- **首次使用提示**：`taskbar_quote_enabled` 默认 `false`，任务栏行情条只显示股票名称；
-  在「设置 → 显示设置」勾选「显示行情数字（价格 / 涨跌幅 / 暗盘）」并点「确定」即可恢复。
-  字体文件缺省依次尝试 `msyhbd.ttc` / `simhei.ttf` / `Deng.ttf`，可用
-  `STOCK_APP_FONT` 环境变量覆盖（重启生效）。
+- **首次使用提示**：设置窗口是**独立 OS 窗口**（右键主行情窗 →「设置…」打开，默认
+  720×600、可缩放），不与 309×218 的行情小窗共用布局；双击启动 GUI 不再残留后台
+  命令行窗口，而 `--help` / `--quant-*` 等 CLI 动作仍照常输出到控制台；
+  设 `STOCK_APP_OPEN_SETTINGS=1` 可在启动时直接打开设置页（便于快速调整或截图验收）。
+  `taskbar_quote_enabled` 第九轮起默认 `true`，任务栏行情条开箱即显示名称 /
+  价格 / 涨跌幅；取消勾选「显示行情数字」可只显示名称。若同时运行 Python 版
+  `stock_monitor`，两条行情条会贴在任务栏同一位置而重叠，可用
+  `STOCK_APP_TASKBAR=0` 关闭 Rust 这一条。字体文件缺省依次尝试
+  `msyhbd.ttc` / `simhei.ttf` / `Deng.ttf`，可用 `STOCK_APP_FONT` 环境变量覆盖
+  （重启生效）。
 
 拼音 / 首字母搜索由启动期只读导入的 `stocks_base.db` 拼音表填充（`apply_pinyin`）；
 库缺失时静默降级为空，不阻断主界面。

@@ -390,6 +390,16 @@ pub(crate) mod settings_logic {
             None => config_value,
         }
     }
+
+    /// 启动即打开设置窗口（`STOCK_APP_OPEN_SETTINGS=1`）。
+    /// 用途：① 用户可直接进设置页，不必先在行情小窗上点右键；
+    /// ② 自动化验收 / 截图可直接复现设置界面。纯函数，env 值注入、零 IO。
+    pub fn open_settings_on_start(env: Option<&str>) -> bool {
+        matches!(
+            env,
+            Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("YES")
+        )
+    }
 }
 
 use self::settings_logic::{SettingsDraft, SettingsTab};
@@ -425,6 +435,8 @@ pub struct StockApp {
     settings_tab: SettingsTab,
     /// 设置草稿：`Some` 仅当设置窗口打开；取消 / ✕ / 确定成功后一律丢弃
     settings_draft: Option<SettingsDraft>,
+    /// 设置窗口打开期间主行情窗是否已降为普通层级（z 序切换状态锁）
+    settings_z_lowered: bool,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
@@ -492,9 +504,13 @@ impl StockApp {
             errors: Vec::new(),
             last_update: None,
             watchlist: codes,
-            show_settings: false,
+            // STOCK_APP_OPEN_SETTINGS=1：启动直接进设置页（也用于自动化截图验收）。
+            show_settings: settings_logic::open_settings_on_start(
+                std::env::var("STOCK_APP_OPEN_SETTINGS").ok().as_deref(),
+            ),
             settings_tab: SettingsTab::default(),
             settings_draft: None,
+            settings_z_lowered: false,
             last_size: Vec2::ZERO,
             last_resize: None,
             #[cfg(windows)]
@@ -685,6 +701,14 @@ impl StockApp {
         ui: &mut egui::Ui,
         search_results: &[(String, String)],
     ) -> SettingsAction {
+        // 【实机修复】设置窗口已改为独立二级视口（见 settings_viewport_builder）。
+        // 这里再显式开启长文本自动换行：egui 的 Label 默认按布局决定是否换行，
+        // 中文长说明句在窄 Ui 里会把同一行控件挤到一起（用户反馈「完全堆积」）。
+        // 显式 Wrap 后所有说明文字按可用宽度折行，控件各占一行。
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.set_min_width(420.0);
+        // 不透明底色由外层 CentralPanel 铺满整个视口（见 ui() 的视口回调），
+        // 这里只负责内容布局，避免裸 root Ui 只画控件、窗口边缘透出桌面。
         let mut action = SettingsAction::None;
         let tab = self.settings_tab;
 
@@ -715,23 +739,33 @@ impl StockApp {
             return SettingsAction::Cancel;
         };
 
+        // 页内容区随视口高度伸缩，为底部「系统行 / 说明 / 状态 / 确定·取消」
+        // 预留 200px，保证按钮在任何窗口尺寸下都固定可见。
+        // 【第十轮】auto_shrink([false, false])：宽高都不收缩，内容区撑满预留
+        // 高度，把系统行与确定/取消推到窗口底部。旧 [false, true] 让滚动区只占
+        // 实际内容高度，按钮浮在窗口中部、下方空出一大片（用户反馈「UI 杂乱」）。
+        let page_height = (ui.available_height() - 200.0).max(180.0);
         egui::ScrollArea::vertical()
-            .max_height(400.0)
+            .auto_shrink([false, false])
+            .max_height(page_height)
             .show(ui, |ui| match tab {
                 SettingsTab::Watchlist => settings_watchlist_page(ui, &mut *d, search_results),
                 SettingsTab::Display => settings_display_page(ui, &mut *d),
                 SettingsTab::Quant => settings_quant_page(ui, &mut *d),
             });
 
+        ui.add_space(4.0);
         ui.separator();
+        ui.add_space(4.0);
         settings_general_row(ui, &mut *d);
+        ui.add_space(4.0);
 
         // 通用诚实标注：区分「即时生效」与「仅配置位、能力顺延」。
-        // 【§6 S3】点名 taskbar_quote_enabled：默认 false 会让首次启动只显示名称，
-        // 必须给出可操作的勾选指引，避免用户误判为「行情条坏了」。
+        // 【第九轮修订】taskbar_quote_enabled 默认改为 true：实机反馈「行情条坏了」，
+        // 根因之一是默认只显示名称。此处仍给出可操作的关闭指引。
         ui.label(
             RichText::new(
-                "即时生效：字号 / 透明度 / 刷新频率 / 任务栏显示项（含行情数字开关：默认关闭，勾选后显示价格 / 涨跌幅 / 暗盘）",
+                "即时生效：字号 / 透明度 / 刷新频率 / 任务栏显示项（行情数字默认开启，取消勾选后只显示名称）",
             )
             .small()
             .color(Color32::from_rgb(120, 200, 120)),
@@ -746,7 +780,7 @@ impl StockApp {
 
         if let Some(e) = &d.error {
             ui.label(
-                RichText::new(format!("⚠ {e}"))
+                RichText::new(format!("输入有误：{e}"))
                     .small()
                     .color(Color32::from_rgb(255, 120, 120)),
             );
@@ -783,11 +817,50 @@ impl StockApp {
     }
 }
 
+/// 设置窗口的独立视口 id（与主窗口 ROOT、任务栏视口互不相同）。
+fn settings_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("stock-app-settings")
+}
+
+/// 设置窗口的独立 OS 视口：默认 720×600、最小 560×420、带系统标题栏与 ✕、
+/// 可缩放、置顶、激活。**必须显式 `with_transparent(false)`**：eframe 会
+/// 让子视口继承 ROOT 的 `transparent=true`（主行情窗是半透明浮窗），
+/// 不覆盖的话设置窗口也会变成半透明，后面窗口内容直接透上来。
+/// `ViewportBuilder::patch()` 只在值变化时下发命令，每帧重复传同一 builder
+/// 不会把用户手动调整过的窗口尺寸拉回默认值。
+fn settings_viewport_builder() -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title("A 股行情监控设置")
+        .with_decorations(true)
+        .with_inner_size([720.0, 600.0])
+        .with_min_inner_size([560.0, 420.0])
+        .with_resizable(true)
+        .with_transparent(false)
+        .with_always_on_top()
+        .with_active(true)
+}
+
 impl eframe::App for StockApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain();
         let ctx = ui.ctx().clone();
         self.sync_window_size(&ctx);
+
+        // 设置窗口打开期间把主行情窗降为普通层级：两者同为 always_on_top 时，
+        // 309×218 的半透明浮窗会盖在设置窗口上。关闭设置后恢复置顶。
+        // 只在状态变化时下发命令，避免每帧刷 z 序。
+        if self.show_settings != self.settings_z_lowered {
+            let level = if self.show_settings {
+                egui::WindowLevel::Normal
+            } else {
+                egui::WindowLevel::AlwaysOnTop
+            };
+            ctx.send_viewport_cmd_to(
+                egui::ViewportId::ROOT,
+                egui::ViewportCommand::WindowLevel(level),
+            );
+            self.settings_z_lowered = self.show_settings;
+        }
 
         // 行情条右键菜单点过「设置」
         #[cfg(windows)]
@@ -923,18 +996,30 @@ impl eframe::App for StockApp {
         };
 
         if self.show_settings {
-            let mut open = true;
             let mut action = SettingsAction::None;
-            egui::Window::new("A 股行情监控设置")
-                .open(&mut open)
-                .resizable(true)
-                .default_width(560.0)
-                .show(&ctx, |ui| {
-                    action = self.draw_settings(ui, &search_results);
-                });
+            let mut close_requested = false;
+            // 【实机修复】不能用 egui::Window：主窗口 ROOT 视口被
+            // sync_window_size() 每帧强制压到 309×218 逻辑像素，画在 ROOT 内的
+            // 浮动窗口会被裁剪/挤压，560px 的设置面板全部堆在 300×200 里。
+            // 改为独立二级视口（与任务栏行情条同一机制），拥有自己的 OS 窗口、
+            // 标题栏、可调尺寸与完整可用区域。
+            ctx.show_viewport_immediate(
+                settings_viewport_id(),
+                settings_viewport_builder(),
+                |settings_ui, _| {
+                    // OS 标题栏 ✕ 与「取消」同语义。
+                    if settings_ui.input(|i| i.viewport().close_requested()) {
+                        close_requested = true;
+                    }
+                    // CentralPanel 铺满整个视口并绘制不透明 panel_fill；裸 root Ui
+                    // 只画控件，窗口边缘会透出桌面（eframe 继承 ROOT 透明 GL 底色）。
+                    egui::CentralPanel::default().show(settings_ui, |panel_ui| {
+                        action = self.draw_settings(panel_ui, &search_results);
+                    });
+                },
+            );
 
-            // 右上角 ✕ 与「取消」同语义：丢弃草稿，不改配置、不写盘、不 commit。
-            if !open {
+            if close_requested {
                 self.close_settings();
             } else {
                 match action {
@@ -967,21 +1052,27 @@ fn settings_watchlist_page(
     search_results: &[(String, String)],
 ) {
     ui.label(RichText::new("自选股（编辑仅作用于草稿，点「确定」才生效；「取消」回滚）").strong());
+    ui.add_space(6.0);
     let mut remove: Option<usize> = None;
     for (i, code) in d.watchlist.iter().enumerate() {
         ui.horizontal(|ui| {
             ui.monospace(code);
-            if ui.small_button("✕").clicked() {
+            // 真源 CJK 字体不含 U+2715「✕」，实机会渲染成空心方块（用户反馈
+            // 「删除按钮是一个方块 / 乱码」）。改用纯中文，字形必然存在。
+            if ui.small_button("删除").clicked() {
                 remove = Some(i);
             }
         });
+        ui.add_space(2.0);
     }
     if let Some(i) = remove {
         settings_logic::remove_watchlist_code(&mut d.watchlist, i);
         d.error = None;
     }
 
+    ui.add_space(6.0);
     ui.separator();
+    ui.add_space(6.0);
     ui.horizontal(|ui| {
         let resp = ui.add(
             egui::TextEdit::singleline(&mut d.new_code)
@@ -1079,10 +1170,10 @@ fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
         &mut d.cfg.taskbar_quote_enabled,
         "显示行情数字（价格 / 涨跌幅 / 暗盘）",
     );
-    // 【§6 S3】首次启动默认 false 时行情条只剩名称，必须给可操作的勾选指引。
+    // 【第九轮修订】默认开启，开箱即显示价格 / 涨跌幅；同时点明双开冲突。
     ui.label(
         RichText::new(
-            "默认关闭；勾选后显示价格 / 涨跌幅 / 暗盘。关闭时视口仍创建、只显示股票名称（视口开关由 STOCK_APP_TASKBAR 控制，与本项无关）；首次使用请勾选本项并点「确定」。",
+            "默认开启：显示价格 / 涨跌幅；取消勾选后只显示名称。视口开关由环境变量 STOCK_APP_TASKBAR 控制，与本项无关。若同时运行 Python 版 stock_monitor，两条行情条会贴在任务栏同一位置而重叠，可用 STOCK_APP_TASKBAR=0 关闭 Rust 这一条。",
         )
         .small()
         .color(Color32::from_rgb(255, 190, 90)),
@@ -1405,7 +1496,7 @@ mod settings_tests {
         let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
         d.cfg.font_size = 20;
         d.cfg.transparency = 55;
-        d.cfg.taskbar_quote_enabled = true;
+        d.cfg.taskbar_quote_enabled = false; // 默认已开启，这里验证「可以关闭」
         d.refresh_text = "12".to_string();
         d.report_times_text = "10:00,14:30".to_string();
         d.watchlist.push("sh600519".to_string());
@@ -1415,7 +1506,7 @@ mod settings_tests {
         assert_eq!(cfg.refresh_secs, 12);
         assert_eq!(cfg.font_size, 20);
         assert_eq!(cfg.transparency, 55);
-        assert!(cfg.taskbar_quote_enabled);
+        assert!(!cfg.taskbar_quote_enabled);
         assert_eq!(cfg.daily_report_times, vec!["10:00", "14:30"]);
         assert_eq!(wl.len(), 3);
         assert_eq!(wl[2], "sh600519");
@@ -1489,7 +1580,7 @@ mod settings_tests {
             d.cfg.transparency = 12;
             d.cfg.refresh_secs = 30;
             d.watchlist.push("sh600519".to_string());
-            d.cfg.taskbar_quote_enabled = true;
+            d.cfg.taskbar_quote_enabled = false;
         }
         assert!(discard_draft(&mut slot));
         assert!(slot.is_none());
@@ -1498,7 +1589,7 @@ mod settings_tests {
         assert_eq!(active_cfg.font_size, 13);
         assert_eq!(active_cfg.transparency, 86);
         assert_eq!(active_cfg.refresh_secs, 5);
-        assert!(!active_cfg.taskbar_quote_enabled);
+        assert!(active_cfg.taskbar_quote_enabled);
         assert_eq!(active_wl, sample_watchlist());
     }
 
@@ -1785,5 +1876,54 @@ mod settings_tests {
         };
         assert_eq!(row_font(&zero).size, DEFAULT_FONT_SIZE as f32);
         assert_eq!(row_font(&zero).family, FontFamily::Name("cjk_bold".into()));
+    }
+
+    // ── 第九轮实机修复的离线锁 ──
+
+    #[test]
+    fn t21_settings_is_independent_os_viewport_not_embedded_window() {
+        // 设置窗口不能画在 ROOT 视口内：ROOT 被 sync_window_size() 压到
+        // 309×218，任何 egui::Window 都会被裁剪挤压（用户反馈「完全堆积」）。
+        let b = settings_viewport_builder();
+        assert_eq!(b.title.as_deref(), Some("A 股行情监控设置"));
+        assert_eq!(b.decorations, Some(true));
+        // eframe 子视口会继承 ROOT 的 transparent=true，必须显式关掉
+        assert_eq!(b.transparent, Some(false));
+        assert_eq!(b.active, Some(true));
+        assert_eq!(b.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+        let size = b
+            .inner_size
+            .expect("必须显式给出初始尺寸，否则 eframe 用 800×600 缺省");
+        assert!(size.x >= 700.0 && size.y >= 560.0);
+        let min = b.min_inner_size.expect("必须给出最小可用尺寸");
+        assert!(min.x >= 560.0 && min.y >= 420.0);
+        assert_ne!(settings_viewport_id(), egui::ViewportId::ROOT);
+    }
+
+    #[test]
+    fn t22_default_taskbar_quote_shows_price_and_change() {
+        // 第九轮实机修订：默认开启行情数字，开箱即显示价格 / 涨跌幅，
+        // 避免「任务栏只显示名称、像坏了」的观感回归。
+        let cfg = AppConfig::default();
+        assert!(cfg.taskbar_quote_enabled);
+        assert!(cfg.taskbar_show_price);
+        assert!(cfg.taskbar_show_change);
+    }
+
+    #[test]
+    fn t23_open_settings_on_start_switch() {
+        // 纯函数：只有显式真值开关才启动进设置页，默认关闭。
+        for v in [
+            Some("1"),
+            Some("true"),
+            Some("TRUE"),
+            Some("yes"),
+            Some("YES"),
+        ] {
+            assert!(open_settings_on_start(v), "{v:?} 应打开设置窗口");
+        }
+        for v in [None, Some("0"), Some(""), Some("false"), Some("random")] {
+            assert!(!open_settings_on_start(v), "{v:?} 不应打开设置窗口");
+        }
     }
 }

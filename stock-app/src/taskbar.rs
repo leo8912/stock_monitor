@@ -18,10 +18,15 @@
 //! 本轮接线：`config.json` 的 6 个 `taskbar_*` 配置位通过 [`configure`] 下发到
 //! [`BAR_CONFIG`]，优先级为「环境变量显式设置 > configure 的值 > 旧默认值」。
 //! **重要决策**：`taskbar::enabled()` 的语义（`STOCK_APP_TASKBAR=0` 关闭、未设置时
-//! 默认开启视口）零改动；绝不拿 `taskbar_quote_enabled`（默认 false）去替换
+//! 默认开启视口）零改动；绝不拿 `taskbar_quote_enabled`（第九轮起默认 true）去替换
 //! `enabled()`，否则会造成 GUI 默认不再显示行情条的回退。`quote_enabled` 只管
 //! 「视口内的内容列」：false 时视口照常创建，只是只显示名称、不显示价格 /
 //! 涨跌幅 / 暗盘三列。
+//!
+//! 【第九轮实机修复】此前 builder 未给 `with_inner_size`，eframe 默认按
+//! `800×600` 建视口；`bar_ui` 又把这个尺寸写回协调线程，最终任务栏上出现
+//! 一条 **800 物理像素宽的透明空窗**（实测 rect 989..1789），并与同时运行的
+//! Python 版行情条重叠。现在显式给出逻辑尺寸、修正 DPR/坐标换算与高度策略。
 //!
 //! 口径订正：本文件原本是 4 个 env（`STOCK_APP_TASKBAR` / `BAR_PER_PAGE` /
 //! `BAR_CAROUSEL_SECS` / `BAR_DARK`）+ 3 个 getter（`per_page` / `carousel_secs` /
@@ -61,7 +66,9 @@ impl Default for BarConfig {
         Self {
             per_page: 3,
             carousel_secs: 5,
-            quote_enabled: false,
+            // 第九轮实机修订：开箱即显示价格 / 涨跌幅（原 false 只剩名称，
+            // 用户实机反馈「行情条坏了」）。与 Python 真源默认值的一项有意差异。
+            quote_enabled: true,
             show_price: true,
             show_change: true,
             show_dark: false,
@@ -136,25 +143,53 @@ pub fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of(VIEWPORT_TITLE)
 }
 
+/// 行情条初始逻辑尺寸。**必须显式下发**：eframe 缺省按 800×600 建二级视口，
+/// `bar_ui` 又把 `ui.max_rect()` 写回协调线程，于是任务栏上出现 800px 宽的
+/// 透明空窗（第九轮实机实测）。最终高度由协调线程按 `tb_h - 4` 校正。
 fn default_logical_size() -> (f32, f32) {
-    (220.0, 40.0)
+    (320.0, 40.0)
 }
 
-/// 初次创建时的位置（物理像素按 DPR≈1.5 折成逻辑用，2s 内由协调线程校正）
+/// 系统 DPI 缩放（96 = 100%）。旧实现硬编码 1.5，在其它缩放比下都会偏。
+fn system_dpr() -> f32 {
+    let dpi = unsafe { GetDpiForSystem() };
+    if dpi >= 96 {
+        (dpi as f32 / 96.0).clamp(1.0, 3.0)
+    } else {
+        1.0
+    }
+}
+
+/// 物理像素 → 逻辑坐标（winit 的 `with_position` 期望逻辑坐标）。抽成纯函数，
+/// 让坐标换算可离线断言；dpr 为 0 时兜底，避免产生 inf。
+fn physical_to_logical(v: i32, dpr: f32) -> f32 {
+    v as f32 / dpr.max(1e-3)
+}
+
+/// 初次创建时的位置。`compute_bar_rect()` 返回**物理像素**，而
+/// `with_position()` 期望**逻辑坐标**；旧实现把物理值直接当逻辑值用，
+/// 在非 100% 缩放下会被 winit 再乘一次 DPR，窗口偏到屏幕右侧/下方。
 pub fn initial_position() -> Option<Pos2> {
     let (w, h) = default_logical_size();
-    let (w_phys, h_phys) = ((w * 1.5) as i32, (h * 1.5) as i32);
-    compute_bar_rect(w_phys, h_phys).map(|(x, y, _, _)| Pos2::new(x as f32, y as f32))
+    let dpr = system_dpr();
+    let (w_phys, h_phys) = ((w * dpr).round() as i32, (h * dpr).round() as i32);
+    compute_bar_rect(w_phys, h_phys)
+        .map(|(x, y, _, _)| Pos2::new(physical_to_logical(x, dpr), physical_to_logical(y, dpr)))
 }
 
 pub(crate) fn builder() -> egui::ViewportBuilder {
+    let (w, h) = default_logical_size();
     let mut b = egui::ViewportBuilder::default()
         .with_title(VIEWPORT_TITLE)
+        .with_inner_size([w, h])
         .with_decorations(false)
         // 透明窗口 + alpha≈1 底色填充（同 Python：让整块区域都能接住点击）
         .with_transparent(true)
         .with_always_on_top()
-        .with_resizable(true) // 必须 true：winit 会在非 resizable 时拦截程序化改尺寸
+        // 【第十轮】去掉 WS_THICKFRAME resize 边框（用户反馈「任务栏有边框」）。
+        // 协调线程用 Win32 SetWindowPos 直接改 HWND 尺寸，不经 winit，
+        // 因此无需 resizable=true 也能持续校正几何。
+        .with_resizable(false)
         .with_taskbar(false) // 不出现在任务栏/Alt-Tab（WS_EX_TOOLWINDOW）
         .with_active(false); // 不抢焦点（WS_EX_NOACTIVATE）
     if let Some(pos) = initial_position() {
@@ -319,6 +354,10 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
     // 列宽按全部自选股计算（同 Python _recalc_width）
     let all_rows: Vec<BarRow> = all.iter().map(BarRow::from).collect();
     let col_w = column_widths(&painter, &all_rows, &cols);
+    // 【第十轮】把期望宽度回写给协调线程：按全部自选股的最宽文本计算，
+    // 不再把当前 rect 宽度原样锁死，消除右侧大片空白。
+    // 开头那次 push 保留为「行情尚未加载」时的初始值，这里随即覆盖。
+    push_size_to_coordinator(content_width(&col_w), rect.height());
     let col_right: Vec<f32> = col_right_edges(rect, &col_w);
 
     // 翻页过渡：新页从底部滑入淡入，旧页上滑淡出（OutCubic, 220ms）
@@ -470,6 +509,16 @@ fn col_right_edges(rect: Rect, col_w: &[f32]) -> Vec<f32> {
         x += COL_GAP;
     }
     out
+}
+
+/// 行情条内容实际需要的逻辑宽度：各列最宽文本 + 列间隙 + 左右边距 + 余量。
+/// 【第十轮】旧实现每帧把 `rect.width()` 原样回写给协调线程，初始 320 逻辑宽
+/// 被永久锁死，右侧空出近一半（用户反馈「任务栏很宽，有一半空白」）。
+/// 下限 120 与协调线程 `w_l.max(120.0)` 一致，无数据时也不会塌成一条线。
+fn content_width(col_w: &[f32]) -> f32 {
+    let text: f32 = col_w.iter().sum();
+    let gaps = COL_GAP * col_w.len().saturating_sub(1) as f32;
+    (EDGE_PAD * 2.0 + text + gaps + 8.0).ceil().max(120.0)
 }
 
 /// 绘制一页行（垂直偏移 `y_offset`、整体透明度 `opacity`，用于翻页过渡）。
@@ -635,6 +684,8 @@ unsafe extern "system" {
     fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
     fn TranslateMessage(msg: *const Msg) -> i32;
     fn DispatchMessageW(msg: *const Msg) -> isize;
+    /// 系统主显示器 DPI（96 = 100%）；Win10 1607+ / Win11 均可用。
+    fn GetDpiForSystem() -> u32;
 }
 
 #[link(name = "dwmapi")]
@@ -791,20 +842,19 @@ fn reposition_and_pin() {
         );
 
         let dpr = egui_ctx().map(|c| c.pixels_per_point()).unwrap_or(1.0);
-        let (w_l, h_l) = logical_size();
+        let (w_l, _h_l) = logical_size();
         let w_l = w_l.max(120.0);
-        let h_phys_target = (h_l * dpr).round() as i32;
-        // 高度取 max(24*dpr, tb_h-4)，同 Python `bar_h_phys`
+        // 高度贴任务栏（同 Python `bar_h_phys = tb_h - 4`）。旧实现取
+        // min(h_l*dpr, tb_h-4)：在 builder 显式给出较小的初始高度后会把
+        // 行情条压成一条细线，故改为直接采用任务栏可用高度。
         let (tb_w, tb_h) = match window_rect(FindWindowW(
             wide("Shell_TrayWnd").as_ptr(),
             std::ptr::null(),
         )) {
             Some(t) => (t.2 - t.0, t.3 - t.1),
-            None => (w_l as i32, h_phys_target + 100),
+            None => (w_l as i32, 80),
         };
-        let h_phys = h_phys_target
-            .max((24.0 * dpr) as i32)
-            .min((tb_h - 4).max(1));
+        let h_phys = (tb_h - 4).max((24.0 * dpr) as i32).max(1);
         let w_phys = (w_l * dpr).round() as i32;
         let w_phys = w_phys.min(tb_w.max(120));
         let Some((x, y, w, h)) = compute_bar_rect(w_phys, h_phys) else {
@@ -847,6 +897,15 @@ mod tests {
         let (w, h) = logical_size();
         assert_eq!(w, 320.0);
         assert_eq!(h, 40.0);
+    }
+
+    #[test]
+    fn content_width_tracks_text_and_has_floor() {
+        // 8(边距) + 140(三列文本) + 20(两个间隙) + 8(余量) = 176
+        assert_eq!(content_width(&[60.0, 40.0, 40.0]), 176.0);
+        assert!(content_width(&[60.0, 40.0, 40.0]) < content_width(&[90.0, 40.0, 40.0]));
+        // 无数据时也不塌成一条线，且与协调线程下限一致
+        assert_eq!(content_width(&[]), 120.0);
     }
 
     #[test]
@@ -1097,7 +1156,8 @@ mod tests {
             ..b
         };
         assert_eq!(visible_columns(&off), vec![BarColumn::Name]);
-        // 6 项默认值锁定 3 / 5 / false / true / true / false
+        // 6 项默认值锁定 3 / 5 / true / true / true / false
+        // （第九轮实机修订：quote_enabled 默认开启，开箱即显示价格 / 涨跌幅）
         let d = BarConfig::default();
         assert_eq!(
             (
@@ -1108,7 +1168,7 @@ mod tests {
                 d.show_change,
                 d.show_dark
             ),
-            (3, 5, false, true, true, false)
+            (3, 5, true, true, true, false)
         );
     }
 
@@ -1157,7 +1217,40 @@ mod tests {
         }
         assert_eq!(four.len(), 4);
         assert_eq!(one.len(), 1);
-        // 默认 quote_enabled=false 正是「只 1 列」的真实起点
-        assert_eq!(visible_columns(&BarConfig::default()), one);
+        // 关闭总开关时确实只剩 1 列（第九轮起默认已开启，故显式构造）
+        let off = BarConfig {
+            quote_enabled: false,
+            ..BarConfig::default()
+        };
+        assert_eq!(visible_columns(&off), one);
+        // 默认开启时是 3 列：名称 / 价格 / 涨跌幅
+        assert_eq!(
+            visible_columns(&BarConfig::default()),
+            vec![BarColumn::Name, BarColumn::Price, BarColumn::Change]
+        );
+    }
+
+    // ── 第九轮实机修复的离线锁 ──
+
+    #[test]
+    fn builder_declares_explicit_inner_size_not_eframe_default() {
+        // eframe 缺省按 800×600 建视口，会造出 800px 宽透明空窗（实机实测）。
+        let (w, h) = default_logical_size();
+        let b = builder();
+        assert_eq!(b.inner_size, Some(Vec2::new(w, h)));
+        assert!((160.0..800.0).contains(&w), "宽度必须显式且远小于缺省 800");
+        assert!((24.0..600.0).contains(&h), "高度必须显式且远小于缺省 600");
+    }
+
+    #[test]
+    fn physical_position_converts_to_logical_coordinates() {
+        // with_position() 要逻辑坐标；物理值直接传会被 winit 再乘一次 DPR。
+        assert!((physical_to_logical(1000, 1.5) - 1000.0 / 1.5).abs() < 1e-4);
+        assert_eq!(physical_to_logical(1000, 1.0), 1000.0);
+        assert_eq!(physical_to_logical(1500, 2.0), 750.0);
+        assert!(
+            physical_to_logical(100, 0.0).is_finite(),
+            "dpr=0 兜底不产生 inf"
+        );
     }
 }

@@ -263,9 +263,60 @@ fn write_history_file(cli: &CliArgs) -> Result<Option<String>, Box<dyn std::erro
     Ok(Some(path.display().to_string()))
 }
 
+// ── Windows 控制台分离（实机修复：GUI 模式不再残留后台命令行窗口）──────────
+#[cfg(windows)]
+mod win_console {
+    use std::os::windows::io::AsRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn FreeConsole() -> i32;
+        fn SetStdHandle(id: u32, handle: isize) -> i32;
+    }
+
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // -11i32 as u32
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // -12i32 as u32
+
+    /// 释放系统分配给本进程的控制台窗口，并把 stdout/stderr 指向 `NUL`。
+    ///
+    /// 不用 `#![windows_subsystem = "windows"]`：那会让 `--help` / `--quant-*`
+    /// 等 CLI 动作的 stdout 从控制台与管道中消失，破坏既有 dry-run / parity
+    /// 验收链路。本函数只在 `CliAction::Gui` 分支调用，CLI 行为逐字不变。
+    ///
+    /// 必须重定向到 NUL：FreeConsole 后 std handles 失效，而 Rust 的
+    /// `println!` / `eprintln!` 在写失败时会 panic（GUI 侧有若干日志输出），
+    /// 只调 FreeConsole 会让主窗口崩溃。
+    pub fn detach() {
+        unsafe {
+            let nul = std::fs::OpenOptions::new().write(true).open("NUL").ok();
+            if let Some(f) = &nul {
+                let h = f.as_raw_handle() as isize;
+                SetStdHandle(STD_OUTPUT_HANDLE, h);
+                SetStdHandle(STD_ERROR_HANDLE, h);
+            }
+            let _ = FreeConsole();
+            // NUL 句柄需在进程生命周期内保持有效，故刻意不 close。
+            std::mem::forget(nul);
+        }
+    }
+}
+
+/// 纯函数：只有 GUI 动作需要释放控制台；所有 CLI 动作保留 stdout/stderr。
+/// 抽成函数让「CLI 零回退」成为可离线断言的事实。
+fn should_detach_console(action: CliAction) -> bool {
+    action == CliAction::Gui
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = parse_cli(&args);
+
+    // 实机修复：GUI 模式立即释放系统分配的控制台窗口，避免「命令行界面
+    // 一直在后台」。CLI 动作（--help / --quant-* / 导出）保留控制台，零回退。
+    #[cfg(windows)]
+    if should_detach_console(cli.action) {
+        win_console::detach();
+    }
 
     if cli.action == CliAction::Help {
         print!("{HELP_TEXT}");
@@ -322,9 +373,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .with_decorations(false)
                     .with_transparent(true)
                     .with_always_on_top()
-                    // 必须允许 resize：DPI 变化后需要用 InnerSize 校正窗口物理尺寸
-                    // （设成 false 时 winit 会忽略程序的尺寸请求，窗口会停留在初始大小）
-                    .with_resizable(true)
+                    // 【第十轮】无边框浮窗改为 resizable=false：Windows 上
+                    // resizable=true 会附加 WS_THICKFRAME，DWM 给半透明窗口画出一圈
+                    // resize 边框 / 阴影（用户反馈「主界面有边框」）。窗口尺寸由
+                    // model::window_size() 一次给足；若将来需要 DPI 变化后校正，
+                    // 可临时改回 true 或改用 Win32 SetWindowPos 直接改 HWND。
+                    .with_resizable(false)
                     .with_title("A股行情监控"),
                 ..Default::default()
             };
@@ -802,6 +856,28 @@ mod tests {
 
     fn a(s: &str) -> String {
         s.to_string()
+    }
+
+    #[test]
+    fn console_detach_only_for_gui_action() {
+        // 第九轮实机修复：GUI 无控制台，但所有 CLI 动作必须保留 stdout。
+        assert!(should_detach_console(CliAction::Gui));
+        for a in [
+            CliAction::Once,
+            CliAction::Stats,
+            CliAction::ExportStats,
+            CliAction::ExportCsv,
+            CliAction::ExportHistory,
+            CliAction::PushDryRun,
+            CliAction::TriggerExport,
+            CliAction::Help,
+            CliAction::QuantScan,
+            CliAction::QuantDryRun,
+            CliAction::QuantParityEmit,
+            CliAction::QuantLog,
+        ] {
+            assert!(!should_detach_console(a), "{a:?} 必须保留控制台输出");
+        }
     }
 
     #[test]

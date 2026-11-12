@@ -107,7 +107,10 @@ impl Default for AppConfig {
             font_size: 13,
             font_family: "微软雅黑".to_string(),
             window_pos: Vec::new(),
-            taskbar_quote_enabled: false,
+            // 第九轮实机修订（用户反馈「任务栏界面有问题」）：开箱即显示价格 /
+            // 涨跌幅。Python 真源默认 false，此处为 Rust 侧有意差异，已登记在
+            // docs/DECISIONS_2026-11-11.md §10。6 项接线与视口开关语义不变。
+            taskbar_quote_enabled: true,
             taskbar_carousel_interval: 5,
             taskbar_per_page: 3,
             taskbar_show_price: true,
@@ -358,7 +361,8 @@ mod tests {
         assert_eq!(c.font_size, 13);
         assert_eq!(c.font_family, "微软雅黑");
         assert!(c.window_pos.is_empty());
-        assert!(!c.taskbar_quote_enabled);
+        // 第九轮实机修订：默认开启行情数字（与 Python 真源默认 false 的有意差异）
+        assert!(c.taskbar_quote_enabled);
         assert_eq!(c.taskbar_carousel_interval, 5);
         assert_eq!(c.taskbar_per_page, 3);
         assert!(c.taskbar_show_price);
