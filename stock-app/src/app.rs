@@ -18,13 +18,16 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, RichText, Sense, Vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2, Rect,
+    RichText, Sense, Stroke, Vec2,
+};
 use stock_core::{StockRecord, StockStore};
 
 use crate::config::{self, AppConfig};
 use crate::model::{
-    columns, fetch, fetch_breadth, fetch_dark_index, normalize_code, window_size, Breadth,
-    DarkIndex, Row, Snapshot, FONT_SIZE, ROW_HEIGHT, STATUS_BAR_HEIGHT,
+    columns, fetch, fetch_breadth, fetch_dark_index_for_display, normalize_code, window_size,
+    Breadth, DarkIndex, Row, Snapshot, FONT_SIZE, ROW_HEIGHT, STATUS_BAR_HEIGHT,
 };
 #[cfg(windows)]
 use crate::taskbar;
@@ -32,10 +35,39 @@ use crate::taskbar;
 /// 背景色（对应 #1e1e1e + transparency）
 const BG_RGB: (u8, u8, u8) = (30, 30, 30);
 
+// ── 设置界面视觉令牌 ────────────────────────────────────────────────────
+// 只在设置视口的 Ui 上生效（style_mut 是 Ui 本地的 Style 副本），主行情窗与
+// 任务栏行情条的既有配色零改动。
+const S_APP_BG: Color32 = Color32::from_rgb(24, 27, 33);
+const S_PANEL_BG: Color32 = Color32::from_rgb(20, 23, 28);
+const S_CARD_BG: Color32 = Color32::from_rgb(33, 37, 45);
+const S_CARD_ALT: Color32 = Color32::from_rgb(39, 44, 53);
+const S_BORDER: Color32 = Color32::from_rgb(58, 65, 77);
+const S_INPUT: Color32 = Color32::from_rgb(26, 29, 36);
+const S_TEXT: Color32 = Color32::from_rgb(232, 236, 243);
+const S_MUTED: Color32 = Color32::from_rgb(140, 150, 166);
+const S_ACCENT: Color32 = Color32::from_rgb(80, 138, 245);
+const S_ACCENT_SOFT: Color32 = Color32::from_rgb(39, 58, 94);
+const S_ACCENT_TEXT: Color32 = Color32::from_rgb(190, 214, 255);
+const S_OK: Color32 = Color32::from_rgb(92, 199, 138);
+const S_OK_SOFT: Color32 = Color32::from_rgb(35, 66, 51);
+const S_WARN: Color32 = Color32::from_rgb(229, 175, 86);
+const S_WARN_SOFT: Color32 = Color32::from_rgb(70, 56, 31);
+const S_ERR: Color32 = Color32::from_rgb(240, 106, 106);
+const S_ERR_SOFT: Color32 = Color32::from_rgb(73, 37, 41);
+
 pub struct SharedCfg {
     pub codes: Mutex<Vec<String>>,
     pub force: AtomicBool,
     pub interval: AtomicU64,
+}
+
+/// 暗盘取数结果（日期 / 条数 / 备注），供设置界面如实标注数据完整度。
+#[derive(Debug, Clone, Default)]
+pub struct DarkStatus {
+    pub date: Option<String>,
+    pub count: usize,
+    pub note: Option<String>,
 }
 
 pub enum WorkerMsg {
@@ -43,7 +75,7 @@ pub enum WorkerMsg {
     Breadth(Breadth),
     /// 全市场股票目录（代码 + 名称），由 UI 线程写入 `StockStore`
     Catalog(Vec<StockRecord>),
-    Dark(Option<String>),
+    Dark(DarkStatus),
     Fatal(String),
 }
 
@@ -68,6 +100,8 @@ fn spawn_worker(
 
         let mut dark: DarkIndex = HashMap::new();
         let mut dark_at: Option<Instant> = None;
+        // 取数失败时把重试间隔压到 60s；成功则回到配置的 dark_secs。
+        let mut dark_retry = Duration::from_secs(app_cfg.dark_secs);
         let mut breadth_at: Option<Instant> = None;
         let mut quotes_at: Option<Instant> = None;
 
@@ -94,14 +128,22 @@ fn spawn_worker(
                 ctx.request_repaint();
             }
 
-            // 暗盘（较慢，单独节流）
-            let dark_interval = Duration::from_secs(app_cfg.dark_secs);
-            let dark_due = dark_at.is_none_or(|t| t.elapsed() >= dark_interval);
+            // 暗盘（较慢，单独节流）。第十二轮改用容错版：3 天不必全齐，
+            // 取最新可用交易日；失败 60s 后重试，不再等满 dark_secs。
+            let dark_due = dark_at.is_none_or(|t| t.elapsed() >= dark_retry);
             if dark_due {
-                let (index, date) = rt.block_on(fetch_dark_index());
-                dark = index.clone();
+                let (index, date, note) = rt.block_on(fetch_dark_index_for_display());
+                let count = index.len();
+                dark = index;
                 dark_at = Some(Instant::now());
-                let _ = tx.send(WorkerMsg::Dark(date));
+                dark_retry = if count == 0 {
+                    Duration::from_secs(60)
+                } else {
+                    Duration::from_secs(app_cfg.dark_secs)
+                };
+                let _ = tx.send(WorkerMsg::Dark(DarkStatus { date, count, note }));
+                // 下一轮立刻重取行情，让新暗盘数据不必等满一个刷新间隔。
+                cfg.force.store(true, Ordering::Relaxed);
                 ctx.request_repaint();
             }
 
@@ -426,6 +468,8 @@ pub struct StockApp {
     has_seal: bool,
     breadth: Breadth,
     dark_date: Option<String>,
+    dark_count: usize,
+    dark_note: Option<String>,
     errors: Vec<String>,
     last_update: Option<String>,
 
@@ -501,6 +545,8 @@ impl StockApp {
             has_seal: false,
             breadth: Breadth::default(),
             dark_date: None,
+            dark_count: 0,
+            dark_note: None,
             errors: Vec::new(),
             last_update: None,
             watchlist: codes,
@@ -543,7 +589,11 @@ impl StockApp {
                         }
                     }
                 }
-                WorkerMsg::Dark(date) => self.dark_date = date,
+                WorkerMsg::Dark(s) => {
+                    self.dark_date = s.date;
+                    self.dark_count = s.count;
+                    self.dark_note = s.note;
+                }
                 WorkerMsg::Fatal(e) => self.errors.push(e),
             }
         }
@@ -695,124 +745,212 @@ impl StockApp {
         }
     }
 
-    /// 设置窗口整体：页签行 + 可滚动页内容 + 底部 P0 系统行 + 诚实标注 + 按钮栏。
+    /// 设置窗口整体（第十二轮 UI 重构）。
+    ///
+    /// 旧版是「一行页签 + 一堆裸控件 + 3 条彩色长句 + 猜高度留白」，实机
+    /// 表现为上半屏拥挤、下半屏空白。现改为四块精确占位：顶栏 / 左侧导航 /
+    /// 卡片化滚动内容 / 固定底栏，由 `Panel` 分配矩形，不再用
+    /// `available_height() - 200` 估算。草稿语义、校验与单测全部不变。
     fn draw_settings(
         &mut self,
         ui: &mut egui::Ui,
         search_results: &[(String, String)],
     ) -> SettingsAction {
-        // 【实机修复】设置窗口已改为独立二级视口（见 settings_viewport_builder）。
-        // 这里再显式开启长文本自动换行：egui 的 Label 默认按布局决定是否换行，
-        // 中文长说明句在窄 Ui 里会把同一行控件挤到一起（用户反馈「完全堆积」）。
-        // 显式 Wrap 后所有说明文字按可用宽度折行，控件各占一行。
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        settings_apply_theme(ui);
         ui.set_min_width(420.0);
-        // 不透明底色由外层 CentralPanel 铺满整个视口（见 ui() 的视口回调），
-        // 这里只负责内容布局，避免裸 root Ui 只画控件、窗口边缘透出桌面。
-        let mut action = SettingsAction::None;
+
+        // 把草稿临时取出为独占值：4 个 Panel 的闭包都要可变借用草稿，
+        // 直接借 self 会与 settings_tab / errors 等字段冲突。返回前放回。
+        let Some(mut draft) = self.settings_draft.take() else {
+            return SettingsAction::Cancel;
+        };
+
         let tab = self.settings_tab;
-
-        // 顶部 3 个页签按钮，选中态由 SelectableLabel 高亮。
         let mut clicked_tab: Option<SettingsTab> = None;
-        ui.horizontal(|ui| {
-            let mut current = tab;
-            for t in SettingsTab::ALL {
-                if ui.selectable_value(&mut current, t, t.label()).clicked() {
-                    clicked_tab = Some(t);
-                }
-            }
-        });
-        if let Some(t) = clicked_tab {
-            settings_logic::select_tab(&mut self.settings_tab, t);
-        }
-        ui.separator();
+        let mut action = SettingsAction::None;
 
-        // 渲染期只读快照，避免在持有草稿可变借用时再借 self 的其它字段。
+        // 渲染期只读快照（闭包外取，避免借用冲突）。
         let last_update = self.last_update.clone().unwrap_or_else(|| "--".to_string());
+        let runtime_errors = self.errors.clone();
         let dark_date = self
             .dark_date
             .clone()
             .unwrap_or_else(|| "未取到".to_string());
-        let runtime_errors = self.errors.clone();
+        let dark_note = self
+            .dark_note
+            .as_ref()
+            .map(|n| format!("（{n}）"))
+            .unwrap_or_default();
+        let status_line = format!(
+            "刷新 {}s · 上次 {} · 暗盘 {} · {} 条{}",
+            draft.cfg.refresh_secs, last_update, dark_date, self.dark_count, dark_note
+        );
+        let error_text = draft.error.clone();
 
-        let Some(d) = self.settings_draft.as_mut() else {
-            return SettingsAction::Cancel;
-        };
-
-        // 页内容区随视口高度伸缩，为底部「系统行 / 说明 / 状态 / 确定·取消」
-        // 预留 200px，保证按钮在任何窗口尺寸下都固定可见。
-        // 【第十轮】auto_shrink([false, false])：宽高都不收缩，内容区撑满预留
-        // 高度，把系统行与确定/取消推到窗口底部。旧 [false, true] 让滚动区只占
-        // 实际内容高度，按钮浮在窗口中部、下方空出一大片（用户反馈「UI 杂乱」）。
-        let page_height = (ui.available_height() - 200.0).max(180.0);
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .max_height(page_height)
-            .show(ui, |ui| match tab {
-                SettingsTab::Watchlist => settings_watchlist_page(ui, &mut *d, search_results),
-                SettingsTab::Display => settings_display_page(ui, &mut *d),
-                SettingsTab::Quant => settings_quant_page(ui, &mut *d),
+        // ① 顶栏：标题 + 副标题 + 草稿标记
+        egui::Panel::top("settings_header")
+            .exact_size(74.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(S_PANEL_BG)
+                    .inner_margin(Margin::symmetric(18, 10)),
+            )
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("设置").size(19.0).strong().color(S_TEXT));
+                        settings_badge(ui, "草稿", S_ACCENT_TEXT, S_ACCENT_SOFT);
+                    });
+                    ui.label(
+                        RichText::new(
+                            "A 股行情监控 · 修改仅在点击「确定」后生效，取消或关闭窗口自动回滚",
+                        )
+                        .size(11.5)
+                        .color(S_MUTED),
+                    );
+                });
             });
 
-        ui.add_space(4.0);
-        ui.separator();
-        ui.add_space(4.0);
-        settings_general_row(ui, &mut *d);
-        ui.add_space(4.0);
-
-        // 通用诚实标注：区分「即时生效」与「仅配置位、能力顺延」。
-        // 【第九轮修订】taskbar_quote_enabled 默认改为 true：实机反馈「行情条坏了」，
-        // 根因之一是默认只显示名称。此处仍给出可操作的关闭指引。
-        ui.label(
-            RichText::new(
-                "即时生效：字号 / 透明度 / 刷新频率 / 任务栏显示项（行情数字默认开启，取消勾选后只显示名称）",
+        // ② 底栏：常规设置行 + 状态行 + 确定/取消（固定 104px，永不上浮）
+        egui::Panel::bottom("settings_footer")
+            .exact_size(104.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(S_PANEL_BG)
+                    .stroke(Stroke::new(1.0, S_BORDER))
+                    .inner_margin(Margin::symmetric(18, 10)),
             )
-            .small()
-            .color(Color32::from_rgb(120, 200, 120)),
-        );
-        ui.label(
-            RichText::new(
-                "仅配置位、能力顺延：字体族 / 开机启动 / 量化扫描 / 定时复盘 / 真实推送 / 收盘导出",
-            )
-            .small()
-            .color(Color32::from_rgb(220, 180, 120)),
-        );
-
-        if let Some(e) = &d.error {
-            ui.label(
-                RichText::new(format!("输入有误：{e}"))
-                    .small()
-                    .color(Color32::from_rgb(255, 120, 120)),
-            );
-        }
-        ui.label(
-            RichText::new(format!(
-                "刷新 {}s · 上次 {} · 暗盘 {}",
-                d.cfg.refresh_secs, last_update, dark_date
-            ))
-            .small()
-            .weak(),
-        );
-        if !runtime_errors.is_empty() {
-            ui.label(
-                RichText::new(runtime_errors.join("\n"))
-                    .small()
-                    .color(Color32::from_rgb(255, 120, 120)),
-            );
-        }
-
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // right_to_left：先放的靠右 → 视觉顺序「确定 | 取消」，同真源。
-                if ui.button("取消").clicked() {
-                    action = SettingsAction::Cancel;
-                }
-                if ui.button("确定").clicked() {
-                    action = SettingsAction::Confirm;
-                }
+            .show(ui, |ui| {
+                settings_general_row(ui, &mut draft);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new(status_line.as_str())
+                                .size(11.0)
+                                .color(S_MUTED),
+                        );
+                        if !runtime_errors.is_empty() {
+                            ui.label(
+                                RichText::new(runtime_errors.join(" / "))
+                                    .size(11.0)
+                                    .color(S_ERR),
+                            );
+                        }
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        // right_to_left：先放的靠右 → 视觉顺序「确定 | 取消」，同真源。
+                        let cancel =
+                            egui::Button::new(RichText::new("取消").size(13.0).color(S_TEXT))
+                                .fill(S_CARD_ALT)
+                                .stroke(Stroke::new(1.0, S_BORDER))
+                                .corner_radius(CornerRadius::same(7));
+                        if ui.add_sized(Vec2::new(84.0, 32.0), cancel).clicked() {
+                            action = SettingsAction::Cancel;
+                        }
+                        let confirm = egui::Button::new(
+                            RichText::new("确定")
+                                .size(13.0)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(S_ACCENT)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(7));
+                        if ui.add_sized(Vec2::new(96.0, 32.0), confirm).clicked() {
+                            action = SettingsAction::Confirm;
+                        }
+                    });
+                });
             });
-        });
+
+        // ③ 左侧导航：3 个页签 + 标记图例
+        egui::Panel::left("settings_nav")
+            .exact_size(178.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(S_PANEL_BG)
+                    .inner_margin(Margin::symmetric(12, 14)),
+            )
+            .show(ui, |ui| {
+                ui.label(RichText::new("分类").size(11.0).color(S_MUTED));
+                ui.add_space(8.0);
+                for t in SettingsTab::ALL {
+                    if settings_nav_button(ui, t.label(), t == tab) {
+                        clicked_tab = Some(t);
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add_space(22.0);
+                ui.label(RichText::new("标记说明").size(11.0).color(S_MUTED));
+                ui.add_space(8.0);
+                settings_badge(ui, "即时生效", S_OK, S_OK_SOFT);
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("控件已接入渲染或后台线程")
+                        .size(10.5)
+                        .color(S_MUTED),
+                );
+                ui.add_space(10.0);
+                settings_badge(ui, "仅配置位", S_WARN, S_WARN_SOFT);
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("只落盘保存，能力尚未启用")
+                        .size(10.5)
+                        .color(S_MUTED),
+                );
+            });
+
+        // ④ 内容区：卡片化，ScrollArea 撑满剩余高度
+        egui::CentralPanel::default()
+            .frame(
+                Frame::new()
+                    .fill(S_APP_BG)
+                    .inner_margin(Margin::symmetric(18, 14)),
+            )
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new(tab.label()).size(15.0).strong().color(S_TEXT));
+                        ui.add_space(10.0);
+                        if let Some(e) = error_text.as_deref() {
+                            Frame::new()
+                                .fill(S_ERR_SOFT)
+                                .stroke(Stroke::new(1.0, S_ERR))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(10))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(format!("输入有误：{e}"))
+                                            .size(12.0)
+                                            .color(S_ERR),
+                                    );
+                                });
+                            ui.add_space(10.0);
+                        }
+                        match tab {
+                            SettingsTab::Watchlist => {
+                                settings_watchlist_page(ui, &mut draft, search_results)
+                            }
+                            SettingsTab::Display => settings_display_page(ui, &mut draft),
+                            SettingsTab::Quant => settings_quant_page(ui, &mut draft),
+                        }
+                        ui.add_space(8.0);
+                    });
+            });
+
+        if let Some(t) = clicked_tab {
+            settings_logic::select_tab(&mut self.settings_tab, t);
+        }
+        self.settings_draft = Some(draft);
         action
     }
 }
@@ -832,12 +970,95 @@ fn settings_viewport_builder() -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title("A 股行情监控设置")
         .with_decorations(true)
-        .with_inner_size([720.0, 600.0])
-        .with_min_inner_size([560.0, 420.0])
+        .with_inner_size([780.0, 640.0])
+        .with_min_inner_size([620.0, 460.0])
         .with_resizable(true)
         .with_transparent(false)
         .with_always_on_top()
         .with_active(true)
+}
+
+// ── 设置界面视觉组件（纯 UI，零状态、零副作用）─────────────────────────
+
+/// 只作用于设置视口的 Ui：间距、圆角、输入底色、选中色。
+/// `style_mut()` 修改的是该 Ui 自己的 Style 副本，主窗口 / 行情条不受影响。
+fn settings_apply_theme(ui: &mut egui::Ui) {
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    ui.style_mut().spacing.item_spacing = Vec2::new(10.0, 8.0);
+    ui.style_mut().spacing.button_padding = Vec2::new(12.0, 7.0);
+    let v = &mut ui.style_mut().visuals;
+    v.widgets.inactive.weak_bg_fill = S_INPUT;
+    v.widgets.inactive.bg_fill = S_INPUT;
+    v.widgets.inactive.corner_radius = CornerRadius::same(7);
+    v.widgets.hovered.corner_radius = CornerRadius::same(7);
+    v.widgets.active.corner_radius = CornerRadius::same(7);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(7);
+    v.widgets.inactive.fg_stroke.color = S_TEXT;
+    v.widgets.noninteractive.fg_stroke.color = S_TEXT;
+    v.selection.bg_fill = S_ACCENT_SOFT;
+    v.selection.stroke = Stroke::new(1.0, S_ACCENT);
+}
+
+/// 圆角小标签，用来替代旧版那几行刺眼的彩色长句。
+fn settings_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
+    Frame::new()
+        .fill(bg)
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).color(fg));
+        });
+}
+
+/// 卡片容器：标题 + 可选副标题 + 内容。每个功能分区一张卡，取代满屏分隔线。
+fn settings_card(ui: &mut egui::Ui, title: &str, subtitle: &str, add: impl FnOnce(&mut egui::Ui)) {
+    Frame::new()
+        .fill(S_CARD_BG)
+        .stroke(Stroke::new(1.0, S_BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).size(14.0).strong().color(S_TEXT));
+            if !subtitle.is_empty() {
+                ui.add_space(3.0);
+                ui.label(RichText::new(subtitle).size(11.5).color(S_MUTED));
+            }
+            ui.add_space(11.0);
+            add(ui);
+        });
+    ui.add_space(12.0);
+}
+
+/// 卡片内的一行说明（替代旧版散落的 `.small().weak()` 段落）。
+fn settings_hint(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(S_MUTED));
+}
+
+/// 侧栏导航按钮：选中态用弱蓝底 + 蓝描边，未选中态透明。
+fn settings_nav_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let (bg, fg, stroke) = if active {
+        (S_ACCENT_SOFT, S_ACCENT_TEXT, Stroke::new(1.0, S_ACCENT))
+    } else {
+        (Color32::TRANSPARENT, S_MUTED, Stroke::NONE)
+    };
+    let btn = egui::Button::new(RichText::new(label).size(13.5).color(fg))
+        .fill(bg)
+        .stroke(stroke)
+        .corner_radius(CornerRadius::same(7));
+    ui.add_sized(Vec2::new(ui.available_width() - 2.0, 38.0), btn)
+        .clicked()
+}
+
+/// 设置项：左标签 + 右侧控件，标签固定 128px，控件吃掉剩余宽度。
+fn settings_field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            Vec2::new(128.0, 24.0),
+            egui::Label::new(RichText::new(label).size(12.0).color(S_TEXT)),
+        );
+        add(ui);
+    });
 }
 
 impl eframe::App for StockApp {
@@ -1029,9 +1250,11 @@ impl eframe::App for StockApp {
                     }
                     // CentralPanel 铺满整个视口并绘制不透明 panel_fill；裸 root Ui
                     // 只画控件，窗口边缘会透出桌面（eframe 继承 ROOT 透明 GL 底色）。
-                    egui::CentralPanel::default().show(settings_ui, |panel_ui| {
-                        action = self.draw_settings(panel_ui, &search_results);
-                    });
+                    egui::CentralPanel::default()
+                        .frame(Frame::new().fill(S_APP_BG))
+                        .show(settings_ui, |panel_ui| {
+                            action = self.draw_settings(panel_ui, &search_results);
+                        });
                 },
             );
 
@@ -1061,280 +1284,364 @@ impl eframe::App for StockApp {
 
 // ── 设置窗口各页（只绑草稿，不触碰 self.app_cfg / self.watchlist）────────
 
-/// P1 自选股管理：增删 / 格式校验 / 去重 / 搜索添加（搜索结果来自只读 store）。
+/// P1 自选股管理：列表卡片 / 添加卡片 / 搜索卡片。
 fn settings_watchlist_page(
     ui: &mut egui::Ui,
     d: &mut SettingsDraft,
     search_results: &[(String, String)],
 ) {
-    ui.label(RichText::new("自选股（编辑仅作用于草稿，点「确定」才生效；「取消」回滚）").strong());
-    ui.add_space(6.0);
-    let mut remove: Option<usize> = None;
-    for (i, code) in d.watchlist.iter().enumerate() {
-        ui.horizontal(|ui| {
-            ui.monospace(code);
-            // 真源 CJK 字体不含 U+2715「✕」，实机会渲染成空心方块（用户反馈
-            // 「删除按钮是一个方块 / 乱码」）。改用纯中文，字形必然存在。
-            if ui.small_button("删除").clicked() {
-                remove = Some(i);
+    let count = d.watchlist.len();
+    settings_card(
+        ui,
+        "自选股列表",
+        &format!("共 {count} 只 · 编辑作用于草稿，取消或关闭窗口自动回滚"),
+        |ui| {
+            if d.watchlist.is_empty() {
+                settings_hint(ui, "暂无自选股，可在下方添加");
             }
-        });
-        ui.add_space(2.0);
-    }
-    if let Some(i) = remove {
-        settings_logic::remove_watchlist_code(&mut d.watchlist, i);
-        d.error = None;
-    }
-
-    ui.add_space(6.0);
-    ui.separator();
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut d.new_code)
-                .hint_text("600519 / sz000559 / hk00700")
-                .desired_width(150.0),
-        );
-        let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if submit || ui.button("添加").clicked() {
-            match settings_logic::add_watchlist_code(&mut d.watchlist, &d.new_code) {
-                Ok(_) => {
-                    d.new_code.clear();
-                    d.error = None;
-                }
-                Err(e) => d.error = Some(e),
+            let mut remove: Option<usize> = None;
+            for (i, code) in d.watchlist.iter().enumerate() {
+                Frame::new()
+                    .fill(if i % 2 == 0 { S_CARD_ALT } else { S_CARD_BG })
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.monospace(code);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                // CJK 字体不含 U+2715「✕」，改用纯中文避免空心方块。
+                                let del = egui::Button::new(
+                                    RichText::new("删除").size(11.5).color(S_ERR),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::new(1.0, S_BORDER))
+                                .corner_radius(CornerRadius::same(5));
+                                if ui.add_sized(Vec2::new(52.0, 24.0), del).clicked() {
+                                    remove = Some(i);
+                                }
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
             }
-        }
-    });
-
-    ui.separator();
-    ui.label(RichText::new("搜索股票（代码 / 名称 / 拼音 / 首字母，最多 8 条）").strong());
-    let _ = ui.add(
-        egui::TextEdit::singleline(&mut d.search_kw)
-            .hint_text("600519 / 茅台 / gzmt / mt")
-            .desired_width(200.0),
+            if let Some(i) = remove {
+                settings_logic::remove_watchlist_code(&mut d.watchlist, i);
+                d.error = None;
+            }
+        },
     );
-    if !d.search_kw.trim().is_empty() && search_results.is_empty() {
-        ui.label(
-            RichText::new("无匹配（首次启动需等一次全市场刷新建库）")
-                .small()
-                .weak(),
-        );
-    }
-    let mut add_from_search: Option<String> = None;
-    for (code, name) in search_results {
-        if ui.button(format!("{code}  {name}")).clicked() {
-            add_from_search = Some(code.clone());
-        }
-    }
-    if let Some(code) = add_from_search {
-        match settings_logic::add_watchlist_code(&mut d.watchlist, &code) {
-            Ok(_) => d.error = None,
-            Err(e) => d.error = Some(e),
-        }
-    }
+
+    settings_card(
+        ui,
+        "添加自选股",
+        "支持 600519 / sz000559 / hk00700，回车或点「添加」",
+        |ui| {
+            ui.horizontal(|ui| {
+                let resp = ui.add(
+                    egui::TextEdit::singleline(&mut d.new_code)
+                        .hint_text("输入股票代码")
+                        .desired_width(190.0),
+                );
+                let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let add = egui::Button::new(RichText::new("添加").size(12.0).color(Color32::WHITE))
+                    .fill(S_ACCENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6));
+                let clicked = ui.add_sized(Vec2::new(76.0, 26.0), add).clicked();
+                if submit || clicked {
+                    match settings_logic::add_watchlist_code(&mut d.watchlist, &d.new_code) {
+                        Ok(_) => {
+                            d.new_code.clear();
+                            d.error = None;
+                        }
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+            });
+        },
+    );
+
+    settings_card(
+        ui,
+        "搜索并添加",
+        "代码 / 名称 / 拼音 / 首字母，最多 8 条",
+        |ui| {
+            let _ = ui.add(
+                egui::TextEdit::singleline(&mut d.search_kw)
+                    .hint_text("600519 / 茅台 / gzmt / mt")
+                    .desired_width(240.0),
+            );
+            if !d.search_kw.trim().is_empty() && search_results.is_empty() {
+                settings_hint(ui, "无匹配（首次启动需等一次全市场刷新建库）");
+            }
+            let mut add_from_search: Option<String> = None;
+            ui.horizontal_wrapped(|ui| {
+                for (code, name) in search_results {
+                    if ui.button(format!("{code}  {name}")).clicked() {
+                        add_from_search = Some(code.clone());
+                    }
+                }
+            });
+            if let Some(code) = add_from_search {
+                match settings_logic::add_watchlist_code(&mut d.watchlist, &code) {
+                    Ok(_) => d.error = None,
+                    Err(e) => d.error = Some(e),
+                }
+            }
+        },
+    );
 }
 
-/// P2 显示设置：字号 / 透明度（真生效）+ 字体族（仅配置位）+ 任务栏行情条 6 项。
+/// P2 显示设置：字体与窗口 / 任务栏行情条 / 生效说明。
 fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
-    ui.label(RichText::new("字体与窗口（字号 / 透明度确定后即时生效）").strong());
-    ui.add(
-        egui::Slider::new(
-            &mut d.cfg.font_size,
-            settings_logic::MIN_FONT_SIZE..=settings_logic::MAX_FONT_SIZE,
-        )
-        .text("字体大小(px)"),
-    );
-    ui.label(
-        RichText::new(
-            "有意差异：真源 font_size 滑块为 10..40；Rust 以 sanitize() 的 clamp(8,32) 为准，故取 8..32。",
-        )
-        .small()
-        .weak(),
-    );
-
-    // 【§6 S1】字体族仅记录偏好：用文本输入保留「可填写偏好」的形态，醒目标注
-    // 不生效；row_font() 恒用 cjk_bold，本轮绝不注册多字体族。
-    ui.horizontal(|ui| {
-        ui.label("字体族");
-        ui.add(egui::TextEdit::singleline(&mut d.cfg.font_family).desired_width(140.0));
-    });
-    ui.label(
-        RichText::new(
-            "仅记录偏好、不生效：主窗口行文本恒用 cjk_bold，其字体文件优先由 STOCK_APP_FONT 指定（未设置时依次尝试 msyhbd.ttc / simhei.ttf / Deng.ttf），重启后生效；与旧版零回退",
-        )
-        .small()
-        .color(Color32::from_rgb(255, 190, 90)),
-    );
-
-    ui.add(
-        egui::Slider::new(
-            &mut d.cfg.transparency,
-            settings_logic::MIN_TRANSPARENCY..=settings_logic::MAX_TRANSPARENCY,
-        )
-        .text("透明度(%)"),
-    );
-    ui.label(
-        RichText::new("已生效（bg_color 直接读该值）；默认 86% 与真源默认 80% 的差异维持不变。")
-            .small()
-            .weak(),
+    settings_card(
+        ui,
+        "字体与窗口",
+        "字号 / 透明度确定后即时生效",
+        |ui| {
+            settings_field(ui, "字体大小 (px)", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(
+                        &mut d.cfg.font_size,
+                        settings_logic::MIN_FONT_SIZE..=settings_logic::MAX_FONT_SIZE,
+                    ),
+                );
+            });
+            settings_field(ui, "透明度 (%)", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(
+                        &mut d.cfg.transparency,
+                        settings_logic::MIN_TRANSPARENCY..=settings_logic::MAX_TRANSPARENCY,
+                    ),
+                );
+            });
+            settings_field(ui, "字体族", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut d.cfg.font_family).desired_width(170.0));
+                settings_badge(ui, "仅配置位", S_WARN, S_WARN_SOFT);
+            });
+            settings_hint(
+            ui,
+            "字体族仅记录偏好：主窗口恒用 cjk_bold，字体文件由 STOCK_APP_FONT 或系统候选链决定。透明度已接入 bg_color，默认 86%。",
+        );
+            settings_hint(
+            ui,
+            "有意差异：真源字号滑块 10..40 / 每页 1..10；Rust 按 sanitize() 的 clamp 取 8..32 / 1..20。",
+        );
+        },
     );
 
-    ui.separator();
-    ui.label(RichText::new("任务栏行情条（6 项，确定后即时生效）").strong());
-    ui.checkbox(
-        &mut d.cfg.taskbar_quote_enabled,
-        "显示行情数字（价格 / 涨跌幅 / 暗盘）",
+    settings_card(
+        ui,
+        "任务栏行情条",
+        "6 项，确定后即时生效",
+        |ui| {
+            ui.checkbox(
+                &mut d.cfg.taskbar_quote_enabled,
+                "显示行情数字（价格 / 涨跌幅 / 暗盘）",
+            );
+            settings_hint(
+            ui,
+            "默认开启；关闭后只显示名称。同时运行 Python 版会重叠，可用 STOCK_APP_TASKBAR=0 关闭 Rust 这一条。",
+        );
+            ui.add_space(6.0);
+            settings_field(ui, "每页只数", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(
+                        &mut d.cfg.taskbar_per_page,
+                        settings_logic::MIN_PER_PAGE..=settings_logic::MAX_PER_PAGE,
+                    ),
+                );
+            });
+            settings_field(ui, "轮播间隔 (秒)", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(
+                        &mut d.cfg.taskbar_carousel_interval,
+                        settings_logic::MIN_CAROUSEL..=settings_logic::MAX_CAROUSEL,
+                    ),
+                );
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut d.cfg.taskbar_show_price, "显示价格");
+                ui.checkbox(&mut d.cfg.taskbar_show_change, "显示涨跌幅");
+                ui.checkbox(&mut d.cfg.taskbar_show_dark_flow, "显示暗盘资金");
+            });
+            ui.add_space(4.0);
+            Frame::new()
+            .fill(S_ACCENT_SOFT)
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::same(9))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new("暗盘资金").size(12.0).strong().color(S_ACCENT_TEXT),
+                );
+                settings_hint(
+                    ui,
+                    "默认开启（旧版默认关闭，导致整列从未绘出）。数据来自东财，默认 600s 刷新，失败 60s 重试；指数行无暗盘数据、当日数据未生成时显示 --。",
+                );
+            });
+        },
     );
-    // 【第九轮修订】默认开启，开箱即显示价格 / 涨跌幅；同时点明双开冲突。
-    ui.label(
-        RichText::new(
-            "默认开启：显示价格 / 涨跌幅；取消勾选后只显示名称。视口开关由环境变量 STOCK_APP_TASKBAR 控制，与本项无关。若同时运行 Python 版 stock_monitor，两条行情条会贴在任务栏同一位置而重叠，可用 STOCK_APP_TASKBAR=0 关闭 Rust 这一条。",
-        )
-        .small()
-        .color(Color32::from_rgb(255, 190, 90)),
+
+    settings_card(
+        ui,
+        "生效说明",
+        "如实标注，避免「界面说已生效但实际没接」",
+        |ui| {
+            ui.horizontal(|ui| {
+                settings_badge(ui, "即时生效", S_OK, S_OK_SOFT);
+                settings_hint(ui, "字号 / 透明度 / 刷新频率 / 任务栏显示项");
+            });
+            ui.horizontal(|ui| {
+                settings_badge(ui, "仅配置位", S_WARN, S_WARN_SOFT);
+                settings_hint(
+                    ui,
+                    "字体族 / 开机启动 / 量化扫描 / 定时复盘 / 真实推送 / 收盘导出",
+                );
+            });
+        },
     );
-    ui.add(
-        egui::Slider::new(
-            &mut d.cfg.taskbar_per_page,
-            settings_logic::MIN_PER_PAGE..=settings_logic::MAX_PER_PAGE,
-        )
-        .text("每页只数"),
-    );
-    ui.add(
-        egui::Slider::new(
-            &mut d.cfg.taskbar_carousel_interval,
-            settings_logic::MIN_CAROUSEL..=settings_logic::MAX_CAROUSEL,
-        )
-        .text("轮播间隔(秒)"),
-    );
-    ui.label(
-        RichText::new(
-            "有意差异：真源每页 1..10；Rust 以 sanitize() 的 clamp(1,20) 为准，故取 1..20。轮播 1..60 与真源一致。",
-        )
-        .small()
-        .weak(),
-    );
-    ui.checkbox(&mut d.cfg.taskbar_show_price, "显示价格");
-    ui.checkbox(&mut d.cfg.taskbar_show_change, "显示涨跌幅");
-    ui.checkbox(&mut d.cfg.taskbar_show_dark_flow, "显示暗盘");
 }
 
 /// P3 量化预警：仅非凭据、非外发的配置位；能力顺延部分显式标注。
 fn settings_quant_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
-    ui.label(
-        RichText::new(
-            "以上配置仅落盘保存；智能扫描后台线程 / 定时复盘 / 真实推送属 C16 D 项顺延，本轮未启用",
-        )
-        .strong()
-        .color(Color32::from_rgb(255, 190, 90)),
-    );
-    ui.separator();
-    ui.checkbox(
-        &mut d.cfg.quant_enabled,
-        "开启智能扫描（仅配置位，不启后台线程）",
-    );
-    ui.add(egui::Slider::new(&mut d.cfg.quant_scan_interval, 30u64..=3600u64).text("扫描间隔(秒)"));
-    ui.label(
-        RichText::new(
-            "有意差异：真源扫描间隔 1..3600；Rust 以 sanitize() 的 clamp(30,3600) 为准，故取 30..3600。",
-        )
-        .small()
-        .weak(),
-    );
-    ui.horizontal(|ui| {
-        ui.label("复盘时刻(HH:MM，英文逗号分隔)");
-        ui.add(egui::TextEdit::singleline(&mut d.report_times_text).desired_width(180.0));
-    });
-    let parsed = settings_logic::parse_report_times(&d.report_times_text);
-    if parsed.used_fallback {
-        ui.label(
-            RichText::new(
-                "留空 → 回落默认 11:35,15:05；含任何非法 HH:MM 时「确定」会红字提示且不保存",
-            )
-            .small()
-            .weak(),
-        );
-    }
-    ui.add(egui::Slider::new(&mut d.cfg.quant_min_push_score, -5i32..=5i32).text("最低推送评分"));
-    ui.add(
-        egui::Slider::new(&mut d.cfg.quant_alert_cooldown, 1u64..=86400u64).text("同信号冷却(秒)"),
-    );
-    ui.add(
-        egui::Slider::new(&mut d.cfg.quant_alert_score_threshold, 0i32..=10i32)
-            .text("评分显著变化阈值"),
-    );
-    ui.checkbox(&mut d.cfg.quant_alert_merge_enabled, "同一股票多信号合并");
-    ui.add(
-        egui::Slider::new(&mut d.cfg.report_trigger_window_minutes, 1i64..=240i64)
-            .text("复盘触发窗口(分钟)"),
+    settings_card(
+        ui,
+        "扫描参数",
+        "仅落盘保存，后台线程未启用",
+        |ui| {
+            ui.horizontal(|ui| {
+                settings_badge(ui, "仅配置位", S_WARN, S_WARN_SOFT);
+                settings_hint(ui, "智能扫描 / 定时复盘 / 真实推送属 C16 D 项顺延");
+            });
+            ui.add_space(6.0);
+            ui.checkbox(
+                &mut d.cfg.quant_enabled,
+                "开启智能扫描（仅配置位，不启后台线程）",
+            );
+            settings_field(ui, "扫描间隔 (秒)", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(&mut d.cfg.quant_scan_interval, 30u64..=3600u64),
+                );
+            });
+            settings_field(ui, "复盘时刻", |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut d.report_times_text)
+                        .hint_text("11:35,15:05")
+                        .desired_width(180.0),
+                );
+            });
+            let parsed = settings_logic::parse_report_times(&d.report_times_text);
+            if parsed.used_fallback {
+                settings_hint(
+                    ui,
+                    "留空 → 回落默认 11:35,15:05；含非法 HH:MM 时「确定」会红字提示且不保存",
+                );
+            }
+            settings_field(ui, "最低推送评分", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(&mut d.cfg.quant_min_push_score, -5i32..=5i32),
+                );
+            });
+            settings_field(ui, "同信号冷却 (秒)", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(&mut d.cfg.quant_alert_cooldown, 1u64..=86400u64),
+                );
+            });
+            settings_field(ui, "评分变化阈值", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(&mut d.cfg.quant_alert_score_threshold, 0i32..=10i32),
+                );
+            });
+            settings_field(ui, "复盘窗口 (分钟)", |ui| {
+                let w = ui.available_width();
+                ui.add_sized(
+                    Vec2::new(w, 22.0),
+                    egui::Slider::new(&mut d.cfg.report_trigger_window_minutes, 1i64..=240i64),
+                );
+            });
+            ui.checkbox(&mut d.cfg.quant_alert_merge_enabled, "同一股票多信号合并");
+            settings_hint(
+                ui,
+                "有意差异：真源扫描间隔 1..3600，Rust 按 clamp 取 30..3600。",
+            );
+        },
     );
 
-    ui.separator();
-    ui.label(
-        RichText::new(
-            "企微凭据不在本界面配置、不落盘；真实外发需 B 类显式授权 + webhook + 可信 IP 白名单",
-        )
-        .small()
-        .weak(),
-    );
-    ui.label(
-        RichText::new(format!(
-            "仅配置位（只读展示，不触发任何动作）：收盘导出={} / 导出目录={} / 推送开关={} / 推送模式={}",
-            on_off(d.cfg.close_export_enabled),
-            d.cfg.export_dir.as_deref().unwrap_or("未设置"),
-            on_off(d.cfg.push_enabled),
-            d.cfg.push_mode.as_deref().unwrap_or("未设置"),
-        ))
-        .small()
-        .weak(),
-    );
-    ui.label(
-        RichText::new(
-            "斐波那契系数 / 收盘自动导出（auto_export_excel）未迁移：31 字段已冻结，不新增字段与控件",
-        )
-        .small()
-        .weak(),
-    );
-    ui.horizontal(|ui| {
-        ui.add_enabled(false, egui::Button::new("测试推送"))
-            .on_hover_text(
-                "需 B 类显式 --*-live 授权 + webhook + 可信 IP 白名单；本轮未启用，点击不联网",
+    settings_card(
+        ui,
+        "顺延能力",
+        "只读展示，不触发任何动作",
+        |ui| {
+            ui.label(
+                RichText::new(format!(
+                    "收盘导出={} / 导出目录={} / 推送开关={} / 推送模式={}",
+                    on_off(d.cfg.close_export_enabled),
+                    d.cfg.export_dir.as_deref().unwrap_or("未设置"),
+                    on_off(d.cfg.push_enabled),
+                    d.cfg.push_mode.as_deref().unwrap_or("未设置"),
+                ))
+                .size(11.5)
+                .color(S_MUTED),
             );
-        ui.add_enabled(false, egui::Button::new("导出指标 Excel"))
-            .on_hover_text("收盘导出能力顺延（C16 D 项），本轮未启用，点击不写盘");
-        ui.add_enabled(false, egui::Button::new("抓取全网数据"))
-            .on_hover_text("需 B 类显式联网授权，本轮未启用，点击不联网");
-        ui.add_enabled(false, egui::Button::new("手动刷新暗盘"))
-            .on_hover_text("需 B 类显式联网授权，本轮未启用，点击不联网");
-    });
-    ui.label(
-        RichText::new(
-            "以上按钮均为 disabled，仅保留形态；本界面不发起任何网络请求、导出或外发动作。",
-        )
-        .small()
-        .weak(),
+            settings_hint(
+            ui,
+            "企微凭据不在本界面配置、不落盘；真实外发需 B 类显式授权 + webhook + 可信 IP 白名单。",
+        );
+            settings_hint(
+                ui,
+                "斐波那契系数 / 收盘自动导出未迁移：31 字段已冻结，不新增字段与控件。",
+            );
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled(false, egui::Button::new("测试推送"))
+                    .on_hover_text(
+                    "需 B 类显式 --*-live 授权 + webhook + 可信 IP 白名单；本轮未启用，点击不联网",
+                );
+                ui.add_enabled(false, egui::Button::new("导出指标 Excel"))
+                    .on_hover_text("收盘导出能力顺延（C16 D 项），本轮未启用，点击不写盘");
+                ui.add_enabled(false, egui::Button::new("抓取全网数据"))
+                    .on_hover_text("需 B 类显式联网授权，本轮未启用，点击不联网");
+                ui.add_enabled(false, egui::Button::new("手动刷新暗盘"))
+                    .on_hover_text("需 B 类显式联网授权，本轮未启用，点击不联网");
+            });
+            settings_hint(
+                ui,
+                "以上按钮均为 disabled，仅保留形态；本界面不发起任何网络请求、导出或外发动作。",
+            );
+        },
     );
 }
 
-/// 底部 P0 系统设置行（真源为一行；560px 宽度下拆为两行以免控件挤压）。
+/// 固定底栏第一行：开机启动 / 刷新频率 / 版本 / 检查更新（单行紧凑排布）。
 fn settings_general_row(ui: &mut egui::Ui, d: &mut SettingsDraft) {
     ui.horizontal(|ui| {
         ui.checkbox(&mut d.cfg.auto_start, "开机启动");
-        ui.label(
-            RichText::new("仅记录偏好，不写启动项 / 注册表（C04 实机项未执行）")
-                .small()
-                .weak(),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.label("刷新频率(秒)");
-        ui.add(egui::TextEdit::singleline(&mut d.refresh_text).desired_width(50.0));
-        ui.label(RichText::new("1-60，确定后即时生效").small().weak());
-        ui.label(RichText::new("版本号 v0.1.0").small());
+        settings_badge(ui, "仅配置位", S_WARN, S_WARN_SOFT);
+        ui.add_space(10.0);
+        ui.label(RichText::new("刷新频率").size(12.0).color(S_TEXT));
+        ui.add(egui::TextEdit::singleline(&mut d.refresh_text).desired_width(46.0));
+        ui.label(RichText::new("秒 · 1-60").size(11.0).color(S_MUTED));
+        ui.add_space(10.0);
+        ui.label(RichText::new("v0.1.0").size(11.0).color(S_MUTED));
         ui.add_enabled(false, egui::Button::new("检查更新"))
             .on_hover_text("需 B 类显式 --*-live 授权，当前不联网");
-        ui.label(RichText::new("（不可用）").small().weak());
     });
 }
 

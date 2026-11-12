@@ -120,11 +120,14 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
   「检查更新」等外网按钮为 disabled，点击零联网。详见
   `docs/DECISIONS_2026-11-11.md` §6 / §7。
 - **首次使用提示**：设置窗口是**独立 OS 窗口**（右键主行情窗 →「设置…」打开，默认
-  720×600、可缩放），不与 309×218 的行情小窗共用布局；双击启动 GUI 不再残留后台
-  命令行窗口，而 `--help` / `--quant-*` 等 CLI 动作仍照常输出到控制台；
-  设 `STOCK_APP_OPEN_SETTINGS=1` 可在启动时直接打开设置页（便于快速调整或截图验收）。
-  `taskbar_quote_enabled` 第九轮起默认 `true`，任务栏行情条开箱即显示名称 /
-  价格 / 涨跌幅；取消勾选「显示行情数字」可只显示名称。若同时运行 Python 版
+  780×640、可缩放，第十三轮起为顶栏 / 左侧导航 / 卡片内容 / 固定底栏布局），不与
+  309×218 的行情小窗共用布局；双击启动 GUI 不再残留后台命令行窗口，而
+  `--help` / `--quant-*` 等 CLI 动作仍照常输出到控制台；设
+  `STOCK_APP_OPEN_SETTINGS=1` 可在启动时直接打开设置页（便于快速调整或截图验收）。
+  `taskbar_quote_enabled` 第九轮起默认 `true`，`taskbar_show_dark_flow` 第十三轮起
+  默认 `true`，任务栏行情条开箱即显示名称 / 价格 / 涨跌幅 / 暗盘资金；取消勾选
+  「显示行情数字」可只显示名称。暗盘取最近可用交易日数据，指数行或当日数据
+  未生成时显示 `--`。若同时运行 Python 版
   `stock_monitor`，两条行情条会贴在任务栏同一位置而重叠，可用
   `STOCK_APP_TASKBAR=0` 关闭 Rust 这一条。字体文件缺省依次尝试
   `msyhbd.ttc` / `simhei.ttf` / `Deng.ttf`，可用 `STOCK_APP_FONT` 环境变量覆盖

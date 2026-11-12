@@ -71,7 +71,8 @@ impl Default for BarConfig {
             quote_enabled: true,
             show_price: true,
             show_change: true,
-            show_dark: false,
+            // 第十二轮：与 AppConfig::default() 同步，默认显示暗盘列。
+            show_dark: true,
         }
     }
 }
@@ -667,8 +668,8 @@ const WS_EX_STATICEDGE: u32 = 0x0002_0000;
 const DWMWA_NCRENDERING_POLICY: u32 = 2;
 const DWMNCRP_DISABLED: u32 = 1;
 const DWMWA_BORDER_COLOR: u32 = 34;
-/// COLORREF 0x00BBGGRR，与设置窗口 #1e1e1e 底色一致。
-const DWM_BORDER_DARK: u32 = 0x001E_1E1E;
+/// COLORREF 0x00BBGGRR，与第十二轮设置视口底色 #14171c 一致。
+const DWM_BORDER_DARK: u32 = 0x001C_1714;
 const ROOT_TITLE: &str = "A股行情监控";
 const SETTINGS_TITLE: &str = "A 股行情监控设置";
 
@@ -1206,8 +1207,11 @@ mod tests {
     fn price_and_change_toggles_are_independent_and_widths_follow_columns() {
         // C-07：show_price / show_change 各自独立控制列输出；
         // column_widths() 按 cols.len() 分配列宽，column_texts() 长度随之联动。
+        // 第十二轮起默认 show_dark=true；本锁只验证 price / change 两项独立性，
+        // 故显式关掉暗盘列，保持原有 3 列口径不变。
         let base = BarConfig {
             quote_enabled: true,
+            show_dark: false,
             ..BarConfig::default()
         };
         let r = BarRow {
@@ -1295,8 +1299,8 @@ mod tests {
             ..b
         };
         assert_eq!(visible_columns(&off), vec![BarColumn::Name]);
-        // 6 项默认值锁定 3 / 5 / true / true / true / false
-        // （第九轮实机修订：quote_enabled 默认开启，开箱即显示价格 / 涨跌幅）
+        // 6 项默认值锁定 3 / 5 / true / true / true / true
+        // （第九轮：quote_enabled 默认开启；第十二轮：show_dark 默认开启）
         let d = BarConfig::default();
         assert_eq!(
             (
@@ -1307,7 +1311,7 @@ mod tests {
                 d.show_change,
                 d.show_dark
             ),
-            (3, 5, true, true, true, false)
+            (3, 5, true, true, true, true)
         );
     }
 
@@ -1362,10 +1366,15 @@ mod tests {
             ..BarConfig::default()
         };
         assert_eq!(visible_columns(&off), one);
-        // 默认开启时是 3 列：名称 / 价格 / 涨跌幅
+        // 默认开启时是 4 列：名称 / 价格 / 涨跌幅 / 暗盘（第十二轮）
         assert_eq!(
             visible_columns(&BarConfig::default()),
-            vec![BarColumn::Name, BarColumn::Price, BarColumn::Change]
+            vec![
+                BarColumn::Name,
+                BarColumn::Price,
+                BarColumn::Change,
+                BarColumn::Dark
+            ]
         );
     }
 

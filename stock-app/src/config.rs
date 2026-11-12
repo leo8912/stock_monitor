@@ -115,7 +115,10 @@ impl Default for AppConfig {
             taskbar_per_page: 3,
             taskbar_show_price: true,
             taskbar_show_change: true,
-            taskbar_show_dark_flow: false,
+            // 第十二轮实机修订：用户反馈「任务栏不显示暗盘资金」。旧默认 false
+            // 让 Dark 列从未被 visible_columns() 加入，配好数据也看不到。
+            // 与第九轮把 price / change 默认打开同理，此处为 Rust 侧有意差异。
+            taskbar_show_dark_flow: true,
             pinyin_db_path: None,
             // 阶段 3：两个保险默认 false；4 个 wecom_* 恒 None（不读取、不落盘凭据）
             close_export_enabled: false,
@@ -367,7 +370,8 @@ mod tests {
         assert_eq!(c.taskbar_per_page, 3);
         assert!(c.taskbar_show_price);
         assert!(c.taskbar_show_change);
-        assert!(!c.taskbar_show_dark_flow);
+        // 第十二轮：默认开启暗盘列（用户实机反馈「任务栏不显示暗盘资金」）
+        assert!(c.taskbar_show_dark_flow);
         assert_eq!(c.pinyin_db_path, None);
     }
 

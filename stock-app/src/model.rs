@@ -292,6 +292,67 @@ pub async fn fetch_dark_index() -> (DarkIndex, Option<String>) {
     (index, dates.first().cloned())
 }
 
+/// 【第十二轮】桌面 UI 专用容错版暗盘索引。
+///
+/// `fetch_dark_index()` 是 CLI / 统计的**严格口径**：3 个交易日必须全部取到，
+/// 任一天空数据或任一次分页请求失败即整体返回空（`fetch_dark_history` 的
+/// `_ => return None`）。桌面任务栏只要「最近一个有数据的交易日」的净流入，
+/// 严格口径会把一次偶发失败放大成整列 `--`，且 `dark_secs` 默认 600s 才重试。
+///
+/// 本函数逐日独立取数：取最新可用日作为当日，缺失日跳过；连续天数只在
+/// **无缺口**的连续日期段上计算。返回 `(索引, 日期, 备注)`，备注供设置界面
+/// 如实标注数据完整度。CLI `--stats` / 产物 B / 产物 C 仍走严格版，语义零回退。
+pub async fn fetch_dark_index_for_display() -> (DarkIndex, Option<String>, Option<String>) {
+    let dates = stock_core::recent_trade_dates_now(3);
+    if dates.is_empty() {
+        return (HashMap::new(), None, Some("无可用交易日".to_string()));
+    }
+    let Some(em) = Eastmoney::new().ok() else {
+        return (
+            HashMap::new(),
+            None,
+            Some("东财客户端初始化失败".to_string()),
+        );
+    };
+    let mut history: HashMap<String, HashMap<String, f64>> = HashMap::new();
+    let mut failed = 0usize;
+    for date in &dates {
+        match em.dark_trade_index(Some(date.as_str())).await {
+            Ok(map) if !map.is_empty() => {
+                history.insert(date.clone(), map);
+            }
+            _ => failed += 1,
+        }
+    }
+    let run = contiguous_dark_dates(&dates, &history);
+    if run.is_empty() {
+        return (
+            HashMap::new(),
+            None,
+            Some("东财暗盘接口未返回数据".to_string()),
+        );
+    }
+    let note = (failed > 0).then(|| format!("仅取到 {} / {} 个交易日", run.len(), dates.len()));
+    let index = stock_core::consecutive_flow_index(&run, &history);
+    (index, run.first().cloned(), note)
+}
+
+/// 从「按时间倒序的交易日」中取最长**前缀连续可用段**：先从最新可用日开始，
+/// 遇到第一个缺失日立即停止，避免连续流入天数跨缺口累加。纯函数，可离线断言。
+fn contiguous_dark_dates(
+    dates: &[String],
+    history: &HashMap<String, HashMap<String, f64>>,
+) -> Vec<String> {
+    let Some(start) = dates.iter().position(|d| history.contains_key(d)) else {
+        return Vec::new();
+    };
+    dates[start..]
+        .iter()
+        .take_while(|d| history.contains_key(*d))
+        .cloned()
+        .collect()
+}
+
 /// 按交易日历拉取暗盘历史：`{YYYYMMDD: {纯代码: 净流入万元}}`
 ///
 /// 任一天缺失即返回 `None`（与 Python 版「当天没生成则后续也没有」一致），
@@ -477,6 +538,44 @@ pub fn window_size(rows: usize, has_seal: bool) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ── 第十二轮：容错版暗盘取数的离线锁（零网络）──
+
+    #[test]
+    fn contiguous_dark_dates_stops_at_gap() {
+        let dates: Vec<String> = ["20261112", "20261111", "20261110", "20261107"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let one_day = |v: f64| HashMap::from([("600519".to_string(), v)]);
+        // 今日 + 昨日有数据，前日缺失，再往前一天有数据 → 不能跨缺口算 3 天。
+        let history: HashMap<String, HashMap<String, f64>> = HashMap::from([
+            ("20261112".to_string(), one_day(100.0)),
+            ("20261111".to_string(), one_day(50.0)),
+            ("20261107".to_string(), one_day(20.0)),
+        ]);
+        assert_eq!(
+            contiguous_dark_dates(&dates, &history),
+            vec!["20261112".to_string(), "20261111".to_string()]
+        );
+    }
+
+    #[test]
+    fn contiguous_dark_dates_falls_back_to_latest_available_day() {
+        let dates: Vec<String> = ["20261112", "20261111", "20261110"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let history: HashMap<String, HashMap<String, f64>> = HashMap::from([(
+            "20261111".to_string(),
+            HashMap::from([("600519".to_string(), 100.0)]),
+        )]);
+        assert_eq!(
+            contiguous_dark_dates(&dates, &history),
+            vec!["20261111".to_string()]
+        );
+        assert!(contiguous_dark_dates(&dates, &HashMap::new()).is_empty());
+    }
 
     #[test]
     fn dark_text_branches() {
