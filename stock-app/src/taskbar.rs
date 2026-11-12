@@ -644,6 +644,44 @@ const HWND_NOTOPMOST: Hwnd = -2;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_DONOTROUND: u32 = 1;
 
+// ── 【第十一轮】OS 层去边框 ────────────────────────────────
+// winit 0.30.13 `WindowFlags::to_window_styles()` 对**所有**窗口无条件设置
+// `WS_CAPTION | WS_BORDER` 与 `WS_EX_WINDOWEDGE`；「无边框」只是靠
+// `WM_NCCALCSIZE` 把非客户区尺寸归零，DWM 仍按样式画一圈 1px 边框 / 阴影。
+// `with_resizable(false)` 只影响 `WS_SIZEBOX`，去不掉这圈边框（第十轮改错了层）。
+const SWP_NOZORDER: u32 = 0x0004;
+const SWP_FRAMECHANGED: u32 = 0x0020;
+const GWL_STYLE: i32 = -16;
+const GWL_EXSTYLE: i32 = -20;
+const WS_MAXIMIZEBOX: u32 = 0x0001_0000;
+const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+const WS_THICKFRAME: u32 = 0x0004_0000;
+const WS_SYSMENU: u32 = 0x0008_0000;
+const WS_DLGFRAME: u32 = 0x0040_0000;
+const WS_BORDER: u32 = 0x0080_0000;
+const WS_CAPTION: u32 = 0x00C0_0000;
+const WS_EX_DLGMODALFRAME: u32 = 0x0000_0001;
+const WS_EX_WINDOWEDGE: u32 = 0x0000_0100;
+const WS_EX_CLIENTEDGE: u32 = 0x0000_0200;
+const WS_EX_STATICEDGE: u32 = 0x0002_0000;
+const DWMWA_NCRENDERING_POLICY: u32 = 2;
+const DWMNCRP_DISABLED: u32 = 1;
+const DWMWA_BORDER_COLOR: u32 = 34;
+/// COLORREF 0x00BBGGRR，与设置窗口 #1e1e1e 底色一致。
+const DWM_BORDER_DARK: u32 = 0x001E_1E1E;
+const ROOT_TITLE: &str = "A股行情监控";
+const SETTINGS_TITLE: &str = "A 股行情监控设置";
+
+const FRAME_STYLE_BITS: u32 = WS_CAPTION
+    | WS_SYSMENU
+    | WS_THICKFRAME
+    | WS_BORDER
+    | WS_DLGFRAME
+    | WS_MINIMIZEBOX
+    | WS_MAXIMIZEBOX;
+const FRAME_EX_STYLE_BITS: u32 =
+    WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+
 #[repr(C)]
 struct RectL {
     left: i32,
@@ -686,6 +724,10 @@ unsafe extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     /// 系统主显示器 DPI（96 = 100%）；Win10 1607+ / Win11 均可用。
     fn GetDpiForSystem() -> u32;
+    fn IsWindow(hwnd: Hwnd) -> i32;
+    fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
+    fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
 }
 
 #[link(name = "dwmapi")]
@@ -746,6 +788,83 @@ fn window_rect(hwnd: Hwnd) -> Option<(i32, i32, i32, i32)> {
 
 fn find_bar_window() -> Hwnd {
     unsafe { FindWindowW(std::ptr::null(), wide(VIEWPORT_TITLE).as_ptr()) }
+}
+
+/// 剥掉 OS 层残留的 1px 边框样式并关闭 DWM 非客户区渲染。
+/// 幂等：样式已干净时不发任何 Win32 写调用，可安全地每轮（2s）调用；
+/// 窗口被 explorer / eframe 重建后样式会回到带边框状态，届时自动重做。
+pub fn strip_window_frame(hwnd: Hwnd) -> bool {
+    // 回退开关：某台机器若因 DWM 表现异常需保留原样，设此 env 即完全跳过剥离。
+    if std::env::var("STOCK_APP_KEEP_BORDER").is_ok() {
+        return true;
+    }
+    if hwnd == 0 || unsafe { IsWindow(hwnd) } == 0 {
+        return false;
+    }
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        if (style & FRAME_STYLE_BITS) == 0 && (ex_style & FRAME_EX_STYLE_BITS) == 0 {
+            return true;
+        }
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (style & !FRAME_STYLE_BITS) as isize);
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            (ex_style & !FRAME_EX_STYLE_BITS) as isize,
+        );
+        let disabled = DWMNCRP_DISABLED;
+        DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &disabled, 4);
+        let pref = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, 4);
+        SetWindowPos(
+            hwnd,
+            0,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+    true
+}
+
+/// 主行情窗 ROOT：按标题找 HWND，用进程 ID 排除同名外部窗口（如 Python 版）。
+/// 窗口创建完成才有 HWND；调用方在失败时下帧重试。
+pub fn strip_main_window_frame() -> bool {
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(ROOT_TITLE).as_ptr()) };
+    if hwnd == 0 {
+        return false;
+    }
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+    if pid != std::process::id() {
+        return false;
+    }
+    strip_window_frame(hwnd)
+}
+
+/// 设置视口要保留系统标题栏（可拖动 / ✕），不能清 `WS_CAPTION`；
+/// 只把 DWM 边框染成窗口底色并关掉 Win11 圆角，消掉边缘那圈亮色描边。
+/// 窗口关闭时自动复位，下次打开会重新处理。
+pub fn tint_settings_border() {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(SETTINGS_TITLE).as_ptr()) };
+    if hwnd == 0 {
+        DONE.store(false, Ordering::Relaxed);
+        return;
+    }
+    if DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        let color = DWM_BORDER_DARK;
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, 4);
+        let pref = DWMWCP_DONOTROUND;
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, 4);
+    }
+    DONE.store(true, Ordering::Relaxed);
 }
 
 // ── 协调线程核心 ────────────────────────────────────────────
@@ -832,6 +951,8 @@ fn reposition_and_pin() {
         if hwnd == 0 {
             return;
         }
+        // 【第十一轮】先剥掉 winit 残留的 WS_BORDER / WS_EX_WINDOWEDGE（幂等）。
+        strip_window_frame(hwnd);
         // 关闭 Win11 自动圆角（消除行情条圆角边框，同 Python `_disable_dwm_round_corners`）
         let pref = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(
@@ -889,6 +1010,24 @@ mod tests {
     #[test]
     fn wide_strings_null_terminated() {
         assert_eq!(wide("ab"), vec![b'a' as u16, b'b' as u16, 0]);
+    }
+
+    #[test]
+    fn frame_style_bits_cover_winit_border_flags() {
+        // winit 0.30.13 `to_window_styles()` 对**所有**窗口无条件带：
+        //   style    = WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU
+        //   style_ex = WS_EX_WINDOWEDGE | WS_EX_ACCEPTFILES
+        // 第十轮改 `with_resizable(false)` 只动 WS_SIZEBOX，覆盖不到这些位。
+        let winit_base = WS_CAPTION | WS_BORDER | WS_SYSMENU;
+        assert_eq!(winit_base & FRAME_STYLE_BITS, winit_base);
+        assert_ne!(WS_EX_WINDOWEDGE & FRAME_EX_STYLE_BITS, 0);
+        assert_ne!(WS_THICKFRAME & FRAME_STYLE_BITS, 0);
+        // 必须保留的位不能被误清
+        const WS_POPUP: u32 = 0x8000_0000;
+        const WS_VISIBLE: u32 = 0x1000_0000;
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        assert_eq!((WS_POPUP | WS_VISIBLE) & FRAME_STYLE_BITS, 0);
+        assert_eq!(WS_EX_TOOLWINDOW & FRAME_EX_STYLE_BITS, 0);
     }
 
     #[test]

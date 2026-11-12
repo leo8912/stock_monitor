@@ -842,6 +842,22 @@ fn settings_viewport_builder() -> egui::ViewportBuilder {
 
 impl eframe::App for StockApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 【第十一轮】winit 0.30 的「无边框」窗口仍带 WS_BORDER / WS_EX_WINDOWEDGE，
+        // DWM 按样式画 1px 边框；改 resizable 只动 WS_SIZEBOX，去不掉它。
+        // HWND 要等窗口创建完才有，失败时下帧重试。
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static ROOT_FRAME_FIXED: AtomicBool = AtomicBool::new(false);
+            if !ROOT_FRAME_FIXED.load(Ordering::Relaxed)
+                && crate::taskbar::strip_main_window_frame()
+            {
+                ROOT_FRAME_FIXED.store(true, Ordering::Relaxed);
+            }
+            if self.show_settings {
+                crate::taskbar::tint_settings_border();
+            }
+        }
         self.drain();
         let ctx = ui.ctx().clone();
         self.sync_window_size(&ctx);
