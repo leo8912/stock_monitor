@@ -407,15 +407,9 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
         state.prev_page(pages);
     }
     resp.context_menu(|ui| {
-        let label = if main_hidden() {
-            "显示主界面（当前已隐藏）"
-        } else {
-            "显示主界面"
-        };
-        if ui.button(label).clicked() {
-            // 只置请求位，由主窗口统一发 Visible(true) / Minimized(false) / Focus。
-            // 隐藏期间 ROOT 视口由 eframe 的「不可见窗口保底循环」继续驱动，
-            // 命令能被消费；走同一入口才能让隐藏状态与菜单文案保持同步。
+        if ui.button("显示主界面").clicked() {
+            // 只置请求位，由主窗口统一下发 Minimized(false) / Focus。
+            // 不在这里直接发视口命令，恢复路径就只有一个真源。
             SHOW_MAIN.store(true, Ordering::Relaxed);
             ui.close();
         }
@@ -594,8 +588,6 @@ fn fade(c: Color32, t: f32) -> Color32 {
 static BAR_LOGICAL: AtomicU64 = AtomicU64::new(0);
 /// 主窗口「设置」请求（行情条右键菜单）
 static SETTINGS: AtomicBool = AtomicBool::new(false);
-/// 主界面是否处于「双击隐藏」状态（app.rs 写，行情条只读，用于菜单文案）。
-static MAIN_HIDDEN: AtomicBool = AtomicBool::new(false);
 /// 主窗口「显示主界面」请求（行情条右键菜单）
 static SHOW_MAIN: AtomicBool = AtomicBool::new(false);
 /// egui Context（供回调读 DPR / 请求重绘 / 转发命令）
@@ -609,15 +601,6 @@ pub fn take_settings_request() -> bool {
 /// 主窗口每帧轮询一次：行情条是否点了「显示主界面」
 pub fn take_show_main_request() -> bool {
     SHOW_MAIN.swap(false, Ordering::Relaxed)
-}
-
-/// 同步「主界面已隐藏」状态，只驱动行情条菜单文案，不碰任何窗口。
-pub fn set_main_hidden(hidden: bool) {
-    MAIN_HIDDEN.store(hidden, Ordering::Relaxed);
-}
-
-fn main_hidden() -> bool {
-    MAIN_HIDDEN.load(Ordering::Relaxed)
 }
 
 fn push_size_to_coordinator(w: f32, h: f32) {

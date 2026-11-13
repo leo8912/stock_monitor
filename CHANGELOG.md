@@ -13,25 +13,31 @@
 
 ## [Unreleased]
 
-### 第十九轮 · 主界面双击隐藏 / 设置窗取消置顶（2026-11-13）
+### 第十九轮 · 双击收起主界面 / 设置窗取消置顶（2026-11-13）
 
 > 本节是阶段 5 之后的**实际代码增量**；下方「阶段 5 发布就绪子集」保留为
 > 当时时点快照，其中的「本轮不改任何 `.rs` 文件」不适用于本节。
 
 #### Added
 
-- 双击主行情窗（或右键「隐藏主界面」）→ `ViewportCommand::Visible(false)`，
-  任务栏行情条右键「显示主界面」恢复并聚焦；隐藏期间该菜单文案会标注
-  「当前已隐藏」。恢复请求经 `taskbar.rs` 的 `SHOW_MAIN` 原子位回传 ROOT。
-- `hide_mode` 纯决策与 `t24` 离线单测：行情条被 `STOCK_APP_TASKBAR=0` 关闭时
-  双击退化为最小化，由系统任务栏按钮唤回，锁死「绝不把主界面藏死」。
+- 双击主行情窗（或右键「收起主界面」）→ `ViewportCommand::Minimized(true)`，
+  窗口从屏幕消失、后台照常刷新；系统任务栏按钮恢复，任务栏行情条右键
+  「显示主界面」为辅助入口（请求经 `taskbar.rs` 的 `SHOW_MAIN` 原子位回传
+  ROOT）。双击下发幂等、无状态位，恢复后再次双击照样生效。
+- `restore_steps()` 与 `t24` 离线单测：锁定「先 `Minimized(false)`、再
+  `Focus`」——egui 的 `Focus` 对最小化窗口无效，顺序反了恢复会静默失败。
+- `scripts/verify_window_behavior.py`：实机验收脚本，用 Win32 直接检查
+  `IsIconic` 最小化状态与 `WS_EX_TOPMOST` 层级，不依赖截图或人工点菜单。
 
 #### Changed
 
 - 设置窗口由 `AlwaysOnTop` 改为**普通层级**；保留并改写 `settings_z_lowered`
   状态锁（打开设置期间把 ROOT 临时降为 `Normal`，关闭后恢复），防止置顶
   主窗盖住设置窗。`t21` 断言同步为 `window_level == None`。
-- `README.md`、`stock-app/README.md`、`app.rs` 模块头同步显隐与层级语义。
+- `README.md`、`stock-app/README.md`、`app.rs` 模块头同步收起与层级语义。
+- **设计修订**：曾实现 `Visible(false)` 真隐藏 + 行情条菜单恢复，实机验证
+  发现 ROOT 隐藏后 egui 子视口右键菜单不再可靠弹出，唯一恢复入口会消失，
+  因此改为最小化收起，把恢复交给系统任务栏按钮。
 
 ---
 

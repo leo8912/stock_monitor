@@ -21,13 +21,14 @@
 //! 字段真源见 `ui/settings.spec.js`，令牌见 `ui/tokens.css`，
 //! 架构与迁移步骤见 `docs/UI_ARCHITECTURE.md`。
 //!
-//! # 主界面显隐
+//! # 主界面收起
 //!
-//! 双击主行情窗（或右键「隐藏主界面」）→ `ViewportCommand::Visible(false)`。
-//! 恢复入口是任务栏行情条右键「显示主界面」；eframe 0.37 对不可见窗口有
-//! 100ms 保底逻辑循环，专门保证 `Visible(true)` 仍被消费，因此隐藏期间
-//! 行情条菜单不会失效。行情条被 `STOCK_APP_TASKBAR=0` 关闭时没有恢复入口，
-//! 双击退化为最小化，保证任务栏按钮始终能唤回主界面。判定见 [`hide_mode`]。
+//! 双击主行情窗（或右键「收起主界面」）→ `ViewportCommand::Minimized(true)`：
+//! 窗口从屏幕消失、数据照常在后台刷新，系统任务栏按钮是 100% 可靠的恢复
+//! 入口；任务栏行情条右键「显示主界面」是辅助入口，恢复动作顺序见
+//! [`restore_steps`]。**不用 `Visible(false)` 真隐藏**：实机验证发现 ROOT
+//! 隐藏后 egui 子视口的右键菜单不再可靠弹出，把唯一恢复入口挂在一个
+//! 会消失的菜单上，等于把界面藏死。
 //!
 //! 第十七轮：自选股页合并为「一个查询入口 + 一个有名称的列表」，见
 //! [`WatchlistView`] 与 `settings_watchlist_page`；候选名称由只读 `StockStore`
@@ -84,29 +85,20 @@ const UI_ERR_DIM: Color32 = Color32::from_rgb(58, 30, 34);
 const UI_UP: Color32 = Color32::from_rgb(240, 84, 76);
 const UI_DOWN: Color32 = Color32::from_rgb(53, 178, 122);
 
-// ── 主界面显隐（第十九轮）──────────────────────────────────────────────
+// ── 主界面收起 / 恢复（第十九轮）──────────────────────────────────────
 
-/// 双击主行情窗后应采用的隐藏方式。放在纯函数里是为了离线锁死「绝不把
-/// 主界面藏到找不回来」这条不变量——见 `settings_tests::t24_*`。
+/// 恢复主界面的动作顺序。egui 文档明确 `Focus` 对最小化窗口无效，
+/// 必须先 `Minimized(false)` 再 `Focus`，反过来会静默失效。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HideMode {
-    /// 真隐藏：任务栏行情条常驻，右键「显示主界面」是恢复入口。
-    Hidden,
-    /// 无行情条时的安全退化：最小化，系统任务栏按钮仍可唤回。
-    Minimized,
-    /// 已隐藏，本次双击不重复下发视口命令。
-    AlreadyHidden,
+enum RestoreStep {
+    Unminimize,
+    Focus,
 }
 
-/// 只有存在常驻恢复入口时才允许真隐藏；否则一律退化为最小化。
-fn hide_mode(already_hidden: bool, taskbar_enabled: bool) -> HideMode {
-    if already_hidden {
-        HideMode::AlreadyHidden
-    } else if taskbar_enabled {
-        HideMode::Hidden
-    } else {
-        HideMode::Minimized
-    }
+const RESTORE_STEPS: [RestoreStep; 2] = [RestoreStep::Unminimize, RestoreStep::Focus];
+
+fn restore_steps() -> &'static [RestoreStep] {
+    &RESTORE_STEPS
 }
 
 pub struct SharedCfg {
@@ -706,9 +698,6 @@ pub struct StockApp {
     settings_draft: Option<SettingsDraft>,
     /// 设置窗口打开期间主行情窗是否已降为普通层级（z 序切换状态锁）
     settings_z_lowered: bool,
-    /// 主界面是否处于「双击隐藏」状态。只记录 `Visible(false)` 路径；
-    /// 无行情条时退化为最小化，由系统任务栏恢复，不占用此状态。
-    main_hidden: bool,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
@@ -794,7 +783,6 @@ impl StockApp {
             settings_tab: SettingsTab::default(),
             settings_draft: None,
             settings_z_lowered: false,
-            main_hidden: false,
             last_size: Vec2::ZERO,
             last_resize: None,
             #[cfg(windows)]
@@ -802,42 +790,21 @@ impl StockApp {
         }
     }
 
-    /// 双击主界面 / 右键「隐藏主界面」共用入口。
-    ///
-    /// 真隐藏用 `Visible(false)`；eframe 0.37 在 Windows 上对不可见窗口
-    /// 仍以 100ms 节流运行 app logic（`INVISIBLE_WINDOW_REPAINT_INTERVAL`），
-    /// 专门保证后续 `Visible(true)` 能被消费，行情条菜单不会失效。
-    fn hide_main(&mut self, ctx: &egui::Context) {
-        #[cfg(windows)]
-        let bar_enabled = crate::taskbar::enabled();
-        #[cfg(not(windows))]
-        let bar_enabled = false;
-
-        match hide_mode(self.main_hidden, bar_enabled) {
-            HideMode::AlreadyHidden => {}
-            HideMode::Hidden => {
-                self.main_hidden = true;
-                #[cfg(windows)]
-                crate::taskbar::set_main_hidden(true);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
-            HideMode::Minimized => {
-                // 不改 main_hidden：最小化由系统任务栏按钮恢复，egui 无需跟踪；
-                // 否则恢复后二次双击会被 AlreadyHidden 吞掉。
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-            }
-        }
+    /// 双击主界面 / 右键「收起主界面」：最小化到任务栏。
+    /// 幂等且无状态：用户从任务栏按钮恢复后再次双击照样生效。
+    fn minimize_main(&self, ctx: &egui::Context) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
 
-    /// 行情条右键「显示主界面」→ 恢复并聚焦，幂等。
-    /// `Minimized(false)` 兼容「隐藏前恰好处于最小化」的边界，`Focus` 置前。
-    fn show_main(&mut self, ctx: &egui::Context) {
-        self.main_hidden = false;
-        #[cfg(windows)]
-        crate::taskbar::set_main_hidden(false);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    /// 行情条右键「显示主界面」→ 取消最小化并聚焦（顺序见 [`restore_steps`]）。
+    fn restore_main(&self, ctx: &egui::Context) {
+        for step in restore_steps() {
+            let cmd = match step {
+                RestoreStep::Unminimize => egui::ViewportCommand::Minimized(false),
+                RestoreStep::Focus => egui::ViewportCommand::Focus,
+            };
+            ctx.send_viewport_cmd(cmd);
+        }
     }
 
     fn drain(&mut self) {
@@ -1470,11 +1437,10 @@ impl eframe::App for StockApp {
         }
         self.drain();
         let ctx = ui.ctx().clone();
-        // 行情条右键「显示主界面」：主窗口隐藏期间 eframe 仍以 100ms 节流驱动
-        // ROOT 的 app logic，这里照样能收到请求并下发 Visible(true) / Focus。
+        // 行情条右键「显示主界面」：取消最小化并聚焦。
         #[cfg(windows)]
         if taskbar::enabled() && taskbar::take_show_main_request() {
-            self.show_main(&ctx);
+            self.restore_main(&ctx);
         }
         self.sync_window_size(&ctx);
 
@@ -1577,7 +1543,7 @@ impl eframe::App for StockApp {
             );
         }
 
-        // 交互：拖拽移动窗口 + 双击隐藏 + 右键菜单
+        // 交互：拖拽移动窗口 + 双击收起 + 右键菜单
         let resp = ui.interact(
             rect,
             ui.scope_id().with("main_root"),
@@ -1592,7 +1558,7 @@ impl eframe::App for StockApp {
                 self.show_settings = true;
                 ui.close();
             }
-            if ui.button("隐藏主界面（双击同效）").clicked() {
+            if ui.button("收起主界面（双击同效）").clicked() {
                 hide_requested = true;
                 ui.close();
             }
@@ -1602,7 +1568,7 @@ impl eframe::App for StockApp {
             }
         });
         if hide_requested {
-            self.hide_main(&ctx);
+            self.minimize_main(&ctx);
         }
 
         // 草稿生命周期：窗口关闭时清理残留；打开且无草稿时从生效状态初始化。
@@ -2784,17 +2750,16 @@ mod settings_tests {
         assert_ne!(settings_viewport_id(), egui::ViewportId::ROOT);
     }
 
-    // ── 第十九轮：主界面显隐不变量 ──
+    // ── 第十九轮：主界面收起 / 恢复 ──
 
     #[test]
-    fn t24_hide_mode_never_strands_the_main_window() {
-        // 有常驻行情条（右键「显示主界面」）才允许真隐藏；没有恢复入口时
-        // 一律退化为最小化，系统任务栏按钮仍能唤回，绝不把界面藏死。
-        assert_eq!(hide_mode(false, true), HideMode::Hidden);
-        assert_eq!(hide_mode(false, false), HideMode::Minimized);
-        // 已隐藏时重复双击不下发第二条 Visible(false)。
-        assert_eq!(hide_mode(true, true), HideMode::AlreadyHidden);
-        assert_eq!(hide_mode(true, false), HideMode::AlreadyHidden);
+    fn t24_restore_steps_unminimize_before_focus() {
+        // egui 文档：Focus 对 minimized / invisible 窗口无效，必须先取消
+        // 最小化；顺序反了「显示主界面」会静默失败。
+        assert_eq!(
+            restore_steps(),
+            &[RestoreStep::Unminimize, RestoreStep::Focus]
+        );
     }
 
     #[test]

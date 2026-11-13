@@ -108,9 +108,10 @@ echo Gate log   : %LOG%
 echo Result     : %RESULT%
 echo.
 echo Next: double-click the exe, right-click main window - Settings.
-echo       Check: amber accent only, row-style form, live taskbar preview,
-echo       collapsed advanced section, Cancel / Save settings at bottom.
-echo       Also confirm taskbar shows dark flow column and no window borders.
+echo       Check: glass theme (deep blue-grey + system blue), 3 tabs
+echo       (taskbar / watchlist / appearance); settings is NOT topmost.
+echo       Double-click the main window to hide it, then right-click the
+echo       taskbar strip - Show main window to restore it. No borders.
 echo.
 pause
 exit /b 0

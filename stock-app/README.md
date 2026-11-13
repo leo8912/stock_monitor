@@ -84,15 +84,17 @@ cargo run -p stock-app                        # GUI 实机（需要桌面会话�
 > `cargo test -p stock-app` 只跑纯逻辑单测，不启动窗口；GUI 渲染、托盘、拼音库
 > 端到端命中、收盘实盘触发等仍需实机观察，不计入本地离线门禁。
 
-## 主界面显隐与窗口层级（第十九轮）
+## 主界面收起与窗口层级（第十九轮）
 
-双击 ROOT 视口（或右键「隐藏主界面」）→ `ViewportCommand::Visible(false)`。
-eframe 0.37 在 Windows 上对不可见窗口仍以 100ms 节流运行 app logic，保证
-`Visible(true)` 会被消费，因此隐藏期间任务栏行情条的右键菜单照常可用，
-它就是恢复入口。纯决策 `hide_mode(already_hidden, taskbar_enabled)` 锁死一条
-不变量：**没有常驻行情条就绝不真隐藏**，退化为 `Minimized(true)`，由任务栏
-按钮唤回。`SHOW_MAIN` / `MAIN_HIDDEN` 两个原子位在 `taskbar.rs` 里做跨视口
-请求与菜单文案同步，不与 egui 状态互相猜。
+双击 ROOT 视口（或右键「收起主界面」）→ `ViewportCommand::Minimized(true)`。
+**不用 `Visible(false)` 真隐藏**：实机验证发现 ROOT 隐藏后 egui 子视口的
+右键菜单不再可靠弹出，把唯一恢复入口挂上去会把界面藏死。最小化后系统
+任务栏按钮是 100% 可靠的恢复入口，后台取数 / 行情条轮播照常运行。
+
+行情条右键「显示主界面」是辅助入口：`taskbar.rs` 的 `SHOW_MAIN` 原子位把
+请求回传 ROOT，`restore_steps()` 按顺序下发 `Minimized(false)` → `Focus`
+（egui 的 `Focus` 对最小化窗口无效，顺序反了会静默失败，见 `t24` 单测）。
+双击下发是幂等的、无状态位的，所以从任务栏按钮恢复后再次双击照样生效。
 
 设置视口 `settings_viewport_builder()` 去掉 `with_always_on_top()`；`ui()` 里
 `settings_z_lowered` 状态锁在设置打开期间把 ROOT 降为 `Normal`，避免置顶浮窗
