@@ -101,6 +101,15 @@ fn restore_steps() -> &'static [RestoreStep] {
     &RESTORE_STEPS
 }
 
+/// 双击间隔上限（秒）。自己按时间戳判定，不用 `Response::double_clicked()`：
+/// 后者依赖 egui `InputState` 里的 `last_click_time`，而窗口最小化 / 恢复时
+/// winit 的 Focused 事件会清空 InputState，导致恢复后第一次双击被吞掉。
+const DOUBLE_CLICK_SECS: f64 = 0.35;
+
+fn is_double_click(now: f64, last: Option<f64>, window_secs: f64) -> bool {
+    last.is_some_and(|t| now >= t && now - t <= window_secs)
+}
+
 pub struct SharedCfg {
     pub codes: Mutex<Vec<String>>,
     pub force: AtomicBool,
@@ -696,6 +705,9 @@ pub struct StockApp {
     settings_tab: SettingsTab,
     /// 设置草稿：`Some` 仅当设置窗口打开；取消 / ✕ / 确定成功后一律丢弃
     settings_draft: Option<SettingsDraft>,
+    /// 上一次在主行情窗上的左键点击时间（秒，取 egui `input.time`）。
+    /// 只用于自己判定双击，见 [`is_double_click`]。
+    last_main_click: Option<f64>,
     /// 设置窗口打开期间主行情窗是否已降为普通层级（z 序切换状态锁）
     settings_z_lowered: bool,
     /// 上一次实际下发的窗口尺寸
@@ -782,6 +794,7 @@ impl StockApp {
             ),
             settings_tab: SettingsTab::default(),
             settings_draft: None,
+            last_main_click: None,
             settings_z_lowered: false,
             last_size: Vec2::ZERO,
             last_resize: None,
@@ -805,6 +818,9 @@ impl StockApp {
             };
             ctx.send_viewport_cmd(cmd);
         }
+        // 最小化期间 eframe 会把 ROOT 降到 100ms 节流循环；恢复时主动请求
+        // 一次完整重绘，让输入事件与画面立刻回到正常节奏。
+        ctx.request_repaint();
     }
 
     fn drain(&mut self) {
@@ -1552,7 +1568,16 @@ impl eframe::App for StockApp {
         if resp.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
-        let mut hide_requested = resp.double_clicked();
+        let mut hide_requested = false;
+        if resp.clicked() {
+            let now = ctx.input(|i| i.time);
+            if is_double_click(now, self.last_main_click, DOUBLE_CLICK_SECS) {
+                hide_requested = true;
+                self.last_main_click = None; // 三击不重复收起
+            } else {
+                self.last_main_click = Some(now);
+            }
+        }
         resp.context_menu(|ui| {
             if ui.button("设置…").clicked() {
                 self.show_settings = true;
@@ -2760,6 +2785,17 @@ mod settings_tests {
             restore_steps(),
             &[RestoreStep::Unminimize, RestoreStep::Focus]
         );
+    }
+
+    #[test]
+    fn t25_double_click_uses_our_own_timestamp() {
+        // 不依赖会被 Focused 事件清空的 egui InputState.last_click_time。
+        assert!(!is_double_click(1.0, None, 0.35));
+        assert!(is_double_click(1.10, Some(1.0), 0.35));
+        assert!(is_double_click(1.34, Some(1.0), 0.35));
+        assert!(!is_double_click(1.36, Some(1.0), 0.35));
+        // 时间回拨（系统休眠 / 时钟调整）不能误判为双击。
+        assert!(!is_double_click(0.90, Some(1.0), 0.35));
     }
 
     #[test]

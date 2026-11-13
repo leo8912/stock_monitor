@@ -110,8 +110,9 @@ echo.
 echo Next: double-click the exe, right-click main window - Settings.
 echo       Check: glass theme (deep blue-grey + system blue), 3 tabs
 echo       (taskbar / watchlist / appearance); settings is NOT topmost.
-echo       Double-click the main window to hide it, then right-click the
-echo       taskbar strip - Show main window to restore it. No borders.
+echo       Double-click the main window to minimize it; click its taskbar
+echo       button to restore, or right-click the taskbar strip and choose
+echo       Show main window. No window borders.
 echo.
 pause
 exit /b 0
