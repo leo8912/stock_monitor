@@ -84,6 +84,22 @@ cargo run -p stock-app                        # GUI 实机（需要桌面会话�
 > `cargo test -p stock-app` 只跑纯逻辑单测，不启动窗口；GUI 渲染、托盘、拼音库
 > 端到端命中、收盘实盘触发等仍需实机观察，不计入本地离线门禁。
 
+## 主界面显隐与窗口层级（第十九轮）
+
+双击 ROOT 视口（或右键「隐藏主界面」）→ `ViewportCommand::Visible(false)`。
+eframe 0.37 在 Windows 上对不可见窗口仍以 100ms 节流运行 app logic，保证
+`Visible(true)` 会被消费，因此隐藏期间任务栏行情条的右键菜单照常可用，
+它就是恢复入口。纯决策 `hide_mode(already_hidden, taskbar_enabled)` 锁死一条
+不变量：**没有常驻行情条就绝不真隐藏**，退化为 `Minimized(true)`，由任务栏
+按钮唤回。`SHOW_MAIN` / `MAIN_HIDDEN` 两个原子位在 `taskbar.rs` 里做跨视口
+请求与菜单文案同步，不与 egui 状态互相猜。
+
+设置视口 `settings_viewport_builder()` 去掉 `with_always_on_top()`；`ui()` 里
+`settings_z_lowered` 状态锁在设置打开期间把 ROOT 降为 `Normal`，避免置顶浮窗
+盖住普通层级的设置窗，关闭后恢复 `AlwaysOnTop`。eframe 子视口只继承
+`transparent`、不继承 `window_level`，所以不给 `with_always_on_top()` 就是
+普通窗口，无需额外 Win32 抢救。
+
 ## 交付与设计资产
 
 `--help` 末尾附加一行编译期 crate 版本；精确构建号 / SHA-256 / commit 由

@@ -158,6 +158,24 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
 暗盘连续天数由 `stock_core::consecutive_flow_index` 统一计算，
 3/5 日汇总由 `compute_dark_trade_stats` 提供（CLI `--stats`）。
 
+### 主界面显隐与窗口层级
+
+| 操作 | 结果 | 如何恢复 |
+|---|---|---|
+| 双击主行情窗 / 右键「隐藏主界面」 | 主窗口从屏幕与任务栏一并消失 | 右键任务栏行情条 →「显示主界面」 |
+| 右键主行情窗 →「设置…」 | 打开独立设置窗口 | ✕ / 取消 / 保存设置 |
+| `STOCK_APP_TASKBAR=0` 时双击 | 退化为**最小化**，不真隐藏 | 点击任务栏按钮 |
+
+真隐藏用 `ViewportCommand::Visible(false)`；eframe 0.37 对不可见窗口保留
+100ms 节流的 app logic 循环，专门保证之后的 `Visible(true)` 仍被消费，所以
+隐藏期间行情条菜单不会失效。**没有常驻行情条就绝不真隐藏**——退化成最小化，
+保证永远有一个唤回入口，这条不变量由 `app.rs::hide_mode` 的离线单测锁死。
+
+设置窗口是**普通层级、不再置顶**：切到别的程序时会被正常遮住。由于主行情窗
+始终是 `always_on_top`，打开设置期间会把主窗临时降为 `Normal`（否则
+309×218 的置顶浮窗会盖住设置窗），关闭后恢复；z 序切换只在状态变化时
+下发一次，不每帧刷窗口。
+
 ## Python 桥（pyeasyquotation）
 
 把本 crate 暴露成 **drop-in 可替换 Python 版 easyquotation** 的扩展模块，

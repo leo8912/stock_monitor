@@ -13,6 +13,28 @@
 
 ## [Unreleased]
 
+### 第十九轮 · 主界面双击隐藏 / 设置窗取消置顶（2026-11-13）
+
+> 本节是阶段 5 之后的**实际代码增量**；下方「阶段 5 发布就绪子集」保留为
+> 当时时点快照，其中的「本轮不改任何 `.rs` 文件」不适用于本节。
+
+#### Added
+
+- 双击主行情窗（或右键「隐藏主界面」）→ `ViewportCommand::Visible(false)`，
+  任务栏行情条右键「显示主界面」恢复并聚焦；隐藏期间该菜单文案会标注
+  「当前已隐藏」。恢复请求经 `taskbar.rs` 的 `SHOW_MAIN` 原子位回传 ROOT。
+- `hide_mode` 纯决策与 `t24` 离线单测：行情条被 `STOCK_APP_TASKBAR=0` 关闭时
+  双击退化为最小化，由系统任务栏按钮唤回，锁死「绝不把主界面藏死」。
+
+#### Changed
+
+- 设置窗口由 `AlwaysOnTop` 改为**普通层级**；保留并改写 `settings_z_lowered`
+  状态锁（打开设置期间把 ROOT 临时降为 `Normal`，关闭后恢复），防止置顶
+  主窗盖住设置窗。`t21` 断言同步为 `window_level == None`。
+- `README.md`、`stock-app/README.md`、`app.rs` 模块头同步显隐与层级语义。
+
+---
+
 阶段 5（长尾）中的**发布就绪子集**：纯文档、发布元数据与离线静态检查。
 **本轮不改任何 `.rs` 文件、`Cargo.lock`、`docs/endpoint-contract.md`**，
 `cargo metadata` 仍为 4 个 workspace member，零新增第三方 crate。

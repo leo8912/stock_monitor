@@ -12,13 +12,22 @@
 //!
 //! # 设置界面
 //!
-//! 独立 OS 视口 860×620，3 个页签（自选股 / 显示设置 / 量化预警），
-//! 含顶栏 / 左侧导航 / 行式表单 / 固定底栏；中性灰阶 + 唯一琥珀强调色，
-//! 红绿只给行情数值；行情条实时预览，底部只有「取消 / 保存设置」。
+//! 独立 OS 视口 860×620，schema 3 的 3 个页签（行情条 / 自选股 / 外观），
+//! 苹果玻璃拟态深蓝灰三层 + 系统蓝强调色，红绿只给行情数值。
+//! 第十九轮起设置窗为**普通层级**：不再置顶，打开期间把主行情窗从
+//! `AlwaysOnTop` 临时降为 `Normal`（否则置顶浮窗会盖住设置窗），关闭后恢复。
 //!
 //! draft（草稿）语义：取消 / ✕ 一律回滚，保存才校验 → 落盘 → 下发。
 //! 字段真源见 `ui/settings.spec.js`，令牌见 `ui/tokens.css`，
 //! 架构与迁移步骤见 `docs/UI_ARCHITECTURE.md`。
+//!
+//! # 主界面显隐
+//!
+//! 双击主行情窗（或右键「隐藏主界面」）→ `ViewportCommand::Visible(false)`。
+//! 恢复入口是任务栏行情条右键「显示主界面」；eframe 0.37 对不可见窗口有
+//! 100ms 保底逻辑循环，专门保证 `Visible(true)` 仍被消费，因此隐藏期间
+//! 行情条菜单不会失效。行情条被 `STOCK_APP_TASKBAR=0` 关闭时没有恢复入口，
+//! 双击退化为最小化，保证任务栏按钮始终能唤回主界面。判定见 [`hide_mode`]。
 //!
 //! 第十七轮：自选股页合并为「一个查询入口 + 一个有名称的列表」，见
 //! [`WatchlistView`] 与 `settings_watchlist_page`；候选名称由只读 `StockStore`
@@ -74,6 +83,31 @@ const UI_ERR_DIM: Color32 = Color32::from_rgb(58, 30, 34);
 // 行情数值仍按 A 股习惯：涨红跌绿，不跟随主题强调色。
 const UI_UP: Color32 = Color32::from_rgb(240, 84, 76);
 const UI_DOWN: Color32 = Color32::from_rgb(53, 178, 122);
+
+// ── 主界面显隐（第十九轮）──────────────────────────────────────────────
+
+/// 双击主行情窗后应采用的隐藏方式。放在纯函数里是为了离线锁死「绝不把
+/// 主界面藏到找不回来」这条不变量——见 `settings_tests::t24_*`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HideMode {
+    /// 真隐藏：任务栏行情条常驻，右键「显示主界面」是恢复入口。
+    Hidden,
+    /// 无行情条时的安全退化：最小化，系统任务栏按钮仍可唤回。
+    Minimized,
+    /// 已隐藏，本次双击不重复下发视口命令。
+    AlreadyHidden,
+}
+
+/// 只有存在常驻恢复入口时才允许真隐藏；否则一律退化为最小化。
+fn hide_mode(already_hidden: bool, taskbar_enabled: bool) -> HideMode {
+    if already_hidden {
+        HideMode::AlreadyHidden
+    } else if taskbar_enabled {
+        HideMode::Hidden
+    } else {
+        HideMode::Minimized
+    }
+}
 
 pub struct SharedCfg {
     pub codes: Mutex<Vec<String>>,
@@ -672,6 +706,9 @@ pub struct StockApp {
     settings_draft: Option<SettingsDraft>,
     /// 设置窗口打开期间主行情窗是否已降为普通层级（z 序切换状态锁）
     settings_z_lowered: bool,
+    /// 主界面是否处于「双击隐藏」状态。只记录 `Visible(false)` 路径；
+    /// 无行情条时退化为最小化，由系统任务栏恢复，不占用此状态。
+    main_hidden: bool,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
@@ -757,11 +794,50 @@ impl StockApp {
             settings_tab: SettingsTab::default(),
             settings_draft: None,
             settings_z_lowered: false,
+            main_hidden: false,
             last_size: Vec2::ZERO,
             last_resize: None,
             #[cfg(windows)]
             bar: taskbar::BarState::new(),
         }
+    }
+
+    /// 双击主界面 / 右键「隐藏主界面」共用入口。
+    ///
+    /// 真隐藏用 `Visible(false)`；eframe 0.37 在 Windows 上对不可见窗口
+    /// 仍以 100ms 节流运行 app logic（`INVISIBLE_WINDOW_REPAINT_INTERVAL`），
+    /// 专门保证后续 `Visible(true)` 能被消费，行情条菜单不会失效。
+    fn hide_main(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        let bar_enabled = crate::taskbar::enabled();
+        #[cfg(not(windows))]
+        let bar_enabled = false;
+
+        match hide_mode(self.main_hidden, bar_enabled) {
+            HideMode::AlreadyHidden => {}
+            HideMode::Hidden => {
+                self.main_hidden = true;
+                #[cfg(windows)]
+                crate::taskbar::set_main_hidden(true);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            HideMode::Minimized => {
+                // 不改 main_hidden：最小化由系统任务栏按钮恢复，egui 无需跟踪；
+                // 否则恢复后二次双击会被 AlreadyHidden 吞掉。
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
+    }
+
+    /// 行情条右键「显示主界面」→ 恢复并聚焦，幂等。
+    /// `Minimized(false)` 兼容「隐藏前恰好处于最小化」的边界，`Focus` 置前。
+    fn show_main(&mut self, ctx: &egui::Context) {
+        self.main_hidden = false;
+        #[cfg(windows)]
+        crate::taskbar::set_main_hidden(false);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
     fn drain(&mut self) {
@@ -1155,9 +1231,12 @@ fn settings_viewport_id() -> egui::ViewportId {
 }
 
 /// 设置窗口的独立 OS 视口：默认 860×620、最小 700×460、带系统标题栏与 ✕、
-/// 可缩放、置顶、激活。**必须显式 `with_transparent(false)`**：eframe 会
-/// 让子视口继承 ROOT 的 `transparent=true`（主行情窗是半透明浮窗），
-/// 不覆盖的话设置窗口也会变成半透明，后面窗口内容直接透上来。
+/// 可缩放、**普通层级**、激活。
+/// **必须显式 `with_transparent(false)`**：eframe 会让子视口继承 ROOT 的
+/// `transparent=true`（主行情窗是半透明浮窗），不覆盖的话设置窗口也会变成
+/// 半透明，后面窗口内容直接透上来。`window_level` 则不会被继承，因此这里
+/// 不给 `with_always_on_top()` 就是普通窗口；打开期间主行情窗会在 `ui()` 里
+/// 临时降为 `Normal`，否则置顶浮窗会盖住设置窗。
 /// `ViewportBuilder::patch()` 只在值变化时下发命令，每帧重复传同一 builder
 /// 不会把用户手动调整过的窗口尺寸拉回默认值。
 fn settings_viewport_builder() -> egui::ViewportBuilder {
@@ -1169,7 +1248,8 @@ fn settings_viewport_builder() -> egui::ViewportBuilder {
         .with_min_inner_size([700.0, 460.0])
         .with_resizable(true)
         .with_transparent(false)
-        .with_always_on_top()
+        // 第十九轮：用户要求设置窗不再置顶。切到别的程序时它会被正常遮住，
+        // 这是普通窗口该有的行为；不要再补任何 z 序抢救逻辑。
         .with_active(true)
 }
 
@@ -1390,11 +1470,17 @@ impl eframe::App for StockApp {
         }
         self.drain();
         let ctx = ui.ctx().clone();
+        // 行情条右键「显示主界面」：主窗口隐藏期间 eframe 仍以 100ms 节流驱动
+        // ROOT 的 app logic，这里照样能收到请求并下发 Visible(true) / Focus。
+        #[cfg(windows)]
+        if taskbar::enabled() && taskbar::take_show_main_request() {
+            self.show_main(&ctx);
+        }
         self.sync_window_size(&ctx);
 
-        // 设置窗口打开期间把主行情窗降为普通层级：两者同为 always_on_top 时，
-        // 309×218 的半透明浮窗会盖在设置窗口上。关闭设置后恢复置顶。
-        // 只在状态变化时下发命令，避免每帧刷 z 序。
+        // 设置窗口（第十九轮起为普通层级）打开期间，把 always_on_top 的主行情窗
+        // 临时降为 Normal，否则 309×218 的置顶浮窗会盖在设置窗上；
+        // 关闭设置后恢复置顶。只在状态变化时下发命令，避免每帧刷 z 序。
         if self.show_settings != self.settings_z_lowered {
             let level = if self.show_settings {
                 egui::WindowLevel::Normal
@@ -1491,7 +1577,7 @@ impl eframe::App for StockApp {
             );
         }
 
-        // 交互：拖拽移动窗口 + 右键菜单
+        // 交互：拖拽移动窗口 + 双击隐藏 + 右键菜单
         let resp = ui.interact(
             rect,
             ui.scope_id().with("main_root"),
@@ -1500,9 +1586,14 @@ impl eframe::App for StockApp {
         if resp.drag_started() {
             ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
+        let mut hide_requested = resp.double_clicked();
         resp.context_menu(|ui| {
             if ui.button("设置…").clicked() {
                 self.show_settings = true;
+                ui.close();
+            }
+            if ui.button("隐藏主界面（双击同效）").clicked() {
+                hide_requested = true;
                 ui.close();
             }
             ui.separator();
@@ -1510,6 +1601,9 @@ impl eframe::App for StockApp {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
+        if hide_requested {
+            self.hide_main(&ctx);
+        }
 
         // 草稿生命周期：窗口关闭时清理残留；打开且无草稿时从生效状态初始化。
         if !self.show_settings && self.settings_draft.is_some() {
@@ -2678,7 +2772,9 @@ mod settings_tests {
         // eframe 子视口会继承 ROOT 的 transparent=true，必须显式关掉
         assert_eq!(b.transparent, Some(false));
         assert_eq!(b.active, Some(true));
-        assert_eq!(b.window_level, Some(egui::WindowLevel::AlwaysOnTop));
+        // 第十九轮：设置窗改为普通层级。主行情窗仍是 always_on_top，
+        // 因此 ui() 在设置打开期间临时把 ROOT 降为 Normal，关闭后恢复。
+        assert_eq!(b.window_level, None);
         let size = b
             .inner_size
             .expect("必须显式给出初始尺寸，否则 eframe 用 800×600 缺省");
@@ -2686,6 +2782,19 @@ mod settings_tests {
         let min = b.min_inner_size.expect("必须给出最小可用尺寸");
         assert!(min.x >= 560.0 && min.y >= 420.0);
         assert_ne!(settings_viewport_id(), egui::ViewportId::ROOT);
+    }
+
+    // ── 第十九轮：主界面显隐不变量 ──
+
+    #[test]
+    fn t24_hide_mode_never_strands_the_main_window() {
+        // 有常驻行情条（右键「显示主界面」）才允许真隐藏；没有恢复入口时
+        // 一律退化为最小化，系统任务栏按钮仍能唤回，绝不把界面藏死。
+        assert_eq!(hide_mode(false, true), HideMode::Hidden);
+        assert_eq!(hide_mode(false, false), HideMode::Minimized);
+        // 已隐藏时重复双击不下发第二条 Visible(false)。
+        assert_eq!(hide_mode(true, true), HideMode::AlreadyHidden);
+        assert_eq!(hide_mode(true, false), HideMode::AlreadyHidden);
     }
 
     #[test]
