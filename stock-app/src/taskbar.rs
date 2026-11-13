@@ -668,8 +668,10 @@ const WS_EX_STATICEDGE: u32 = 0x0002_0000;
 const DWMWA_NCRENDERING_POLICY: u32 = 2;
 const DWMNCRP_DISABLED: u32 = 1;
 const DWMWA_BORDER_COLOR: u32 = 34;
-/// COLORREF 0x00BBGGRR，与第十二轮设置视口底色 #14171c 一致。
-const DWM_BORDER_DARK: u32 = 0x001C_1714;
+/// 让保留系统标题栏的视口跟随深色主题（Win10 1809+ / Win11）。
+const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+/// COLORREF 0x00BBGGRR，与第十八轮玻璃底 #10141C 一致。
+const DWM_BORDER_DARK: u32 = 0x001C_1410;
 const ROOT_TITLE: &str = "A股行情监控";
 const SETTINGS_TITLE: &str = "A 股行情监控设置";
 
@@ -864,6 +866,11 @@ pub fn tint_settings_border() {
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, 4);
         let pref = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, 4);
+        // 第十八轮：设置视口保留系统标题栏（要能拖动 / 关闭），默认却是浅色
+        // chrome，与深色玻璃内容区割裂。DWM 沉浸式深色模式让标题栏跟随变深，
+        // 不改 decorations、不碰第十一轮修好的无边框逻辑。不支持时返回非 0，无害。
+        let dark = 1u32;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
     }
     DONE.store(true, Ordering::Relaxed);
 }

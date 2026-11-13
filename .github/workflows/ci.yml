@@ -18,6 +18,17 @@ jobs:
           python-version: '3.11'
       - run: python scripts/check_contract.py
 
+  # 设计真源守卫：spec.js / spec.json / preview.html 三者必须一致，
+  # 且界面不得出现未接线控件或开发黑话。与本地 out/sync_ui_spec.bat 同源。
+  ui-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python out/sync_ui_spec.py --check
+
   test:
     runs-on: windows-latest
     steps:

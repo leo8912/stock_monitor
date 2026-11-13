@@ -108,10 +108,22 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
 | `watchlist.json` | 自选股列表（兼容旧版路径） |
 | `stocks.db` | 股票目录库，schema 与 stock_monitor 的 `stocks.db` 一致；由全市场快照自动填充，供设置窗口按代码/名称搜索 |
 
-设置窗口（主界面右键菜单 / 「设置…」）已按 Python 真源补全为 **3 个页签 + 底部系统行 + 确定/取消栏**：
-「自选股管理」（代码增删与校验、股票库搜索）、「显示设置」（字号、字体族、透明度、
-任务栏行情条 6 项）、「量化预警」（8 个非凭据配置位）。所有编辑先写草稿，点「确定」
-才落盘并下发；「取消」或右上角 ✕ 一律回滚，不写 `config.json`、不提交自选股。
+设置窗口（主界面右键菜单 / 「设置…」）是**独立 OS 视口**（860×620，最小 700×460）。
+第十八轮起采用**「苹果玻璃」拟态**：深蓝灰三层递进 + 系统蓝 `#0A84FF` 强调 +
+圆角半透明卡片 + 1px 冷光描边；系统标题栏由 DWM 深色模式跟随，红绿只给行情数值。
+页签按用户任务组织为「行情条 / 自选股 / 外观」（默认行情条），与设计真源
+`ui/settings.spec.js` schema 3 一致：
+
+- **行情条**：显示列开关（实心蓝底表示开启）、每页显示 / 切换间隔、两行实时预览；
+- **自选股**：单一查询入口（代码 / 名称 / 拼音），列表带名称与市场徽标，
+  支持上移下移、移除撤销、独立限高滚动；
+- **外观**：字号 / 不透明度 / 刷新间隔，主题与高级偏好默认折叠，关于区为简短状态行。
+
+量化 / 导出 / 推送参数只保留在 `config.json`，界面不提供无效开关，也不写免责长句。
+底部只有「取消 / 保存设置」；所有编辑先写草稿（`SettingsDraft`），点「保存设置」
+才校验 → 落盘 → 下发；「取消」或右上角 ✕ 一律回滚，不写 `config.json`、
+不提交自选股。交互式设计稿见 `ui/preview.html`，架构与迁移步骤见
+`docs/UI_ARCHITECTURE.md`，玻璃风能力边界见 `docs/GLASS_UI.md`。
 
 - **即时生效**：字号、透明度、刷新频率、任务栏 6 项、自选股。
 - **仅配置位 / 能力顺延**（界面已显式标注）：字体族（仅记录偏好，实际字体由
@@ -134,8 +146,13 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
   `msyhbd.ttc` / `simhei.ttf` / `Deng.ttf`，可用 `STOCK_APP_FONT` 环境变量覆盖
   （重启生效）。
 
-拼音 / 首字母搜索由启动期只读导入的 `stocks_base.db` 拼音表填充（`apply_pinyin`）；
-库缺失时静默降级为空，不阻断主界面。
+拼音 / 首字母搜索由启动期只读导入的 `stocks_base.db` 拼音表填充（`apply_pinyin`）。
+按 `AppConfig::resolve_pinyin_db_path()` 的候选链查找：
+**exe 同目录 `resources/stocks_base.db`（随分发目录自包含）** → exe 同目录 →
+`%LOCALAPPDATA%\stock-app\` → 旧开发机路径（仅兼容兜底）；
+也可用 `config.json` 的 `pinyin_db_path` 显式覆盖。库缺失时静默降级为空 Map
+（仅拼音搜索不可用，代码 / 名称搜索不受影响），不创建文件、不阻断主界面。
+`out/release.bat` 会把它一并放进 `resources/` 并记录 SHA-256。
 
 数据层接线关系：全市场快照 → `WorkerMsg::Catalog` → UI 线程 `StockStore::upsert_stocks`；
 暗盘连续天数由 `stock_core::consecutive_flow_index` 统一计算，

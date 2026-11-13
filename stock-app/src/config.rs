@@ -1,8 +1,10 @@
 //! 应用配置（对齐 stock_monitor 的 `%LOCALAPPDATA%/stock_monitor/config.json`）。
 //!
-//! 阶段 2 在既有 4 个参数之外扩展桌面最小可用集的配置位；字体/字号/窗口位置/
-//! 任务栏行情条开关等**仅落配置位**，UI 接线（`row_font()` / `with_position` / 托盘）
-//! 顺延到后续阶段，本轮**不得声称已生效**。
+//! 阶段 2 在既有 4 个参数之外扩展桌面最小可用集的配置位。下面「仅落配置位」
+//! 是**阶段 2 时点口径**，后续轮次已把字号 / 透明度 / 刷新频率 / 任务栏 6 项
+//! 真正接线到渲染（`app.rs` / `taskbar.rs`）。当前生效范围以
+//! `docs/DECISIONS_2026-11-11.md` §2 / §7 与设置界面标注为准：字体族、
+//! 开机启动、量化后台扫描、真实推送、系统托盘仍为「仅配置位」。
 //!
 //! 配置文件位置：`%LOCALAPPDATA%/stock-app/config.json`，与 `watchlist.json`
 //! 同目录。文件缺失或损坏时静默回退默认值，不覆盖用户文件。
@@ -15,9 +17,9 @@
 //! | `transparency` | `transparency` | 值 80 ↔ 86 差异继续记案，本轮维持 86 |
 //! | `window_pos` | `window_pos` | |
 //! | `auto_start` | `auto_start` | 仅配置位，本轮不写 `.lnk` |
-//! | `font_size` | `font_size` | 仅配置位，不接 `row_font()` |
-//! | `font_family` | `font_family` | 仅配置位 |
-//! | `taskbar_quote_enabled` | `taskbar_quote_enabled` | 6 个 `taskbar_*` 同名（前缀不可省） |
+//! | `font_size` | `font_size` | 已接线到 `row_font()`（阶段 5 后增量） |
+//! | `font_family` | `font_family` | 仅配置位（实际字体由 `STOCK_APP_FONT` 指定） |
+//! | `taskbar_quote_enabled` | `taskbar_quote_enabled` | 6 个 `taskbar_*` 同名（前缀不可省），均已接线到行情条 |
 //! | `taskbar_carousel_interval` | `taskbar_carousel_interval` | |
 //! | `taskbar_per_page` | `taskbar_per_page` | |
 //! | `taskbar_show_price` | `taskbar_show_price` | |
@@ -30,14 +32,42 @@
 //! （按裁决 Q5 不改路径）。
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 拼音源库内置默认路径（可通过 config.json 的 `pinyin_db_path` 覆盖）。
-/// 文件不存在即由 `stock_core::import_pinyin_from` 静默降级，因此在用户机器上
-/// 不会造成故障（只读打开，绝不创建文件）。
-pub const DEFAULT_PINYIN_DB: &str = r"D:\code\stock\stock_monitor\resources\stocks_base.db";
+/// 拼音源库文件名。分发时把它放到 exe 同目录的 `resources/` 下即可自包含；
+/// 缺失时 `stock_core::import_pinyin_from` 只读打开失败 → 静默降级为空 Map
+/// （拼音 / 首字母搜索不可用，代码 / 名称搜索不受影响），绝不创建文件、不阻断启动。
+/// 旧版硬编码的开发机绝对路径已降级为最后兜底，见 `LEGACY_PINYIN_DB` 常量。
+pub const PINYIN_DB_FILENAME: &str = "stocks_base.db";
+
+/// 旧版开发机绝对路径，仅作最后兼容兜底；新部署不依赖它。
+const LEGACY_PINYIN_DB: &str = r"D:\code\stock\stock_monitor\resources\stocks_base.db";
+
+/// 拼音源库候选路径（**纯函数**，两个根目录由调用方注入，可离线单测）。
+/// 数组顺序即优先级：随 exe 分发的 `resources/` → exe 同目录 → 用户数据目录
+/// → 旧开发机路径。把库放在第一项即可做到「拷走整个目录就能完整运行」。
+pub fn pinyin_db_candidates(exe_dir: &Path, data_dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![
+        exe_dir.join("resources").join(PINYIN_DB_FILENAME),
+        exe_dir.join(PINYIN_DB_FILENAME),
+        data_dir.join(PINYIN_DB_FILENAME),
+    ];
+    let legacy = PathBuf::from(LEGACY_PINYIN_DB);
+    if !out.contains(&legacy) {
+        out.push(legacy);
+    }
+    out
+}
+
+/// 取第一个实际存在的候选；全部缺失时返回首选路径，让只读导入静默降级。
+fn first_existing_pinyin_db(candidates: &[PathBuf]) -> PathBuf {
+    if let Some(found) = candidates.iter().find(|p| p.is_file()) {
+        return found.clone();
+    }
+    candidates.first().cloned().unwrap_or_default()
+}
 
 /// 与 `ConfigManager._get_default_config()` 对应的默认值子集（阶段 2 扩展）。
 ///
@@ -236,12 +266,26 @@ impl AppConfig {
         self.window_pos = crate::window::encode_window_pos(pos);
     }
 
-    /// None 或空白串 → `DEFAULT_PINYIN_DB`；否则用户自定义路径。
+    /// 用户自定义路径优先；否则按 `pinyin_db_candidates` 顺序取第一个存在的库。
+    /// 全部缺失时返回「exe 同目录 `resources/`」这一首选路径（只读打开失败即静默降级），
+    /// 不再把开发机的 `D:\code\stock\...` 当成唯一默认值。
+    /// 这里只拼路径、不创建目录（`data_dir()` 有建目录副作用，故不在此调用）。
     pub fn resolve_pinyin_db_path(&self) -> PathBuf {
-        match self.pinyin_db_path.as_deref() {
-            Some(p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
-            _ => PathBuf::from(DEFAULT_PINYIN_DB),
+        if let Some(p) = self
+            .pinyin_db_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            return PathBuf::from(p);
         }
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
+        let user_dir = PathBuf::from(base).join("stock-app");
+        first_existing_pinyin_db(&pinyin_db_candidates(&exe_dir, &user_dir))
     }
 }
 
@@ -467,16 +511,59 @@ mod tests {
     #[test]
     fn resolve_pinyin_db_path_default_and_override() {
         let mut c = AppConfig::default();
-        assert_eq!(c.resolve_pinyin_db_path(), PathBuf::from(DEFAULT_PINYIN_DB));
+        // 无自定义路径时返回的是候选链里的一项，必以库文件名结尾，
+        // 且不再是「唯一硬编码开发机绝对路径」这种不可移植口径。
+        let default_path = c.resolve_pinyin_db_path();
+        assert_eq!(
+            default_path.file_name().and_then(|s| s.to_str()),
+            Some(PINYIN_DB_FILENAME)
+        );
 
         c.pinyin_db_path = Some("   ".to_string());
-        assert_eq!(c.resolve_pinyin_db_path(), PathBuf::from(DEFAULT_PINYIN_DB));
+        assert_eq!(c.resolve_pinyin_db_path(), default_path);
 
         c.pinyin_db_path = Some(r"D:\my\stocks.db".to_string());
         assert_eq!(
             c.resolve_pinyin_db_path(),
             PathBuf::from(r"D:\my\stocks.db")
         );
+    }
+
+    #[test]
+    fn pinyin_db_candidates_put_self_contained_resource_first() {
+        let exe = std::path::Path::new(r"C:\app\bin");
+        let data = std::path::Path::new(r"C:\Users\u\AppData\Local\stock-app");
+        let list = pinyin_db_candidates(exe, data);
+        assert_eq!(list.len(), 4);
+        assert_eq!(
+            list[0],
+            PathBuf::from(r"C:\app\bin\resources\stocks_base.db")
+        );
+        assert_eq!(list[1], PathBuf::from(r"C:\app\bin\stocks_base.db"));
+        assert_eq!(list[2], data.join(PINYIN_DB_FILENAME));
+        assert_eq!(list[3], PathBuf::from(LEGACY_PINYIN_DB));
+    }
+
+    #[test]
+    fn first_existing_pinyin_db_prefers_existing_then_falls_back() {
+        // 纯函数 + 临时目录：验证「存在优先 / 全缺失回退首选 / 顺序即优先级」。
+        let dir = std::env::temp_dir().join(format!(
+            "stock_app_pinyin_{}_{}",
+            std::process::id(),
+            PINYIN_DB_FILENAME.len()
+        ));
+        let _ = std::fs::remove_dir_all(&dir); // 清掉上次异常退出留下的残留
+        let _ = std::fs::create_dir_all(dir.join("resources"));
+        let list = vec![
+            dir.join("resources").join(PINYIN_DB_FILENAME),
+            dir.join(PINYIN_DB_FILENAME),
+        ];
+        assert_eq!(first_existing_pinyin_db(&list), list[0]);
+        std::fs::write(&list[1], b"x").unwrap();
+        assert_eq!(first_existing_pinyin_db(&list), list[1]);
+        std::fs::write(&list[0], b"x").unwrap();
+        assert_eq!(first_existing_pinyin_db(&list), list[0]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -320,6 +320,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if cli.action == CliAction::Help {
         print!("{HELP_TEXT}");
+        // 交付侧识别：编译期 crate 版本。精确构建号 / SHA-256 / commit 由
+        // out/dist/version.json 提供（release.bat 生成，verify_release.bat 校验）。
+        // 这里只加一行说明，不新增 CliAction 变体、不改动 13 个动作的顺序。
+        println!("版本: {}（本地构建，未发布）", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
 
@@ -333,6 +337,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.action {
         CliAction::Help => {
             print!("{HELP_TEXT}");
+            println!("版本: {}（本地构建，未发布）", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         CliAction::Once | CliAction::Stats => {

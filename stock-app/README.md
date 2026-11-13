@@ -9,17 +9,21 @@
 
 ## 职责
 
-- GUI：真实行情表格、涨跌着色、定时刷新；设置窗口为 3 个页签（自选股管理 /
-  显示设置 / 量化预警），采用草稿语义（取消回滚、保存才落盘）。第十四轮起为
-  **「交易终端 · 单色仪表」**设计：中性灰阶 + 唯一琥珀强调色、顶栏 / 左侧导航 /
-  细线分区的行式表单 / 固定底栏；「显示设置」提供**行情条实时预览**（按当前勾选
-  即时查看列组合，涨红跌绿）；未启用能力默认折叠，界面不再摆 disabled 假按钮。
+- GUI：真实行情表格、涨跌着色、定时刷新；设置窗口采用草稿语义（取消回滚、
+  保存才落盘）。第十八轮起为 **「苹果玻璃」拟态**：深蓝灰分层 + 系统蓝
+  `#0A84FF`、圆角半透明卡片与 1px 冷光边，DWM 深色标题栏；3 个页签按用户
+  任务组织为**行情条（默认）/ 自选股 / 外观**，与 `../ui/settings.spec.js`
+  schema 3 一致。「行情条」页按当前勾选即时预览两行列组合（涨红跌绿），
+  列芯片用实心蓝底表示开启；「自选股」页为**一个查询入口**（代码 / 名称 /
+  拼音通用），列表显示名称与市场徽标，支持撤销移除、调整顺序、独立滚动，
+  交互契约见 `watchlist_ux`；「外观」页放主窗口字号 / 不透明度 / 刷新间隔。
+  量化 / 导出 / 推送参数只留在 `config.json`，界面不摆无效开关。
   **设置窗口是独立 OS 视口**（默认 860×620、最小 700×460、带系统标题栏
   与 ✕），不再画在 309×218 的主行情窗内；双击 GUI 启动不残留后台控制台窗口，
   而所有 CLI 动作仍保留 stdout。
 - 配置：`AppConfig`（31 字段，含 `#[serde(default)]` 向后兼容）落盘到
   `%LOCALAPPDATA%\stock-app\config.json`。字号 / 透明度 / 刷新频率 /
-  任务栏 6 项在「确定」后即时生效；字体族（实际字体由 `STOCK_APP_FONT` 指定）、
+  任务栏 6 项在「保存设置」后即时生效；字体族（实际字体由 `STOCK_APP_FONT` 指定）、
   开机启动、量化扫描 / 复盘 / 推送、收盘导出 **仍是仅配置位**，界面显式标注，
   详见 `../docs/DECISIONS_2026-11-11.md` §7 / §10。
 - 无界面 CLI：一次性取数、暗盘统计、三套导出产物、推送 dry-run、量化预警扫描 / 对拍。
@@ -29,7 +33,7 @@
   `taskbar_quote_enabled` 默认 `true`；第十三轮起 `taskbar_show_dark_flow`
   默认 `true`，此前整列从未绘出）。暗盘数据来自东财，默认 600s 刷新、
   失败 60s 重试，取最近可用交易日；指数行无暗盘数据、当日数据未生成时
-  显示 `--`。可在「设置 → 显示设置」调整各列开关。若同时运行 Python 版
+  显示 `--`。可在「设置 → 行情条」调整各列开关。若同时运行 Python 版
   `stock_monitor`，两条行情条会贴在任务栏同一位置而重叠，可用
   `STOCK_APP_TASKBAR=0` 关闭 Rust 这一条。
 
@@ -79,3 +83,24 @@ cargo run -p stock-app                        # GUI 实机（需要桌面会话�
 
 > `cargo test -p stock-app` 只跑纯逻辑单测，不启动窗口；GUI 渲染、托盘、拼音库
 > 端到端命中、收盘实盘触发等仍需实机观察，不计入本地离线门禁。
+
+## 交付与设计资产
+
+`--help` 末尾附加一行编译期 crate 版本；精确构建号 / SHA-256 / commit 由
+`out/dist/version.json` 提供，**不新增 `CliAction` 变体**（13 个动作的语义与顺序
+被阶段 5 对拍基准锁定）。
+
+| 双击入口 | 作用 |
+|---|---|
+| `out/rebuild_and_commit.bat` | 9 步门禁 → 覆盖 `out/dist/stock-app.exe` → 本地提交（不 push / 不 publish） |
+| `out/release.bat` | 生成 `version.json`（版本 / build / commit / size / SHA-256）+ 归档到 `out/releases/build-NNNN/` + 暂存拼音库 |
+| `out/update.bat <new.exe> [--sha256 HEX]` | 哈希校验 → 备份 → 替换 → `--help` 冒烟 → 失败自动回滚 → 成功后归档 |
+| `out/rollback.bat` | 从 `out/dist/stock-app.exe.bak` 恢复上一版 |
+| `out/verify_release.bat` | 重算哈希，核对 exe / version.json / 拼音库 |
+| `out/preview_ui.bat` | `STOCK_APP_OPEN_SETTINGS=1` 启动 → 自动截设置窗与行情条到 `out/ui/` |
+| `out/sync_ui_spec.bat` | 导出 `ui/settings.spec.json` 并跑 4 条 UI 架构守卫 |
+
+UI 单一真源是 `ui/settings.spec.js`，交互式设计稿是 `ui/preview.html`，
+视觉令牌是 `ui/tokens.css`；架构、设计提案与 Rust 渲染器迁移步骤见
+`../docs/UI_ARCHITECTURE.md`。以上脚本都在被 `.gitignore` 忽略的 `out/`，
+或只作为设计资产存在，**不随 exe 分发**。

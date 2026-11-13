@@ -1,15 +1,29 @@
 //! 主窗口复刻（egui 自绘），布局/配色/字号逐项对齐 stock_monitor 的 PyQt 主界面。
 //!
-//! 对齐依据（`scripts/dev/measure_main_window.py` 实测，DPR=1.5）：
+//! # 对齐依据
+//!
+//! `scripts/dev/measure_main_window.py` 实测（DPR=1.5）：
+//!
 //! - 窗口 309×218（7 行），无边框 + 置顶 + 半透明
 //! - 顶部 3px 涨跌家数条：红(上涨) - 灰(平盘) - 绿(下跌) 按家数比例分段
 //! - 行高 30px，无表头/网格/滚动条
 //! - 列宽：名称 90 / 价格 66 / 涨跌幅 70 / (封单 70) / 暗盘 78，另留 5px
 //! - 字体 13px 粗体，名称左对齐，其余右对齐
 //!
-//! 本轮（阶段 5 后增量）补全设置界面，对齐 Python 真源
-//! `stock_monitor/ui/dialogs/settings_dialog.py` 的编排结构：3 个页签 + 底部 P0
-//! 系统设置行 + 确定/取消栏；引入真正的 draft（草稿）语义，取消 / ✕ 一律回滚。
+//! # 设置界面
+//!
+//! 独立 OS 视口 860×620，3 个页签（自选股 / 显示设置 / 量化预警），
+//! 含顶栏 / 左侧导航 / 行式表单 / 固定底栏；中性灰阶 + 唯一琥珀强调色，
+//! 红绿只给行情数值；行情条实时预览，底部只有「取消 / 保存设置」。
+//!
+//! draft（草稿）语义：取消 / ✕ 一律回滚，保存才校验 → 落盘 → 下发。
+//! 字段真源见 `ui/settings.spec.js`，令牌见 `ui/tokens.css`，
+//! 架构与迁移步骤见 `docs/UI_ARCHITECTURE.md`。
+//!
+//! 第十七轮：自选股页合并为「一个查询入口 + 一个有名称的列表」，见
+//! [`WatchlistView`] 与 `settings_watchlist_page`；候选名称由只读 `StockStore`
+//! 解析，目录未就绪时仍允许按代码直接添加。
+//!
 //! 可测逻辑集中在 [`settings_logic`] 纯函数模块，离线单测见文件末 `settings_tests`。
 
 use std::collections::HashMap;
@@ -40,19 +54,24 @@ const BG_RGB: (u8, u8, u8) = (30, 30, 30);
 // 且每张卡片都带描边，实机糊成一团。现收敛为「中性灰阶 + 唯一琥珀强调色」：
 // 琥珀只用于选中态、开关、滑块与主按钮；红 / 绿只用于行情数值（A 股涨红跌绿）。
 // 只在设置视口的 Ui 上生效（style_mut 是 Ui 本地副本），主行情窗 / 行情条零改动。
-const UI_BG: Color32 = Color32::from_rgb(18, 21, 26);
-const UI_PANEL: Color32 = Color32::from_rgb(23, 27, 33);
-const UI_SURFACE: Color32 = Color32::from_rgb(12, 14, 18);
-const UI_LINE: Color32 = Color32::from_rgb(42, 48, 56);
-const UI_INPUT: Color32 = Color32::from_rgb(28, 32, 39);
-const UI_TEXT: Color32 = Color32::from_rgb(238, 241, 245);
-const UI_SUB: Color32 = Color32::from_rgb(201, 207, 216);
-const UI_MUTED: Color32 = Color32::from_rgb(138, 147, 160);
-const UI_FAINT: Color32 = Color32::from_rgb(92, 101, 114);
-const UI_ACCENT: Color32 = Color32::from_rgb(232, 169, 74);
-const UI_ACCENT_DIM: Color32 = Color32::from_rgb(34, 30, 23);
-const UI_ERR: Color32 = Color32::from_rgb(240, 84, 76);
-const UI_ERR_DIM: Color32 = Color32::from_rgb(52, 26, 26);
+// 玻璃拟态（第十八轮）：冷蓝灰三层递进 —— 底 / 面板 / 半透明卡片，
+// 1px 冷光描边模拟玻璃边缘高光，唯一强调色为系统蓝 #0A84FF。
+// 这组常量只在设置窗口的绘制函数里引用（主行情窗 / 行情条有自己的色板），
+// 因此可以安全地整体换肤而不影响红涨绿跌的数值语义。
+const UI_BG: Color32 = Color32::from_rgb(16, 20, 28);
+const UI_PANEL: Color32 = Color32::from_rgb(22, 27, 38);
+const UI_SURFACE: Color32 = Color32::from_rgb(28, 34, 47);
+const UI_LINE: Color32 = Color32::from_rgb(58, 70, 92);
+const UI_INPUT: Color32 = Color32::from_rgb(33, 40, 55);
+const UI_TEXT: Color32 = Color32::from_rgb(242, 246, 252);
+const UI_SUB: Color32 = Color32::from_rgb(198, 208, 224);
+const UI_MUTED: Color32 = Color32::from_rgb(142, 155, 176);
+const UI_FAINT: Color32 = Color32::from_rgb(100, 112, 132);
+const UI_ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
+const UI_ACCENT_DIM: Color32 = Color32::from_rgb(18, 42, 72);
+const UI_ERR: Color32 = Color32::from_rgb(255, 105, 97);
+const UI_ERR_DIM: Color32 = Color32::from_rgb(58, 30, 34);
+// 行情数值仍按 A 股习惯：涨红跌绿，不跟随主题强调色。
 const UI_UP: Color32 = Color32::from_rgb(240, 84, 76);
 const UI_DOWN: Color32 = Color32::from_rgb(53, 178, 122);
 
@@ -198,24 +217,26 @@ pub(crate) mod settings_logic {
     /// 3 个页签，顺序对齐真源 QTabWidget 的 P1 / P2 / P3。
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
     pub enum SettingsTab {
-        #[default]
         Watchlist,
+        /// 第十八轮：与 `ui/settings.spec.js` schema 3 对齐，默认落在最常用的行情条页。
+        #[default]
         Display,
-        Quant,
+        Appearance,
     }
 
     impl SettingsTab {
+        /// 顺序按用户任务，不按配置结构体：`ui/settings.spec.js` 的 tabs 顺序。
         pub const ALL: [SettingsTab; 3] = [
-            SettingsTab::Watchlist,
             SettingsTab::Display,
-            SettingsTab::Quant,
+            SettingsTab::Watchlist,
+            SettingsTab::Appearance,
         ];
 
         pub fn label(self) -> &'static str {
             match self {
-                SettingsTab::Watchlist => "自选股管理",
-                SettingsTab::Display => "显示设置",
-                SettingsTab::Quant => "量化预警",
+                SettingsTab::Display => "行情条",
+                SettingsTab::Watchlist => "自选股",
+                SettingsTab::Appearance => "外观",
             }
         }
     }
@@ -226,8 +247,16 @@ pub(crate) mod settings_logic {
     pub struct SettingsDraft {
         pub cfg: AppConfig,
         pub watchlist: Vec<String>,
-        pub new_code: String,
-        pub search_kw: String,
+        /// 第十七轮：代码 / 名称 / 拼音共用这一个查询入口。
+        /// 旧版 `new_code` + `search_kw` 两个输入框语义重叠，已合并。
+        pub query: String,
+        /// 添加区的行内错误，与 `error`（配置校验）分开：改输入即清，
+        /// 不会串到其它页签，也不会在页面顶部飘一条离控件很远的红字。
+        pub inline_error: Option<String>,
+        /// 添加成功的一行轻提示（含股票名称），不进全局错误区。
+        pub notice: Option<String>,
+        /// 最近一次移除，供「撤销」按原索引插回。
+        pub undo_remove: Option<UndoRemove>,
         /// 底部 P0「刷新频率」文本输入缓冲（确定时校验 1..=60）
         pub refresh_text: String,
         /// 量化页「复盘时刻」逗号分隔文本缓冲
@@ -256,8 +285,10 @@ pub(crate) mod settings_logic {
         SettingsDraft {
             cfg: cfg.clone(),
             watchlist: watchlist.to_vec(),
-            new_code: String::new(),
-            search_kw: String::new(),
+            query: String::new(),
+            inline_error: None,
+            notice: None,
+            undo_remove: None,
             refresh_text: cfg.refresh_secs.to_string(),
             report_times_text: cfg.daily_report_times.join(","),
             error: None,
@@ -279,9 +310,9 @@ pub(crate) mod settings_logic {
 
     /// 草稿自选股添加：格式校验 + 去重。成功返回规范化代码。
     pub fn add_watchlist_code(list: &mut Vec<String>, raw: &str) -> Result<String, String> {
-        let code = normalize_code(raw).ok_or_else(|| "代码格式不对".to_string())?;
+        let code = normalize_code(raw).ok_or_else(|| "代码不对，检查后重试".to_string())?;
         if list.contains(&code) {
-            return Err("已在列表中".to_string());
+            return Err("已在自选中".to_string());
         }
         list.push(code.clone());
         Ok(code)
@@ -295,6 +326,40 @@ pub(crate) mod settings_logic {
         } else {
             false
         }
+    }
+
+    /// 精确代码候选：输入能被规范化时返回 `(规范化代码, 是否已在列表)`。
+    /// 「600519」→ `("sh600519", false)`；名称 / 拼音返回 None，交给目录搜索。
+    /// 抽成纯函数是为让「回车能否直接添加」这条规则可离线断言。
+    pub fn direct_add_candidate(raw: &str, list: &[String]) -> Option<(String, bool)> {
+        let code = normalize_code(raw)?;
+        let added = list.contains(&code);
+        Some((code, added))
+    }
+
+    /// 撤销一次移除：按原索引插回（索引越界时钳到末尾）。
+    /// 已存在同代码时返回 false，避免撤销重复插入。
+    pub fn undo_watchlist_remove(list: &mut Vec<String>, undo: &UndoRemove) -> bool {
+        if list.contains(&undo.code) {
+            return false;
+        }
+        let at = undo.index.min(list.len());
+        list.insert(at, undo.code.clone());
+        true
+    }
+
+    /// 上移 / 下移一位（行情条按列表顺序轮播，顺序对用户有意义）。
+    /// `delta` 只接受 ±1；越界返回 false 且不改动列表。
+    pub fn move_watchlist_code(list: &mut [String], index: usize, delta: isize) -> bool {
+        if delta.abs() != 1 || index >= list.len() {
+            return false;
+        }
+        let target = index as isize + delta;
+        if target < 0 || target as usize >= list.len() {
+            return false;
+        }
+        list.swap(index, target as usize);
+        true
     }
 
     /// 逗号分隔 HH:MM 解析，复用 `stock_core::parse_report_time`。
@@ -446,6 +511,129 @@ pub(crate) mod settings_logic {
 
 use self::settings_logic::{SettingsDraft, SettingsTab};
 
+/// 一次可撤销的移除记录（保留原索引，撤销时插回原位）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct UndoRemove {
+    pub index: usize,
+    pub code: String,
+    pub display: String,
+}
+
+/// 自选股页每帧的只读视图。在 `update()` 的 UI 闭包外算好，避免同时
+/// 借用只读 `StockStore` 与 `&mut self`；页面函数只消费它，不做 IO。
+#[derive(Debug, Default)]
+pub(crate) struct WatchlistView {
+    /// 草稿列表 `code → 名称`；目录里没有记录时不入表，UI 回落显示代码。
+    pub names: HashMap<String, String>,
+    /// 输入可被规范化成代码时的「直接添加」候选。
+    pub direct: Option<WatchlistDirect>,
+    /// 目录搜索命中（已过滤已在列表 / 与 direct 重复的代码）。
+    pub results: Vec<WatchlistHit>,
+    /// 目录是否已有数据：区分「没匹配」与「目录还没准备好」。
+    /// 取自启动期缓存而非每帧查库。
+    pub catalog_ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WatchlistDirect {
+    pub code: String,
+    pub name: Option<String>,
+    pub added: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WatchlistHit {
+    pub code: String,
+    pub name: String,
+    pub market: &'static str,
+}
+
+/// 市场徽标：纯前缀判断，目录缺失时也能显示，零依赖且可离线断言。
+fn market_badge(code: &str) -> &'static str {
+    if code.starts_with("hk") {
+        "港"
+    } else if code.starts_with("sh000") || code.starts_with("sz399") {
+        "指数"
+    } else if code.starts_with("sh") {
+        "沪"
+    } else if code.starts_with("sz") {
+        "深"
+    } else if code.starts_with("bj") {
+        "京"
+    } else {
+        "A"
+    }
+}
+
+/// 构造自选股页的只读视图。`store` 为 None 或目录为空时仍支持按代码直接添加。
+fn build_watchlist_view(
+    store: Option<&StockStore>,
+    draft: Option<&SettingsDraft>,
+    catalog_names: &HashMap<String, String>,
+) -> WatchlistView {
+    let Some(d) = draft else {
+        return WatchlistView::default();
+    };
+    let mut view = WatchlistView {
+        catalog_ready: !catalog_names.is_empty(),
+        ..Default::default()
+    };
+
+    // 名称一律取自启动期缓存，零逐帧 SQLite 查询；缓存没有就回落显示代码。
+    for code in &d.watchlist {
+        if let Some(name) = catalog_names.get(code) {
+            view.names.insert(code.clone(), name.clone());
+        }
+    }
+
+    let query = d.query.trim();
+    if query.is_empty() {
+        return view;
+    }
+
+    if let Some((code, added)) = settings_logic::direct_add_candidate(query, &d.watchlist) {
+        let name = catalog_names.get(&code).cloned();
+        view.direct = Some(WatchlistDirect { code, name, added });
+    }
+
+    if let Some(rows) = store.and_then(|s| s.search(query, 5).ok()) {
+        for r in rows {
+            if d.watchlist.contains(&r.code) {
+                continue;
+            }
+            if view.direct.as_ref().map(|x| x.code.as_str()) == Some(r.code.as_str()) {
+                continue;
+            }
+            if view.results.iter().any(|h| h.code == r.code) {
+                continue;
+            }
+            view.results.push(WatchlistHit {
+                market: market_badge(&r.code),
+                code: r.code,
+                name: r.name,
+            });
+        }
+    }
+    view
+}
+
+/// 添加动作的唯一收口：成功给轻提示并清空输入，失败只写行内错误。
+/// 三个入口（按钮 / 回车 / 候选行）都走这里，行为不会分叉。
+fn watchlist_try_add(d: &mut SettingsDraft, code: &str, display: &str) {
+    match settings_logic::add_watchlist_code(&mut d.watchlist, code) {
+        Ok(_) => {
+            d.notice = Some(format!("已添加 {display}"));
+            d.inline_error = None;
+            d.query.clear();
+            d.undo_remove = None;
+        }
+        Err(e) => {
+            d.notice = None;
+            d.inline_error = Some(e);
+        }
+    }
+}
+
 /// 设置窗口底部按钮栏的动作（在 UI 闭包里收集，闭包外执行副作用）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SettingsAction {
@@ -463,6 +651,9 @@ pub struct StockApp {
     /// 阶段 2：启动期一次性只读导入的拼音表（code → pinyin/abbr）。
     /// 库不存在 / 打不开时静默降级为空 Map，主界面零影响。
     pinyin_map: stock_core::PinyinMap,
+    /// 股票目录 `code → 名称` 缓存：启动时从库里一次性装入，Catalog 消息
+    /// 增量更新。设置页每帧要显示自选股名称，避免逐只做 SQLite 查询。
+    catalog_names: HashMap<String, String>,
 
     rows: Vec<Row>,
     has_seal: bool,
@@ -526,6 +717,14 @@ impl StockApp {
             }
         };
 
+        // 启动期一次性装入 code → 名称；Catalog 到达时再增量更新。
+        // 设置页每帧都要给自选股标名字，不能逐只查库。
+        let catalog_names: HashMap<String, String> = store
+            .as_ref()
+            .and_then(|s| s.all().ok())
+            .map(|rows| rows.into_iter().map(|r| (r.code, r.name)).collect())
+            .unwrap_or_default();
+
         // 阶段 2：只读导入现成拼音库，只在启动期调用一次并缓存到 self.pinyin_map。
         // 失败静默降级为空 Map，不阻断主界面；真正的填充在 drain() 的 Catalog 分支。
         let pinyin_map = stock_core::import_pinyin_from(app_cfg.resolve_pinyin_db_path());
@@ -541,6 +740,7 @@ impl StockApp {
             app_cfg: app_cfg.clone(),
             store,
             pinyin_map,
+            catalog_names,
             rows: Vec::new(),
             has_seal: false,
             breadth: Breadth::default(),
@@ -581,6 +781,9 @@ impl StockApp {
                     // 阶段 2：在 upsert_stocks 之前按 code 填充 pinyin/abbr
                     // （未命中的新股走轻量降级规则）；返回值仅为填充计数，有意忽略。
                     let _ = stock_core::apply_pinyin(&mut records, &self.pinyin_map);
+                    for r in &records {
+                        self.catalog_names.insert(r.code.clone(), r.name.clone());
+                    }
                     // SQLite 连接只在 UI 线程持有，避免跨线程同步开销
                     let result = self.store.as_ref().map(|s| s.upsert_stocks(&records));
                     if let Some(Err(e)) = result {
@@ -756,7 +959,7 @@ impl StockApp {
     fn draw_settings(
         &mut self,
         ui: &mut egui::Ui,
-        search_results: &[(String, String)],
+        watchlist_view: &WatchlistView,
     ) -> SettingsAction {
         settings_apply_theme(ui);
         ui.set_min_width(420.0);
@@ -805,7 +1008,7 @@ impl StockApp {
                     ui.label(RichText::new("/").size(13.0).color(UI_LINE));
                     ui.label(RichText::new("A 股行情监控").size(11.0).color(UI_FAINT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("草稿 · 未保存").size(11.0).color(UI_ACCENT));
+                        ui.label(RichText::new("未保存").size(11.0).color(UI_ACCENT));
                     });
                 });
             });
@@ -880,7 +1083,11 @@ impl StockApp {
                 }
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
                     ui.add_space(4.0);
-                    ui.label(RichText::new("v0.1.0").size(11.0).color(UI_FAINT));
+                    ui.horizontal(|ui| {
+                        // 与导航文字左边缘（rect.left()+18）对齐，别贴着窗口边。
+                        ui.add_space(18.0);
+                        ui.label(RichText::new("v0.1.0").size(11.0).color(UI_FAINT));
+                    });
                 });
             });
 
@@ -904,7 +1111,7 @@ impl StockApp {
                         );
                         ui.add_space(3.0);
                         ui.label(
-                            RichText::new("改动先留在草稿，点「保存设置」后写入")
+                            RichText::new("保存后生效，关闭窗口即放弃修改")
                                 .size(11.0)
                                 .color(UI_FAINT),
                         );
@@ -925,10 +1132,10 @@ impl StockApp {
                         }
                         match tab {
                             SettingsTab::Watchlist => {
-                                settings_watchlist_page(ui, &mut draft, search_results)
+                                settings_watchlist_page(ui, &mut draft, watchlist_view)
                             }
                             SettingsTab::Display => settings_display_page(ui, &mut draft),
-                            SettingsTab::Quant => settings_quant_page(ui, &mut draft),
+                            SettingsTab::Appearance => settings_appearance_page(ui, &mut draft),
                         }
                         ui.add_space(10.0);
                     });
@@ -973,14 +1180,26 @@ fn settings_viewport_builder() -> egui::ViewportBuilder {
 fn settings_apply_theme(ui: &mut egui::Ui) {
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
     ui.style_mut().spacing.item_spacing = Vec2::new(10.0, 7.0);
-    ui.style_mut().spacing.button_padding = Vec2::new(10.0, 5.0);
+    // 第十八轮：10px 的左/右 padding 会把 38px 的行内按钮挤到只剩 18px，
+    // 两个中文字（上移 / 下移 / 移除）会折成竖排 —— 实机截图发现的真 bug。
+    // 收紧到 7px，并给控件加 1px 冷光描边，兼作玻璃边缘高光。
+    ui.style_mut().spacing.button_padding = Vec2::new(7.0, 4.0);
+    // 默认 floating 滚动样式用 fg_stroke.color（近白）画 handle，在深色玻璃面上
+    // 会变成一条刺眼的白色粗条。solid 样式改用 bg_fill，并独占宽度不浮在内容上。
+    ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
     let v = &mut ui.style_mut().visuals;
+    // TextEdit / 行内代码 / 滚动条轨道都取 extreme_bg_color；默认是近黑
+    // from_gray(10)，会与蓝灰卡片割裂成一块纯黑。统一到窗口底色即"凹陷"感。
+    v.extreme_bg_color = UI_BG;
+    v.code_bg_color = UI_BG;
     v.widgets.inactive.weak_bg_fill = UI_INPUT;
     v.widgets.inactive.bg_fill = UI_INPUT;
-    v.widgets.inactive.corner_radius = CornerRadius::same(5);
-    v.widgets.hovered.corner_radius = CornerRadius::same(5);
-    v.widgets.active.corner_radius = CornerRadius::same(5);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(5);
+    v.widgets.inactive.corner_radius = CornerRadius::same(7);
+    v.widgets.hovered.corner_radius = CornerRadius::same(7);
+    v.widgets.active.corner_radius = CornerRadius::same(7);
+    v.widgets.noninteractive.corner_radius = CornerRadius::same(7);
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, UI_LINE);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, UI_ACCENT);
     v.widgets.inactive.fg_stroke.color = UI_TEXT;
     v.widgets.noninteractive.fg_stroke.color = UI_TEXT;
     v.widgets.active.bg_fill = UI_ACCENT;
@@ -1081,10 +1300,11 @@ fn settings_switch(ui: &mut egui::Ui, on: &mut bool) {
     ));
 }
 
-/// 可勾选的显示列：选中 = 琥珀描边 + 琥珀字，未选中 = 灰。
+/// 可勾选的显示列：选中 = 实心蓝底白字，未选中 = 灰边灰字。
+/// 第十八轮：旧版选中态只用描边，三个都开启时与未选态几乎看不出差别。
 fn settings_chip(ui: &mut egui::Ui, label: &str, on: &mut bool) {
     let (fg, bg, stroke) = if *on {
-        (UI_ACCENT, UI_ACCENT_DIM, Stroke::new(1.0, UI_ACCENT))
+        (Color32::WHITE, UI_ACCENT, Stroke::NONE)
     } else {
         (UI_MUTED, Color32::TRANSPARENT, Stroke::new(1.0, UI_LINE))
     };
@@ -1300,25 +1520,16 @@ impl eframe::App for StockApp {
             self.settings_tab = SettingsTab::default();
         }
 
-        // 搜索结果在 UI 闭包外算好：避免在闭包里同时借用只读 store 与 &mut self。
-        let search_kw: String = if self.show_settings {
-            self.settings_draft
-                .as_ref()
-                .map(|d| d.search_kw.trim().to_string())
-                .unwrap_or_default()
+        // 自选股页的只读视图在 UI 闭包外算好：避免在闭包里同时借用只读
+        // store 与 &mut self；代码 → 名称解析每帧只在这里做一轮。
+        let watchlist_view = if self.show_settings {
+            build_watchlist_view(
+                self.store.as_ref(),
+                self.settings_draft.as_ref(),
+                &self.catalog_names,
+            )
         } else {
-            String::new()
-        };
-        let search_results: Vec<(String, String)> = if search_kw.is_empty() {
-            Vec::new()
-        } else {
-            self.store
-                .as_ref()
-                .and_then(|s| s.search(&search_kw, 8).ok())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|r| (r.code, r.name))
-                .collect()
+            WatchlistView::default()
         };
 
         if self.show_settings {
@@ -1342,7 +1553,7 @@ impl eframe::App for StockApp {
                     egui::CentralPanel::default()
                         .frame(Frame::new().fill(UI_BG))
                         .show(settings_ui, |panel_ui| {
-                            action = self.draw_settings(panel_ui, &search_results);
+                            action = self.draw_settings(panel_ui, &watchlist_view);
                         });
                 },
             );
@@ -1373,157 +1584,319 @@ impl eframe::App for StockApp {
 
 // ── 设置窗口各页（只绑草稿，不触碰 self.app_cfg / self.watchlist）────────
 
-/// P1 自选股管理：列表 / 添加 / 搜索，三段细线分区，无卡片壳。
-fn settings_watchlist_page(
-    ui: &mut egui::Ui,
-    d: &mut SettingsDraft,
-    search_results: &[(String, String)],
-) {
-    settings_section(ui, "自选股列表");
-    settings_hint(
-        ui,
-        &format!("共 {} 只 · 取消或关闭窗口自动回滚", d.watchlist.len()),
-    );
-    if d.watchlist.is_empty() {
-        settings_hint(ui, "暂无自选股，可在下方添加");
-    }
-    let mut remove: Option<usize> = None;
-    for (i, code) in d.watchlist.iter().enumerate() {
+/// 自选股页：一个查询入口 + 一个有名称的列表。
+///
+/// 第十七轮重做。旧版把「添加代码」「搜索并添加」拆成两个输入框、两条提交
+/// 路径，列表只显示裸代码且不能滚动，点了已存在的候选还会在页面顶部飘一条
+/// 离控件很远的红字。现在：
+/// - 输入只绑 `d.query`，代码 / 名称 / 拼音走同一条路径；
+/// - 候选来自只读 [`WatchlistView`]，已存在的代码不渲染成可点按钮；
+/// - 行内错误 / 轻提示 / 撤销 / 上下移只作用于草稿，不串页、不写盘。
+fn settings_watchlist_page(ui: &mut egui::Ui, d: &mut SettingsDraft, view: &WatchlistView) {
+    settings_section(ui, "添加股票");
+    wl_frame().show(ui, |ui| {
+        let mut submit = false;
         ui.horizontal(|ui| {
-            ui.add_sized(
-                Vec2::new(28.0, 22.0),
-                egui::Label::new(
-                    RichText::new(format!("{:02}", i + 1))
-                        .size(11.0)
-                        .color(UI_FAINT),
-                ),
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut d.query)
+                    .hint_text("代码 / 名称 / 拼音，如 600519 或 茅台")
+                    .desired_width(300.0),
             );
-            ui.add_sized(
-                Vec2::new(160.0, 22.0),
-                egui::Label::new(RichText::new(code.as_str()).size(12.0).color(UI_TEXT)),
+            if resp.changed() {
+                d.inline_error = None;
+                d.notice = None;
+            }
+            // egui 单行输入框按 Enter 会释放焦点，与既有实现保持同一判定。
+            submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let add = egui::Button::new(RichText::new("添加").size(12.0).strong().color(UI_BG))
+                .fill(UI_ACCENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(6));
+            if ui.add_sized(Vec2::new(72.0, 26.0), add).clicked() {
+                submit = true;
+            }
+        });
+        if submit {
+            watchlist_submit(d, view);
+        }
+        settings_hint(ui, "回车添加精确代码，或点选下方结果");
+        if let Some(msg) = d.inline_error.as_deref() {
+            ui.label(RichText::new(msg).size(11.5).color(UI_ERR));
+        } else if let Some(msg) = d.notice.as_deref() {
+            ui.label(RichText::new(msg).size(11.5).color(UI_ACCENT));
+        }
+    });
+
+    if !d.query.trim().is_empty() {
+        ui.add_space(8.0);
+        let mut picked: Option<(String, String)> = None;
+        if let Some(x) = view.direct.as_ref() {
+            let hit = wl_hit_row(
+                ui,
+                x.name.as_deref().unwrap_or(x.code.as_str()),
+                &x.code,
+                market_badge(&x.code),
+                x.added,
             );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                // CJK 字体不含 U+2715「✕」，保持纯中文避免空心方块。
-                let del = egui::Button::new(RichText::new("删除").size(11.0).color(UI_ERR))
-                    .fill(Color32::TRANSPARENT)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(4));
-                if ui.add_sized(Vec2::new(44.0, 22.0), del).clicked() {
+            if hit.is_some() {
+                picked = hit;
+            }
+            ui.add_space(4.0);
+        }
+        for row in &view.results {
+            let hit = wl_hit_row(ui, &row.name, &row.code, row.market, false);
+            if hit.is_some() {
+                picked = hit;
+            }
+            ui.add_space(4.0);
+        }
+        if let Some((code, name)) = picked {
+            watchlist_try_add(d, &code, &name);
+        }
+        if view.direct.is_none() && view.results.is_empty() {
+            let msg = if view.catalog_ready {
+                "没找到，试试完整代码或名称"
+            } else {
+                "目录准备中，可输入 6 位代码直接添加"
+            };
+            settings_hint(ui, msg);
+        }
+    }
+
+    settings_section(ui, &format!("我的自选 · {} 只", d.watchlist.len()));
+    let mut remove: Option<usize> = None;
+    let mut shift: Option<(usize, isize)> = None;
+    egui::ScrollArea::vertical()
+        // 第十八轮：176 只能容纳 2.7 行，第三行被容器边缘横切一半。
+        // 行高收紧后 236 可完整显示 5 行，超出时滚动条才出现。
+        .max_height(236.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if d.watchlist.is_empty() {
+                settings_hint(ui, "还没有自选股，用上方搜索添加");
+                return;
+            }
+            for (i, code) in d.watchlist.iter().enumerate() {
+                let name = view
+                    .names
+                    .get(code)
+                    .map(String::as_str)
+                    .unwrap_or(code.as_str());
+                let (removed, delta) = wl_list_row(ui, i, name, code, market_badge(code));
+                if removed {
                     remove = Some(i);
                 }
+                if delta != 0 {
+                    shift = Some((i, delta));
+                }
+                ui.add_space(4.0);
+            }
+        });
+
+    let removed = remove.and_then(|i| d.watchlist.get(i).cloned().map(|code| (i, code)));
+    if let Some((i, code)) = removed {
+        let display = view
+            .names
+            .get(&code)
+            .cloned()
+            .unwrap_or_else(|| code.clone());
+        if settings_logic::remove_watchlist_code(&mut d.watchlist, i) {
+            d.undo_remove = Some(UndoRemove {
+                index: i,
+                code,
+                display,
+            });
+            d.inline_error = None;
+            d.notice = None;
+        }
+    }
+    if let Some((i, delta)) = shift {
+        let _ = settings_logic::move_watchlist_code(&mut d.watchlist, i, delta);
+        d.undo_remove = None;
+    }
+
+    if let Some(undo) = d.undo_remove.clone() {
+        ui.add_space(6.0);
+        wl_frame().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("已移除 {}", undo.display))
+                        .size(11.0)
+                        .color(UI_SUB),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = egui::Button::new(RichText::new("撤销").size(11.0).color(UI_ACCENT))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::new(1.0, UI_ACCENT))
+                        .corner_radius(CornerRadius::same(4));
+                    if ui.add_sized(Vec2::new(52.0, 20.0), b).clicked() {
+                        let _ = settings_logic::undo_watchlist_remove(&mut d.watchlist, &undo);
+                        d.undo_remove = None;
+                    }
+                });
             });
         });
     }
-    if let Some(i) = remove {
-        settings_logic::remove_watchlist_code(&mut d.watchlist, i);
-        d.error = None;
-    }
+}
 
-    settings_section(ui, "添加自选股");
-    ui.horizontal(|ui| {
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut d.new_code)
-                .hint_text("600519 / sz000559 / hk00700")
-                .desired_width(220.0),
-        );
-        let submit = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let add = egui::Button::new(RichText::new("添加").size(12.0).strong().color(UI_BG))
-            .fill(UI_ACCENT)
-            .stroke(Stroke::NONE)
-            .corner_radius(CornerRadius::same(5));
-        let clicked = ui.add_sized(Vec2::new(72.0, 24.0), add).clicked();
-        if submit || clicked {
-            match settings_logic::add_watchlist_code(&mut d.watchlist, &d.new_code) {
-                Ok(_) => {
-                    d.new_code.clear();
-                    d.error = None;
-                }
-                Err(e) => d.error = Some(e),
-            }
-        }
-        settings_hint(ui, "回车或点「添加」，自动规范化并去重");
-    });
+/// 自选股页的半透明圆角面：玻璃拟态的最小落地，只在本页生效，
+/// 主行情窗 / 行情条 / 其它两个页签零改动。
+fn wl_frame() -> Frame {
+    Frame::new()
+        .fill(UI_SURFACE)
+        .stroke(Stroke::new(1.0, UI_LINE))
+        .corner_radius(CornerRadius::same(14))
+        // 纵向 margin 从 10 收到 8：行高变紧凑后，滚动区能完整显示更多行，
+        // 不再出现「第三行被容器边缘横切一半」的视觉断层。
+        .inner_margin(Margin::symmetric(12, 8))
+}
 
-    settings_section(ui, "搜索并添加");
-    let _ = ui.add(
-        egui::TextEdit::singleline(&mut d.search_kw)
-            .hint_text("代码 / 名称 / 拼音 / 首字母，最多 8 条")
-            .desired_width(300.0),
+/// 市场徽标：自绘小圆角底 + 居中文字，不依赖 CJK 字体里的特殊符号。
+fn wl_badge(ui: &mut egui::Ui, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(30.0, 20.0), Sense::hover());
+    ui.painter().add(egui::Shape::rect_filled(
+        rect,
+        CornerRadius::same(5),
+        UI_INPUT,
+    ));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        FontId::new(10.0, FontFamily::Proportional),
+        UI_MUTED,
     );
-    if !d.search_kw.trim().is_empty() && search_results.is_empty() {
-        settings_hint(ui, "无匹配（首次启动需等一次全市场刷新建库）");
-    }
-    let mut add_from_search: Option<String> = None;
-    ui.horizontal_wrapped(|ui| {
-        for (code, name) in search_results {
-            let btn = egui::Button::new(
-                RichText::new(format!("{code}  {name}"))
-                    .size(11.5)
-                    .color(UI_SUB),
-            )
-            .fill(UI_INPUT)
-            .stroke(Stroke::new(1.0, UI_LINE))
-            .corner_radius(CornerRadius::same(5));
-            if ui.add(btn).clicked() {
-                add_from_search = Some(code.clone());
-            }
-        }
+}
+
+fn wl_text_button(ui: &mut egui::Ui, label: &str, color: Color32, width: f32) -> bool {
+    let b = egui::Button::new(RichText::new(label).size(11.0).color(color))
+        .fill(Color32::TRANSPARENT)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(6))
+        // 宁可轻微溢出也绝不折行：中文双字按钮一旦竖排，整行立刻显得廉价。
+        .wrap_mode(egui::TextWrapMode::Extend);
+    ui.add_sized(Vec2::new(width, 22.0), b).clicked()
+}
+
+/// 候选行：名称 + 代码 + 市场 + 「添加」；已存在的只显示状态，不给可点按钮。
+/// 返回被点选的 `(代码, 名称)`，由调用方统一收口到 `watchlist_try_add`。
+fn wl_hit_row(
+    ui: &mut egui::Ui,
+    name: &str,
+    code: &str,
+    market: &str,
+    added: bool,
+) -> Option<(String, String)> {
+    let mut picked = None;
+    wl_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            wl_badge(ui, market);
+            ui.add_space(4.0);
+            ui.label(RichText::new(name).size(12.5).color(UI_TEXT));
+            ui.label(RichText::new(code).size(10.5).color(UI_MUTED));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if added {
+                    ui.label(RichText::new("已在自选").size(11.0).color(UI_FAINT));
+                } else {
+                    let b = egui::Button::new(RichText::new("添加").size(11.0).color(UI_ACCENT))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::new(1.0, UI_ACCENT_DIM))
+                        .corner_radius(CornerRadius::same(5));
+                    if ui.add_sized(Vec2::new(52.0, 22.0), b).clicked() {
+                        picked = Some((code.to_string(), name.to_string()));
+                    }
+                }
+            });
+        });
     });
-    if let Some(code) = add_from_search {
-        match settings_logic::add_watchlist_code(&mut d.watchlist, &code) {
-            Ok(_) => d.error = None,
-            Err(e) => d.error = Some(e),
-        }
+    picked
+}
+
+/// 列表行：序号 + 名称 + 代码 + 市场 + 上移 / 下移 / 移除。
+/// 返回 `(是否移除, 位移)`，避免在 egui 闭包里同时借用草稿。
+fn wl_list_row(
+    ui: &mut egui::Ui,
+    index: usize,
+    name: &str,
+    code: &str,
+    market: &str,
+) -> (bool, isize) {
+    let mut removed = false;
+    let mut delta = 0isize;
+    wl_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                Vec2::new(22.0, 22.0),
+                egui::Label::new(
+                    RichText::new(format!("{:02}", index + 1))
+                        .size(10.5)
+                        .color(UI_FAINT),
+                ),
+            );
+            wl_badge(ui, market);
+            ui.add_space(4.0);
+            // 名称 / 代码固定占位，避免 Label 在 horizontal 布局里争夺剩余宽度，
+            // 把右侧三个操作按钮压到折行宽度。
+            ui.add_sized(
+                Vec2::new(96.0, 22.0),
+                egui::Label::new(RichText::new(name).size(12.5).color(UI_TEXT)),
+            );
+            ui.add_sized(
+                Vec2::new(86.0, 22.0),
+                egui::Label::new(RichText::new(code).size(10.5).color(UI_MUTED)),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // right_to_left：先放的靠右，视觉顺序为 上移 / 下移 / 移除。
+                if wl_text_button(ui, "移除", UI_ERR, 46.0) {
+                    removed = true;
+                }
+                if wl_text_button(ui, "下移", UI_MUTED, 46.0) {
+                    delta = 1;
+                }
+                if wl_text_button(ui, "上移", UI_MUTED, 46.0) {
+                    delta = -1;
+                }
+            });
+        });
+    });
+    (removed, delta)
+}
+
+/// 提交当前输入：只有精确代码可直接添加；名称 / 拼音必须从候选中点选，
+/// 避免「回车把匹配到的第一只加进去」这种意料外的结果。
+fn watchlist_submit(d: &mut SettingsDraft, view: &WatchlistView) {
+    let query = d.query.trim().to_string();
+    if query.is_empty() {
+        d.inline_error = Some("先输入代码或名称".to_string());
+        d.notice = None;
+        return;
     }
+    if let Some((code, added)) = settings_logic::direct_add_candidate(&query, &d.watchlist) {
+        if added {
+            d.inline_error = Some("已在自选中".to_string());
+            d.notice = None;
+        } else {
+            let display = view
+                .names
+                .get(&code)
+                .cloned()
+                .or_else(|| view.direct.as_ref().and_then(|x| x.name.clone()))
+                .unwrap_or_else(|| code.clone());
+            watchlist_try_add(d, &code, &display);
+        }
+        return;
+    }
+    d.inline_error = Some("从下方选一只，或输入完整代码".to_string());
+    d.notice = None;
 }
 
 /// P2 显示设置：只把**真正生效**的控件放在主区，假控件收进默认折叠区。
 fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
-    settings_section(ui, "窗口");
-    settings_field(ui, "字体大小", |ui| {
-        let w = ui.available_width();
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                Vec2::new((w - 62.0).max(140.0), 22.0),
-                egui::Slider::new(
-                    &mut d.cfg.font_size,
-                    settings_logic::MIN_FONT_SIZE..=settings_logic::MAX_FONT_SIZE,
-                )
-                .show_value(false),
-            );
-            ui.label(
-                RichText::new(format!("{} px", d.cfg.font_size))
-                    .size(11.5)
-                    .color(UI_TEXT),
-            );
-        });
-    });
-    settings_field(ui, "透明度", |ui| {
-        let w = ui.available_width();
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                Vec2::new((w - 62.0).max(140.0), 22.0),
-                egui::Slider::new(
-                    &mut d.cfg.transparency,
-                    settings_logic::MIN_TRANSPARENCY..=settings_logic::MAX_TRANSPARENCY,
-                )
-                .show_value(false),
-            );
-            ui.label(
-                RichText::new(format!("{} %", d.cfg.transparency))
-                    .size(11.5)
-                    .color(UI_TEXT),
-            );
-        });
-    });
-    settings_field(ui, "刷新频率", |ui| {
-        ui.add(egui::TextEdit::singleline(&mut d.refresh_text).desired_width(52.0));
-        settings_hint(ui, "秒 · 1-60，保存后即时生效");
-    });
-
-    settings_section(ui, "任务栏行情条");
+    // 第十八轮：本页只回答「任务栏显示什么、多久换一页」。
+    // 主窗口字号 / 不透明度 / 刷新间隔按 schema 3 移到「外观」页。
+    settings_section(ui, "显示内容");
     ui.horizontal(|ui| {
-        ui.label(RichText::new("显示行情数字").size(12.0).color(UI_SUB));
+        ui.label(RichText::new("显示行情").size(12.0).color(UI_SUB));
         settings_switch(ui, &mut d.cfg.taskbar_quote_enabled);
         settings_hint(ui, "关闭后只显示名称");
     });
@@ -1533,8 +1906,8 @@ fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
         settings_chip(ui, "涨跌幅", &mut d.cfg.taskbar_show_change);
         settings_chip(ui, "暗盘资金", &mut d.cfg.taskbar_show_dark_flow);
     });
-    ui.add_space(6.0);
-    settings_field(ui, "每页只数", |ui| {
+    settings_section(ui, "排列与切换");
+    settings_field(ui, "每页显示", |ui| {
         let w = ui.available_width();
         ui.horizontal(|ui| {
             ui.add_sized(
@@ -1552,7 +1925,7 @@ fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
             );
         });
     });
-    settings_field(ui, "轮播间隔", |ui| {
+    settings_field(ui, "切换间隔", |ui| {
         let w = ui.available_width();
         ui.horizontal(|ui| {
             ui.add_sized(
@@ -1573,127 +1946,96 @@ fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
 
     settings_section(ui, "实时预览");
     settings_bar_preview(ui, &d.cfg);
-    settings_hint(
-        ui,
-        "按当前勾选即时预览任务栏；暗盘取数完成前该列显示 --，指数行无暗盘数据。",
-    );
+    settings_hint(ui, "勾选上方开关，预览立即更新");
+}
 
-    // 未启用能力不再占主视觉：默认折叠，展开仍可编辑并保存，31 个配置位零删减。
-    ui.add_space(12.0);
-    egui::CollapsingHeader::new(
-        RichText::new("未启用能力 · 字体族 / 开机启动")
-            .size(11.5)
-            .color(UI_MUTED),
-    )
-    .default_open(false)
-    .show(ui, |ui| {
-        settings_hint(ui, "以下两项只写入配置，不接入渲染、不写启动项。");
-        settings_field(ui, "字体族", |ui| {
-            ui.add(egui::TextEdit::singleline(&mut d.cfg.font_family).desired_width(180.0));
-        });
+/// 外观页（第十八轮，对齐 `ui/settings.spec.js` schema 3 的 appearance）。
+/// 旧版第三页是「量化预警」：8 个滑块 + 4 个无效按钮铺满整页，还写着
+/// 「后台扫描 / 定时复盘尚未启用」这类开发黑话。现在：
+/// - 主窗口三个即时生效项从原「显示设置」页搬来；
+/// - 量化 / 导出 / 推送参数只保留在 config.json，本界面不提供开关；
+/// - 主题与偏好默认折叠；版本与能力状态用一行短状态呈现，不写免责长句。
+fn settings_appearance_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
+    settings_section(ui, "主窗口");
+    settings_field(ui, "字号", |ui| {
+        let w = ui.available_width();
         ui.horizontal(|ui| {
-            ui.checkbox(&mut d.cfg.auto_start, "开机启动");
-            settings_hint(ui, "仅记录偏好，不写注册表");
+            ui.add_sized(
+                Vec2::new((w - 62.0).max(140.0), 22.0),
+                egui::Slider::new(
+                    &mut d.cfg.font_size,
+                    settings_logic::MIN_FONT_SIZE..=settings_logic::MAX_FONT_SIZE,
+                )
+                .show_value(false),
+            );
+            ui.label(
+                RichText::new(format!("{} px", d.cfg.font_size))
+                    .size(11.5)
+                    .color(UI_TEXT),
+            );
         });
     });
-}
-
-/// P3 量化预警：默认只显示一句诚实状态，未启用参数收进折叠区。
-/// 旧版 8 个滑块 + 4 个点了没反应的 disabled 按钮铺满整页，是「功能不实际」
-/// 的主要来源；现全部保留可编辑性但不占主视觉。
-fn settings_quant_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
-    Frame::new()
-        .fill(UI_ACCENT_DIM)
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new("以下参数只写入配置文件，后台扫描 / 定时复盘 / 真实推送尚未启用")
-                    .size(12.0)
-                    .color(UI_ACCENT),
+    settings_field(ui, "不透明度", |ui| {
+        let w = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                Vec2::new((w - 62.0).max(140.0), 22.0),
+                egui::Slider::new(
+                    &mut d.cfg.transparency,
+                    settings_logic::MIN_TRANSPARENCY..=settings_logic::MAX_TRANSPARENCY,
+                )
+                .show_value(false),
             );
-            settings_hint(ui, "本界面不发起任何网络请求、导出或外发动作。");
+            ui.label(
+                RichText::new(format!("{} %", d.cfg.transparency))
+                    .size(11.5)
+                    .color(UI_TEXT),
+            );
         });
+    });
+    settings_field(ui, "刷新间隔", |ui| {
+        ui.add(egui::TextEdit::singleline(&mut d.refresh_text).desired_width(52.0));
+        settings_hint(ui, "1-60 秒");
+    });
 
-    ui.add_space(12.0);
-    egui::CollapsingHeader::new(RichText::new("展开参数").size(12.0).color(UI_MUTED))
+    egui::CollapsingHeader::new(RichText::new("外观风格").size(11.5).color(UI_MUTED))
         .default_open(false)
         .show(ui, |ui| {
-            settings_section(ui, "扫描参数");
-            ui.checkbox(&mut d.cfg.quant_enabled, "开启智能扫描（仅保存配置）");
-            settings_field(ui, "扫描间隔", |ui| {
-                ui.add_sized(
-                    Vec2::new(ui.available_width(), 22.0),
-                    egui::Slider::new(&mut d.cfg.quant_scan_interval, 30u64..=3600u64),
-                );
+            settings_field(ui, "当前主题", |ui| {
+                ui.label(RichText::new("苹果玻璃").size(12.0).color(UI_ACCENT));
             });
-            settings_field(ui, "复盘时刻", |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut d.report_times_text)
-                        .hint_text("11:35,15:05")
-                        .desired_width(180.0),
-                );
-            });
-            let parsed = settings_logic::parse_report_times(&d.report_times_text);
-            if parsed.used_fallback {
-                settings_hint(ui, "留空回落 11:35,15:05；含非法时间将红字提示且不保存");
-            }
-            settings_field(ui, "最低推送评分", |ui| {
-                ui.add_sized(
-                    Vec2::new(ui.available_width(), 22.0),
-                    egui::Slider::new(&mut d.cfg.quant_min_push_score, -5i32..=5i32),
-                );
-            });
-            settings_field(ui, "同信号冷却", |ui| {
-                ui.add_sized(
-                    Vec2::new(ui.available_width(), 22.0),
-                    egui::Slider::new(&mut d.cfg.quant_alert_cooldown, 1u64..=86400u64),
-                );
-            });
-            settings_field(ui, "评分变化阈值", |ui| {
-                ui.add_sized(
-                    Vec2::new(ui.available_width(), 22.0),
-                    egui::Slider::new(&mut d.cfg.quant_alert_score_threshold, 0i32..=10i32),
-                );
-            });
-            settings_field(ui, "复盘窗口", |ui| {
-                ui.add_sized(
-                    Vec2::new(ui.available_width(), 22.0),
-                    egui::Slider::new(&mut d.cfg.report_trigger_window_minutes, 1i64..=240i64),
-                );
-            });
-            ui.checkbox(&mut d.cfg.quant_alert_merge_enabled, "同一股票多信号合并");
-
-            settings_section(ui, "顺延能力（只读）");
-            ui.label(
-                RichText::new(format!(
-                    "收盘导出={} / 导出目录={} / 推送开关={} / 推送模式={}",
-                    on_off(d.cfg.close_export_enabled),
-                    d.cfg.export_dir.as_deref().unwrap_or("未设置"),
-                    on_off(d.cfg.push_enabled),
-                    d.cfg.push_mode.as_deref().unwrap_or("未设置"),
-                ))
-                .size(11.5)
-                .color(UI_MUTED),
-            );
-            settings_hint(
-                ui,
-                "测试推送 / 导出 Excel / 抓取全网数据 / 手动刷新暗盘：能力顺延，界面不提供无效按钮。",
-            );
-            settings_hint(
-                ui,
-                "企微凭据不在本界面配置、不落盘；31 个配置字段已冻结，不新增字段与控件。",
-            );
         });
-}
 
-fn on_off(v: bool) -> &'static str {
-    if v {
-        "开"
-    } else {
-        "关"
-    }
+    egui::CollapsingHeader::new(RichText::new("高级").size(11.5).color(UI_MUTED))
+        .default_open(false)
+        .show(ui, |ui| {
+            settings_hint(ui, "字体族与开机启动偏好保存在配置文件中");
+            settings_field(ui, "字体族", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut d.cfg.font_family).desired_width(180.0));
+            });
+            ui.checkbox(&mut d.cfg.auto_start, "开机启动");
+        });
+
+    settings_section(ui, "关于");
+    wl_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(
+            RichText::new("版本 0.1.0  ·  拼音库 可选资源")
+                .size(11.5)
+                .color(UI_SUB),
+        );
+        // 说明文字用 UI_MUTED 而非 UI_FAINT：卡片底色比页面亮，暗灰会读不清。
+        ui.label(
+            RichText::new("量化扫描、收盘导出与消息推送暂未开放")
+                .size(11.0)
+                .color(UI_MUTED),
+        );
+        ui.label(
+            RichText::new("版本、构建号与校验值见 version.json")
+                .size(11.0)
+                .color(UI_MUTED),
+        );
+    });
 }
 
 /// 行文本字体（C-06）：本轮**只改字号**，字体族恒为 `cjk_bold`。
@@ -1967,7 +2309,7 @@ mod settings_tests {
         assert_eq!(add_watchlist_code(&mut wl, "SZ000001").unwrap(), "sz000001");
         assert_eq!(
             add_watchlist_code(&mut wl, "600519"),
-            Err("已在列表中".to_string())
+            Err("已在自选中".to_string())
         );
         assert_eq!(wl.len(), 5);
     }
@@ -1992,6 +2334,86 @@ mod settings_tests {
         assert_eq!(draft_wl, vec!["sh600879".to_string()]);
         // 取消后生效列表仍是打开窗口前的快照
         assert_eq!(sample_watchlist(), vec!["sz000559", "sh600879"]);
+    }
+
+    // ── 第十七轮：自选股单入口 / 撤销 / 排序 / 只读视图 ──────────────
+
+    #[test]
+    fn w01_direct_add_candidate_normalizes_and_marks_existing() {
+        let wl = sample_watchlist();
+        assert_eq!(
+            direct_add_candidate("600519", &wl),
+            Some(("sh600519".to_string(), false))
+        );
+        assert_eq!(
+            direct_add_candidate("SZ000559", &wl),
+            Some(("sz000559".to_string(), true))
+        );
+        // 名称 / 拼音 / 空串 / 非法代码都交给目录搜索，不做「回车直接添加」。
+        assert_eq!(direct_add_candidate("茅台", &wl), None);
+        assert_eq!(direct_add_candidate("  ", &wl), None);
+        assert_eq!(direct_add_candidate("123", &wl), None);
+    }
+
+    #[test]
+    fn w02_move_watchlist_code_is_bounded() {
+        let mut wl = sample_watchlist();
+        assert!(move_watchlist_code(&mut wl, 1, -1));
+        assert_eq!(wl, vec!["sh600879", "sz000559"]);
+        assert!(!move_watchlist_code(&mut wl, 0, -1));
+        assert!(!move_watchlist_code(&mut wl, 1, 1));
+        assert!(!move_watchlist_code(&mut wl, 99, -1));
+        assert!(!move_watchlist_code(&mut wl, 0, 2));
+        assert_eq!(wl, vec!["sh600879", "sz000559"]);
+    }
+
+    #[test]
+    fn w03_undo_remove_restores_original_slot() {
+        let mut wl = sample_watchlist();
+        let undo = UndoRemove {
+            index: 0,
+            code: "sz000559".to_string(),
+            display: "万向钱潮".to_string(),
+        };
+        assert!(remove_watchlist_code(&mut wl, 0));
+        assert_eq!(wl, vec!["sh600879"]);
+        assert!(undo_watchlist_remove(&mut wl, &undo));
+        assert_eq!(wl, sample_watchlist());
+        // 重复撤销不产生重复代码
+        assert!(!undo_watchlist_remove(&mut wl, &undo));
+        assert_eq!(wl.len(), 2);
+    }
+
+    #[test]
+    fn w04_view_without_store_still_allows_code_add() {
+        let mut names = std::collections::HashMap::new();
+        names.insert("sh600519".to_string(), "贵州茅台".to_string());
+        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
+        d.query = "600519".to_string();
+
+        let view = build_watchlist_view(None, Some(&d), &names);
+        assert!(view.catalog_ready);
+        let direct = view.direct.as_ref().expect("精确代码候选应存在");
+        assert_eq!(direct.code, "sh600519");
+        assert_eq!(direct.name.as_deref(), Some("贵州茅台"));
+        assert!(!direct.added);
+        assert!(view.results.is_empty());
+
+        // 已在列表里的代码：候选标记 added，UI 不渲染可点按钮。
+        d.query = "000559".to_string();
+        let view2 = build_watchlist_view(None, Some(&d), &names);
+        assert!(view2.direct.as_ref().is_some_and(|x| x.added));
+        assert_eq!(view2.names.get("sz000559"), None);
+    }
+
+    #[test]
+    fn w05_market_badge_covers_all_prefixes() {
+        assert_eq!(market_badge("sh600519"), "沪");
+        assert_eq!(market_badge("sz000559"), "深");
+        assert_eq!(market_badge("hk00700"), "港");
+        assert_eq!(market_badge("bj430047"), "京");
+        assert_eq!(market_badge("sh000001"), "指数");
+        assert_eq!(market_badge("sz399001"), "指数");
     }
 
     #[test]
@@ -2044,14 +2466,14 @@ mod settings_tests {
 
     #[test]
     fn t12_tab_default_and_switch() {
-        assert_eq!(SettingsTab::default(), SettingsTab::Watchlist);
+        assert_eq!(SettingsTab::default(), SettingsTab::Display);
         assert_eq!(SettingsTab::ALL.len(), 3);
-        assert_eq!(SettingsTab::ALL[0].label(), "自选股管理");
-        assert_eq!(SettingsTab::ALL[1].label(), "显示设置");
-        assert_eq!(SettingsTab::ALL[2].label(), "量化预警");
+        assert_eq!(SettingsTab::ALL[0].label(), "行情条");
+        assert_eq!(SettingsTab::ALL[1].label(), "自选股");
+        assert_eq!(SettingsTab::ALL[2].label(), "外观");
         let mut tab = SettingsTab::default();
-        select_tab(&mut tab, SettingsTab::Quant);
-        assert_eq!(tab, SettingsTab::Quant);
+        select_tab(&mut tab, SettingsTab::Appearance);
+        assert_eq!(tab, SettingsTab::Appearance);
         select_tab(&mut tab, SettingsTab::Display);
         assert_eq!(tab, SettingsTab::Display);
         select_tab(&mut tab, SettingsTab::Watchlist);
