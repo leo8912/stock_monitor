@@ -1,1 +1,8 @@
 docs/endpoint-contract.md text eol=lf
+# 以下文件被 SHA-256 整文件基线断言（stock-core/tests/stage5_longtail.rs:1646-1670
+# 与 scripts/parity_stage4_signals.py 的 CARGO_BASELINE）。Windows 默认
+# core.autocrlf=true 会在检出时转成 CRLF，使哈希与基线不符、干净克隆必红。
+# 固化 LF 后检出字节即等于被断言的字节。
+Cargo.toml text eol=lf
+Cargo.lock text eol=lf
+*/Cargo.toml text eol=lf
