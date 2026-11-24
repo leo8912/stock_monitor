@@ -1,0 +1,813 @@
+{
+  "source": "python_truth",
+  "category": "wave_identify",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/up_clean",
+      "input": {
+        "quad": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 19.0
+      },
+      "output": {
+        "current_wave": {
+          "wave": "5",
+          "trend": "bullish",
+          "desc": "上涨趋势的最后拉升阶段",
+          "confidence": 0.8,
+          "rule_check": "符合Elliott规则"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/up_wave4",
+      "input": {
+        "quad": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 13.0
+      },
+      "output": {
+        "current_wave": {
+          "wave": "4",
+          "trend": "bullish",
+          "desc": "上涨趋势中的回调阶段",
+          "confidence": 0.55,
+          "rule_check": "浪4与浪1有重叠"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/up_broken_rule2",
+      "input": {
+        "quad": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            9.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 19.0
+      },
+      "output": {
+        "current_wave": {
+          "wave": "5",
+          "trend": "bullish",
+          "desc": "上涨趋势的最后拉升阶段",
+          "confidence": 0.5,
+          "rule_check": "浪2跌破浪1起点"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/up_invalid_w1",
+      "input": {
+        "quad": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            9.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 19.0
+      },
+      "output": {
+        "current_wave": null
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/down_clean",
+      "input": {
+        "quad": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            10.0
+          ]
+        ],
+        "current_price": 9.0
+      },
+      "output": {
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "下跌趋势的加速杀跌阶段",
+          "confidence": 0.8,
+          "rule_check": "高点降低，低点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/down_bounce",
+      "input": {
+        "quad": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            10.0
+          ]
+        ],
+        "current_price": 12.0
+      },
+      "output": {
+        "current_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹阶段",
+          "confidence": 0.7,
+          "rule_check": "高点降低，低点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/down_invalid",
+      "input": {
+        "quad": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            21.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            10.0
+          ]
+        ],
+        "current_price": 9.0
+      },
+      "output": {
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "下跌趋势的加速杀跌阶段",
+          "confidence": 0.8,
+          "rule_check": "高点降低，低点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-03/four_points/mismatch_types",
+      "input": {
+        "quad": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "trough",
+            15.0
+          ],
+          [
+            "peak",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 19.0
+      },
+      "output": {
+        "current_wave": null
+      },
+      "truth_ref": "wave_analyzer.py:303-396",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/lhl_bull_3",
+      "input": {
+        "tri": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_price": 14.0,
+        "is_global_downtrend": false
+      },
+      "output": {
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "底部抬高，可能进入上涨阶段",
+          "confidence": 0.7,
+          "rule_check": "底比底高，趋势转多"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/lhl_bull_2",
+      "input": {
+        "tri": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_price": 11.0,
+        "is_global_downtrend": false
+      },
+      "output": {
+        "current_wave": {
+          "wave": "2",
+          "trend": "bullish",
+          "desc": "上涨后的回踩确认阶段",
+          "confidence": 0.55,
+          "rule_check": "底比底高但价格仍弱"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/lhl_bear_b",
+      "input": {
+        "tri": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_price": 14.0,
+        "is_global_downtrend": true
+      },
+      "output": {
+        "current_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹，高度有限",
+          "confidence": 0.65,
+          "rule_check": "全局高点降低，局部反弹非新升浪"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/lhl_bear_a",
+      "input": {
+        "tri": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_price": 11.0,
+        "is_global_downtrend": true
+      },
+      "output": {
+        "current_wave": {
+          "wave": "A",
+          "trend": "bearish",
+          "desc": "反弹结束，继续调整",
+          "confidence": 0.6,
+          "rule_check": "全局下跌趋势，反弹后回落"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/lhl_invalid",
+      "input": {
+        "tri": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            9.0
+          ]
+        ],
+        "current_price": 14.0,
+        "is_global_downtrend": false
+      },
+      "output": {
+        "current_wave": null
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/hlh_092_boundary",
+      "input": {
+        "tri": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.4
+          ]
+        ],
+        "current_price": 17.0,
+        "is_global_downtrend": false
+      },
+      "output": {
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "下跌趋势的加速杀跌阶段",
+          "confidence": 0.75,
+          "rule_check": "高点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/hlh_bear_c",
+      "input": {
+        "tri": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 17.0,
+        "is_global_downtrend": true
+      },
+      "output": {
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "下跌趋势的加速杀跌阶段",
+          "confidence": 0.75,
+          "rule_check": "高点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-04/three_points/hlh_mismatch",
+      "input": {
+        "tri": [
+          [
+            "trough",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.0
+          ]
+        ],
+        "current_price": 17.0,
+        "is_global_downtrend": false
+      },
+      "output": {
+        "current_wave": null
+      },
+      "truth_ref": "wave_analyzer.py:399-490",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-05/identify_current_wave/few_extremes",
+      "input": {
+        "extremes": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ]
+        ],
+        "current_price": 12.0
+      },
+      "output": {
+        "is_global_downtrend": false,
+        "fallback_wave": {
+          "wave": "1",
+          "trend": "bullish",
+          "desc": "震荡筑底阶段，方向待确认",
+          "confidence": 0.45,
+          "rule_check": "结构不明确"
+        },
+        "current_wave": {
+          "wave": "unknown",
+          "trend": "bullish",
+          "desc": "数据不足，无法判断走势结构",
+          "confidence": 0.3,
+          "rule_check": ""
+        }
+      },
+      "truth_ref": "wave_analyzer.py:284-300 / :493-569",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-05/identify_current_wave/peak_decline",
+      "input": {
+        "extremes": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_price": 13.0
+      },
+      "output": {
+        "is_global_downtrend": true,
+        "fallback_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹阶段",
+          "confidence": 0.5,
+          "rule_check": "全局下跌趋势，当前为反弹"
+        },
+        "current_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹阶段",
+          "confidence": 0.7,
+          "rule_check": "高点降低，低点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:284-300 / :493-569",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-05/identify_current_wave/trough_decline",
+      "input": {
+        "extremes": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            9.0
+          ],
+          [
+            "peak",
+            16.0
+          ]
+        ],
+        "current_price": 14.0
+      },
+      "output": {
+        "is_global_downtrend": true,
+        "fallback_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹阶段",
+          "confidence": 0.5,
+          "rule_check": "全局下跌趋势，当前为反弹"
+        },
+        "current_wave": {
+          "wave": "4",
+          "trend": "bullish",
+          "desc": "上涨趋势中的回调阶段",
+          "confidence": 0.55,
+          "rule_check": "浪2跌破浪1起点；浪4与浪1有重叠"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:284-300 / :493-569",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-05/identify_current_wave/flat",
+      "input": {
+        "extremes": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            12.0
+          ],
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            12.0
+          ]
+        ],
+        "current_price": 11.0
+      },
+      "output": {
+        "is_global_downtrend": false,
+        "fallback_wave": {
+          "wave": "1",
+          "trend": "bullish",
+          "desc": "震荡筑底阶段，方向待确认",
+          "confidence": 0.45,
+          "rule_check": "结构不明确"
+        },
+        "current_wave": {
+          "wave": "1",
+          "trend": "bullish",
+          "desc": "震荡筑底阶段，方向待确认",
+          "confidence": 0.45,
+          "rule_check": "结构不明确"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:284-300 / :493-569",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-05/identify_current_wave/truncated_5",
+      "input": {
+        "extremes": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            13.0
+          ],
+          [
+            "peak",
+            19.0
+          ],
+          [
+            "trough",
+            14.0
+          ]
+        ],
+        "current_price": 15.0
+      },
+      "output": {
+        "is_global_downtrend": false,
+        "fallback_wave": {
+          "wave": "1",
+          "trend": "bullish",
+          "desc": "震荡筑底阶段，方向待确认",
+          "confidence": 0.45,
+          "rule_check": "结构不明确"
+        },
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "底部抬高，可能进入上涨阶段",
+          "confidence": 0.7,
+          "rule_check": "底比底高，趋势转多"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:284-300 / :493-569",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-05/identify_current_wave/down_092",
+      "input": {
+        "extremes": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            14.0
+          ],
+          [
+            "peak",
+            18.3
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            17.0
+          ],
+          [
+            "trough",
+            11.0
+          ]
+        ],
+        "current_price": 12.5
+      },
+      "output": {
+        "is_global_downtrend": true,
+        "fallback_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹阶段",
+          "confidence": 0.5,
+          "rule_check": "全局下跌趋势，当前为反弹"
+        },
+        "current_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "下跌趋势中的反弹阶段",
+          "confidence": 0.7,
+          "rule_check": "高点降低，低点降低，下跌趋势确认"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:284-300 / :493-569",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

@@ -1,0 +1,255 @@
+{
+  "source": "python_truth",
+  "category": "merge_signals",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "merge_two_signals",
+      "input": {
+        "signals_data": [
+          {
+            "sig_name": "MACD底背离",
+            "score": 3,
+            "audit": {
+              "label": "🟢 优质 ROE稳定",
+              "reasons": [],
+              "score_offset": 0
+            },
+            "p_info": {
+              "price": 1800.5,
+              "pct": 1.2
+            }
+          },
+          {
+            "sig_name": "OBV碎步吸筹",
+            "score": 2,
+            "audit": {
+              "label": "[财务稳健]",
+              "reasons": [],
+              "score_offset": 0
+            },
+            "p_info": {
+              "price": 1800.5,
+              "pct": 1.2
+            }
+          }
+        ],
+        "history_list": null
+      },
+      "output": {
+        "merged": {
+          "title": "🚨贵州茅台 (sh600519) +1.20%",
+          "signals_text": "检测到 2 个技术信号",
+          "cycle_info": "信号组合：MACD底背离(+3), OBV碎步吸筹(+2)\n\n🚀 综合强度：+3分\n\n🏥 财务审计：🟢 优质 ROE稳定",
+          "p_info": {
+            "price": 1800.5,
+            "pct": 1.2
+          },
+          "max_score": 3
+        }
+      },
+      "truth_ref": "alert_text.py:45-123",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "merge_empty",
+      "input": {
+        "signals_data": [],
+        "history_list": null
+      },
+      "output": {
+        "merged": null
+      },
+      "truth_ref": "alert_text.py:60-61",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "history_text_nonempty",
+      "input": {
+        "stats": {
+          "total_signals": 3,
+          "win_rate": 0.62,
+          "avg_profit": 0.123
+        }
+      },
+      "output": {
+        "text": "\n历史复盘：✅ 同类评分胜率 62% (均益 +12.3%)"
+      },
+      "truth_ref": "alert_text.py:35-42",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "today_track_nonempty",
+      "input": {
+        "history_list": [
+          {
+            "time": "09:35",
+            "name": "MACD底背离"
+          },
+          {
+            "time": "10:02",
+            "name": "KDJ金叉"
+          },
+          {
+            "time": "10:47",
+            "name": "OBV碎步吸筹"
+          },
+          {
+            "time": "11:05",
+            "name": "均线金叉"
+          },
+          {
+            "time": "11:20",
+            "name": "RSRS走强"
+          },
+          {
+            "time": "11:31",
+            "name": "量价背离(底)"
+          }
+        ]
+      },
+      "output": {
+        "text": "\n今日轨迹：10:02 KDJ金叉 → 10:47 OBV碎步吸筹 → 11:05 均线金叉 → 11:20 RSRS走强 → 11:31 量价背离(底)"
+      },
+      "truth_ref": "alert_text.py:14-20",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "today_track_empty",
+      "input": {
+        "history_list": []
+      },
+      "output": {
+        "text": ""
+      },
+      "truth_ref": "alert_text.py:14-20",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "merge_with_history",
+      "input": {
+        "signals_data": [
+          {
+            "sig_name": "MACD底背离",
+            "score": 3,
+            "audit": {
+              "label": "🟢 优质 ROE稳定",
+              "reasons": [],
+              "score_offset": 0
+            },
+            "p_info": {
+              "price": 1800.5,
+              "pct": 1.2
+            }
+          },
+          {
+            "sig_name": "OBV碎步吸筹",
+            "score": 2,
+            "audit": {
+              "label": "[财务稳健]",
+              "reasons": [],
+              "score_offset": 0
+            },
+            "p_info": {
+              "price": 1800.5,
+              "pct": 1.2
+            }
+          }
+        ],
+        "history_list": [
+          {
+            "time": "09:35",
+            "name": "MACD底背离"
+          },
+          {
+            "time": "10:02",
+            "name": "KDJ金叉"
+          },
+          {
+            "time": "10:47",
+            "name": "OBV碎步吸筹"
+          },
+          {
+            "time": "11:05",
+            "name": "均线金叉"
+          },
+          {
+            "time": "11:20",
+            "name": "RSRS走强"
+          },
+          {
+            "time": "11:31",
+            "name": "量价背离(底)"
+          }
+        ]
+      },
+      "output": {
+        "merged": {
+          "title": "🚨贵州茅台 (sh600519) +1.20%",
+          "signals_text": "检测到 2 个技术信号",
+          "cycle_info": "信号组合：MACD底背离(+3), OBV碎步吸筹(+2)\n\n🚀 综合强度：+3分\n\n🏥 财务审计：🟢 优质 ROE稳定\n\n今日轨迹：10:02 KDJ金叉 → 10:47 OBV碎步吸筹 → 11:05 均线金叉 → 11:20 RSRS走强 → 11:31 量价背离(底)",
+          "p_info": {
+            "price": 1800.5,
+            "pct": 1.2
+          },
+          "max_score": 3
+        }
+      },
+      "truth_ref": "alert_text.py:45-123 / :104-115",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "backtest_stats_icon_bolt",
+      "input": {
+        "stats": {
+          "total_signals": 3,
+          "win_rate": 0.5,
+          "avg_profit": 0.05
+        }
+      },
+      "output": {
+        "text": "\n历史复盘：⚡ 同类评分胜率 50% (均益 +5.0%)"
+      },
+      "truth_ref": "alert_text.py:35-42",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "backtest_stats_icon_warn",
+      "input": {
+        "stats": {
+          "total_signals": 3,
+          "win_rate": 0.3,
+          "avg_profit": -0.02
+        }
+      },
+      "output": {
+        "text": "\n历史复盘：⚠️ 同类评分胜率 30% (均益 -2.0%)"
+      },
+      "truth_ref": "alert_text.py:35-42",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "backtest_stats_below_threshold",
+      "input": {
+        "stats": {
+          "total_signals": 2,
+          "win_rate": 0.62,
+          "avg_profit": 0.123
+        }
+      },
+      "output": {
+        "text": ""
+      },
+      "truth_ref": "alert_text.py:35-42",
+      "no_swallowed_exception": true
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+{
+  "source": "python_truth",
+  "category": "log_cleaner",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/all_old",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 7,
+        "cutoff_secs": 1765622400.0,
+        "entries": [
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1765622390.0,
+            "remove_ok": true
+          },
+          {
+            "name": "b.log",
+            "is_file": true,
+            "mtime_secs": 1765622399.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 2,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/all_new",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 7,
+        "cutoff_secs": 1765622400.0,
+        "entries": [
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1765622401.0,
+            "remove_ok": true
+          },
+          {
+            "name": "b.log",
+            "is_file": true,
+            "mtime_secs": 1766227200.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 0,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/boundary_equal",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 7,
+        "cutoff_secs": 1765622400.0,
+        "entries": [
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1765622400.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 0,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/dirs_skipped",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 7,
+        "cutoff_secs": 1765622400.0,
+        "entries": [
+          {
+            "name": "sub",
+            "is_file": false,
+            "mtime_secs": 1765622300.0,
+            "remove_ok": true
+          },
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1765622390.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 1,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/oserror",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 7,
+        "cutoff_secs": 1765622400.0,
+        "entries": [
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1765622390.0,
+            "remove_ok": false
+          },
+          {
+            "name": "b.log",
+            "is_file": true,
+            "mtime_secs": 1765622380.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 1,
+        "oserror_count": 1
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/days_1",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 1,
+        "cutoff_secs": 1766140800.0,
+        "entries": [
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1766054400.0,
+            "remove_ok": true
+          },
+          {
+            "name": "b.log",
+            "is_file": true,
+            "mtime_secs": 1766227190.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 1,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/days_30",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 30,
+        "cutoff_secs": 1763635200.0,
+        "entries": [
+          {
+            "name": "a.log",
+            "is_file": true,
+            "mtime_secs": 1763548800.0,
+            "remove_ok": true
+          },
+          {
+            "name": "b.log",
+            "is_file": true,
+            "mtime_secs": 1763721600.0,
+            "remove_ok": true
+          }
+        ],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 1,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-28/clean_old_logs/empty_dir",
+      "input": {
+        "now_secs": 1766227200.0,
+        "days_to_keep": 7,
+        "cutoff_secs": 1765622400.0,
+        "entries": [],
+        "note": "os.remove 用 mock 注入；OSError 不计入 deleted_count"
+      },
+      "output": {
+        "deleted_count": 0,
+        "oserror_count": 0
+      },
+      "truth_ref": "log_cleaner.py:7-56（cutoff / mtime / 只删文件 / OSError 计数）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

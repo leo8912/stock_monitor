@@ -1,0 +1,289 @@
+{
+  "source": "python_truth",
+  "category": "intensity_score",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "score_empty",
+      "input": {
+        "signal_names": [],
+        "curr_len": 0,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 0
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_short",
+      "input": {
+        "signal_names": [
+          "MACD底背离"
+        ],
+        "curr_len": 19,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 0
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_macd_bottom",
+      "input": {
+        "signal_names": [
+          "MACD底背离"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 3
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_obv_accum",
+      "input": {
+        "signal_names": [
+          "OBV碎步吸筹"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 2
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_vol_price_bottom",
+      "input": {
+        "signal_names": [
+          "量价背离(底)"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 2
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_kdj_golden",
+      "input": {
+        "signal_names": [
+          "KDJ金叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 1
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_ema_golden",
+      "input": {
+        "signal_names": [
+          "均线金叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 1
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_macd_top",
+      "input": {
+        "signal_names": [
+          "MACD顶背离"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": -3
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_vol_price_top",
+      "input": {
+        "signal_names": [
+          "量价背离(顶)"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": -2
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_kdj_dead",
+      "input": {
+        "signal_names": [
+          "KDJ死叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": -1
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_ema_dead",
+      "input": {
+        "signal_names": [
+          "均线死叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": -1
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_clamp_up",
+      "input": {
+        "signal_names": [
+          "MACD底背离",
+          "OBV碎步吸筹",
+          "量价背离(底)",
+          "KDJ金叉",
+          "均线金叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 5
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_clamp_down",
+      "input": {
+        "signal_names": [
+          "MACD顶背离",
+          "量价背离(顶)",
+          "KDJ死叉",
+          "均线死叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": -5
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_spaced_name",
+      "input": {
+        "signal_names": [
+          "MACD 底背离"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 3
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    },
+    {
+      "source": "python_truth",
+      "case": "score_all_nine",
+      "input": {
+        "signal_names": [
+          "MACD底背离",
+          "OBV碎步吸筹",
+          "量价背离(底)",
+          "KDJ金叉",
+          "均线金叉",
+          "MACD顶背离",
+          "量价背离(顶)",
+          "KDJ死叉",
+          "均线死叉"
+        ],
+        "curr_len": 60,
+        "neutral_ta": true
+      },
+      "output": {
+        "score": 2
+      },
+      "truth_ref": "quant_engine.py:393-432 / :489",
+      "no_swallowed_exception": true,
+      "neutral_ta": true,
+      "excluded_section": "quant_engine.py:435-486"
+    }
+  ]
+}

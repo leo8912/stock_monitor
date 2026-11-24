@@ -29,6 +29,61 @@ jobs:
           python-version: '3.11'
       - run: python out/sync_ui_spec.py --check
 
+  # 发布就绪静态检查：纯标准库 / 零网络 / 零凭据，校验 4 crate 元数据、
+  # .gitattributes LF 契约、CHANGELOG / VERSIONING、path 依赖阻塞点清单。
+  # 4 处 path 依赖无 version 是 [BLOCKED-BY-USER]（主理人裁决本轮不修），不计 FAIL。
+  publish-ready:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python scripts/check_publish_ready.py
+
+  # Python 真源逐值对拍：读版本库内 frozen golden（out/stage*_golden），
+  # 由 cargo test 现场重新发射 Rust 产物后逐字段比对；产物不入库、不读旧缓存。
+  # PYTHONIOENCODING=utf-8 必需：golden 文案含 ⟷(U+27F7)，GBK 控制台会崩。
+  parity-stage3:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python -m pip install openpyxl
+      - run: python scripts/parity_stage3_exports.py
+
+  parity-stage4:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python scripts/parity_stage4_signals.py
+
+  parity-stage5:
+    runs-on: ubuntu-latest
+    env:
+      PYTHONIOENCODING: utf-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: python scripts/parity_stage5_longtail.py
+
   test:
     runs-on: windows-latest
     steps:

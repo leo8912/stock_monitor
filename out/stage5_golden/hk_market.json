@@ -1,0 +1,353 @@
+{
+  "source": "python_truth",
+  "category": "hk_market",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-30/market/hk",
+      "input": {
+        "code": "hk00001",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "hk00001",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "HK"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/sh_a",
+      "input": {
+        "code": "sh600000",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sh600000",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sh600000",
+            "name": "B"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "A"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/sz_a",
+      "input": {
+        "code": "sz000001",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sz000001",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sz000001",
+            "name": "B"
+          }
+        ],
+        "market_type": "A"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/sh_index",
+      "input": {
+        "code": "sh000001",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sh000001",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sh000001",
+            "name": "B"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "INDEX"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/sz_index",
+      "input": {
+        "code": "sz399001",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sz399001",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "sz399001",
+            "name": "B"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "INDEX"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/bj",
+      "input": {
+        "code": "bj430047",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "bj430047",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "bj430047",
+            "name": "B"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "A"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/unknown",
+      "input": {
+        "code": "XYZ123",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "XYZ123",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "XYZ123",
+            "name": "B"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "A"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-30/market/hk_upper",
+      "input": {
+        "code": "HK00001",
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "HK00001",
+            "name": "B"
+          },
+          {
+            "code": "hk00001",
+            "name": "A-dup"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ]
+      },
+      "output": {
+        "unique": [
+          {
+            "code": "hk00001",
+            "name": "A"
+          },
+          {
+            "code": "HK00001",
+            "name": "B"
+          },
+          {
+            "code": "sz000001",
+            "name": "C"
+          }
+        ],
+        "market_type": "A"
+      },
+      "truth_ref": "fetcher.py:245-253 / stock_db.py:470-476（market_type 判定块由真源 AST 求值）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

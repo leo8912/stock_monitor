@@ -1,0 +1,65 @@
+{
+  "source": "python_truth",
+  "category": "signal_records",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "signal_records_bottom",
+      "input": {
+        "pos_desc": " 🟡 中位震荡（注入）",
+        "case": "macd_bottom_60"
+      },
+      "output": {
+        "signals": [
+          {
+            "tf": "daily",
+            "category": 9,
+            "name": "MACD底背离",
+            "desc": " 🟡 中位震荡（注入）"
+          }
+        ]
+      },
+      "truth_ref": "quant_engine.py:659-670 / :785-787",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "signal_records_short",
+      "input": {
+        "pos_desc": " 🟡 中位震荡（注入）",
+        "case": "macd_short_59"
+      },
+      "output": {
+        "signals": []
+      },
+      "truth_ref": "quant_engine.py:659 / quant_indicators.py:57-58",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "signal_records_sorted",
+      "input": {
+        "pos_desc": " 🟡 中位震荡（注入）",
+        "case": "macd_bottom_60+top"
+      },
+      "output": {
+        "signals": [
+          {
+            "tf": "daily",
+            "category": 9,
+            "name": "MACD底背离",
+            "desc": " 🟡 中位震荡（注入）"
+          },
+          {
+            "tf": "daily",
+            "category": 9,
+            "name": "MACD顶背离",
+            "desc": " 🟡 中位震荡（注入）"
+          }
+        ]
+      },
+      "truth_ref": "quant_engine.py:785-787（order 排序；输入为两条真源常量信号）",
+      "no_swallowed_exception": true
+    }
+  ]
+}

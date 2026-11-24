@@ -1,0 +1,244 @@
+{
+  "source": "python_truth",
+  "category": "wave_details",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-07/wave_details/two_up",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0,
+            "2026-01-01"
+          ],
+          [
+            "peak",
+            15.0,
+            "2026-01-06"
+          ]
+        ]
+      },
+      "output": {
+        "details": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 10.0,
+            "to_price": 15.0,
+            "price_change": 5.0,
+            "pct_change": 50.0,
+            "direction": "up",
+            "is_current": true
+          }
+        ]
+      },
+      "truth_ref": "wave_analyzer.py:617-693",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-07/wave_details/two_down",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0,
+            "2026-01-01"
+          ],
+          [
+            "trough",
+            12.0,
+            "2026-01-06"
+          ]
+        ]
+      },
+      "output": {
+        "details": [
+          {
+            "label": "降1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 20.0,
+            "to_price": 12.0,
+            "price_change": -8.0,
+            "pct_change": -40.0,
+            "direction": "down",
+            "is_current": true
+          }
+        ]
+      },
+      "truth_ref": "wave_analyzer.py:617-693",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-07/wave_details/five_alternating",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0,
+            "2026-01-01"
+          ],
+          [
+            "peak",
+            15.0,
+            "2026-01-05"
+          ],
+          [
+            "trough",
+            12.0,
+            "2026-01-09"
+          ],
+          [
+            "peak",
+            18.0,
+            "2026-01-13"
+          ],
+          [
+            "trough",
+            14.0,
+            "2026-01-17"
+          ]
+        ]
+      },
+      "output": {
+        "details": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-05",
+            "duration_days": 4,
+            "from_price": 10.0,
+            "to_price": 15.0,
+            "price_change": 5.0,
+            "pct_change": 50.0,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-05",
+            "to_date": "2026-01-09",
+            "duration_days": 4,
+            "from_price": 15.0,
+            "to_price": 12.0,
+            "price_change": -3.0,
+            "pct_change": -20.0,
+            "direction": "down",
+            "is_current": false
+          },
+          {
+            "label": "升2",
+            "from_date": "2026-01-09",
+            "to_date": "2026-01-13",
+            "duration_days": 4,
+            "from_price": 12.0,
+            "to_price": 18.0,
+            "price_change": 6.0,
+            "pct_change": 50.0,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降2",
+            "from_date": "2026-01-13",
+            "to_date": "2026-01-17",
+            "duration_days": 4,
+            "from_price": 18.0,
+            "to_price": 14.0,
+            "price_change": -4.0,
+            "pct_change": -22.22222222222222,
+            "direction": "down",
+            "is_current": true
+          }
+        ]
+      },
+      "truth_ref": "wave_analyzer.py:617-693",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-07/wave_details/with_current",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0,
+            "2026-01-01"
+          ],
+          [
+            "peak",
+            15.0,
+            "2026-01-05"
+          ],
+          [
+            "trough",
+            12.0,
+            "2026-01-09"
+          ],
+          [
+            "current",
+            13.0,
+            "2026-01-10"
+          ]
+        ]
+      },
+      "output": {
+        "details": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-05",
+            "duration_days": 4,
+            "from_price": 10.0,
+            "to_price": 15.0,
+            "price_change": 5.0,
+            "pct_change": 50.0,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-05",
+            "to_date": "2026-01-09",
+            "duration_days": 4,
+            "from_price": 15.0,
+            "to_price": 12.0,
+            "price_change": -3.0,
+            "pct_change": -20.0,
+            "direction": "down",
+            "is_current": true
+          }
+        ]
+      },
+      "truth_ref": "wave_analyzer.py:617-693",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-07/wave_details/single",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0,
+            "2026-01-01"
+          ]
+        ]
+      },
+      "output": {
+        "details": []
+      },
+      "truth_ref": "wave_analyzer.py:617-693",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

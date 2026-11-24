@@ -1,0 +1,93 @@
+{
+  "source": "python_truth",
+  "category": "updater_version",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-18/version/plain",
+      "input": {
+        "pyproject_text": "version = \"4.10.0\"\n",
+        "installed_metadata": "9.9.9"
+      },
+      "output": {
+        "toml_version": "4.10.0",
+        "resolved_version": "4.10.0"
+      },
+      "truth_ref": "version.py:10-31 / :70-85",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-18/version/inline_comment",
+      "input": {
+        "pyproject_text": "version = \"1.2.3\"  # release\n",
+        "installed_metadata": null
+      },
+      "output": {
+        "toml_version": "1.2.3",
+        "resolved_version": "1.2.3"
+      },
+      "truth_ref": "version.py:10-31 / :70-85",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-18/version/reject_versioning",
+      "input": {
+        "pyproject_text": "versioning = \"6.6.6\"\n# version = \"0.1\"\n",
+        "installed_metadata": "0.0.0-dev"
+      },
+      "output": {
+        "toml_version": null,
+        "resolved_version": "0.0.0-dev"
+      },
+      "truth_ref": "version.py:10-31 / :70-85",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-18/version/single_quote",
+      "input": {
+        "pyproject_text": "version = '2.0.0'\n",
+        "installed_metadata": null
+      },
+      "output": {
+        "toml_version": "2.0.0",
+        "resolved_version": "2.0.0"
+      },
+      "truth_ref": "version.py:10-31 / :70-85",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-18/version/no_version",
+      "input": {
+        "pyproject_text": "[project]\nname = \"stock_monitor\"\n",
+        "installed_metadata": "3.1.4"
+      },
+      "output": {
+        "toml_version": null,
+        "resolved_version": "3.1.4"
+      },
+      "truth_ref": "version.py:10-31 / :70-85",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-18/version/dev_fallback",
+      "input": {
+        "pyproject_text": "bad = 1\n",
+        "installed_metadata": null
+      },
+      "output": {
+        "toml_version": null,
+        "resolved_version": "0.0.0-dev"
+      },
+      "truth_ref": "version.py:10-31 / :70-85",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

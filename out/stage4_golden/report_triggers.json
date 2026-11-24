@@ -1,0 +1,153 @@
+{
+  "source": "python_truth",
+  "category": "report_triggers",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "report_1135_morning",
+      "input": {
+        "now": "2026-11-06 11:35:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": null
+      },
+      "output": {
+        "triggered": "morning",
+        "report_key": "2026-11-06_morning",
+        "skip_reason": null,
+        "next_marker": "2026-11-06_morning"
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "report_1505_afternoon",
+      "input": {
+        "now": "2026-11-06 15:05:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": null
+      },
+      "output": {
+        "triggered": "afternoon",
+        "report_key": "2026-11-06_afternoon",
+        "skip_reason": null,
+        "next_marker": "2026-11-06_afternoon"
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "report_1535_right_boundary",
+      "input": {
+        "now": "2026-11-06 15:35:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": null
+      },
+      "output": {
+        "triggered": "afternoon",
+        "report_key": "2026-11-06_afternoon",
+        "skip_reason": null,
+        "next_marker": "2026-11-06_afternoon"
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "report_1536_outside",
+      "input": {
+        "now": "2026-11-06 15:36:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": null
+      },
+      "output": {
+        "triggered": null,
+        "report_key": null,
+        "skip_reason": "outside_window",
+        "next_marker": null
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "report_weekend",
+      "input": {
+        "now": "2026-11-07 11:35:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": null
+      },
+      "output": {
+        "triggered": null,
+        "report_key": null,
+        "skip_reason": "weekend",
+        "next_marker": null
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "report_already_generated",
+      "input": {
+        "now": "2026-11-06 11:35:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": "2026-11-06_morning"
+      },
+      "output": {
+        "triggered": null,
+        "report_key": null,
+        "skip_reason": "already_generated",
+        "next_marker": null
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "report_future_marker",
+      "input": {
+        "now": "2026-11-06 11:35:00",
+        "report_times": [
+          "11:35",
+          "15:05"
+        ],
+        "window_minutes": 30,
+        "last_report_marker": "2026-11-07_morning"
+      },
+      "output": {
+        "triggered": null,
+        "report_key": null,
+        "skip_reason": "future_marker",
+        "next_marker": null
+      },
+      "truth_ref": "quant_worker.py:220-272",
+      "no_swallowed_exception": true
+    }
+  ]
+}

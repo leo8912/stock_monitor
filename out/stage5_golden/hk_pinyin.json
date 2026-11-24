@@ -1,0 +1,121 @@
+{
+  "source": "python_truth",
+  "category": "hk_pinyin",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/0",
+      "input": {
+        "name": "*ST浦发银行",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "pufayinhang",
+        "abbr": "pfyh"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/1",
+      "input": {
+        "name": "ST 测试",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "ceshi",
+        "abbr": "cs"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/2",
+      "input": {
+        "name": "Ping An Bank",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "pinganbank",
+        "abbr": "pinganbank"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/3",
+      "input": {
+        "name": "贵州茅台",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "guizhoumaotai",
+        "abbr": "gzmt"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/4",
+      "input": {
+        "name": "ST海航",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "haihang",
+        "abbr": "hh"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/5",
+      "input": {
+        "name": "*ST 太空",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "taikong",
+        "abbr": "tk"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/6",
+      "input": {
+        "name": "ABC",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "abc",
+        "abbr": "abc"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-31/pinyin/7",
+      "input": {
+        "name": "中国 平安",
+        "note": "golden 样本限定已简体中文 / ASCII 名称"
+      },
+      "output": {
+        "full": "zhongguopingan",
+        "abbr": "zgpa"
+      },
+      "truth_ref": "stock_updater.py:43-58（*ST/ST 前缀剥离 → full/abbr 拼音）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

@@ -1,0 +1,346 @@
+{
+  "source": "python_truth",
+  "category": "updater_resume",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/success_200",
+      "input": {
+        "response": {
+          "status_code": 200,
+          "headers": {
+            "content-length": "6"
+          },
+          "chunk_lengths": [
+            6
+          ]
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Success",
+        "state": {
+          "total_size": 6,
+          "downloaded_size": 6,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/none_response",
+      "input": {
+        "response": null,
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 0,
+          "downloaded_size": 0,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/status_404",
+      "input": {
+        "response": {
+          "status_code": 404,
+          "headers": {},
+          "chunk_lengths": []
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 0,
+          "downloaded_size": 0,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/status_206_valid",
+      "input": {
+        "response": {
+          "status_code": 206,
+          "headers": {
+            "Content-Range": "bytes 3-8/9"
+          },
+          "chunk_lengths": [
+            3,
+            3
+          ]
+        },
+        "local_exists": true,
+        "local_size": 3,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Success",
+        "state": {
+          "total_size": 9,
+          "downloaded_size": 9,
+          "retry": 0
+        },
+        "range_header": "bytes=3-"
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/start_mismatch",
+      "input": {
+        "response": {
+          "status_code": 206,
+          "headers": {
+            "Content-Range": "bytes 5-8/9"
+          },
+          "chunk_lengths": [
+            3
+          ]
+        },
+        "local_exists": true,
+        "local_size": 3,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "CleanupRestart",
+        "state": {
+          "total_size": 9,
+          "downloaded_size": 3,
+          "retry": 0
+        },
+        "range_header": "bytes=3-"
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/bad_content_range",
+      "input": {
+        "response": {
+          "status_code": 206,
+          "headers": {
+            "Content-Range": "bytes 0-8/*"
+          },
+          "chunk_lengths": [
+            3
+          ]
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 0,
+          "downloaded_size": 0,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/incomplete",
+      "input": {
+        "response": {
+          "status_code": 200,
+          "headers": {
+            "content-length": "10"
+          },
+          "chunk_lengths": [
+            3
+          ]
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 10,
+          "downloaded_size": 3,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/unknown_total",
+      "input": {
+        "response": {
+          "status_code": 200,
+          "headers": {},
+          "chunk_lengths": [
+            3
+          ]
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 0,
+          "downloaded_size": 3,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/server_ignores_range",
+      "input": {
+        "response": {
+          "status_code": 200,
+          "headers": {
+            "content-length": "6"
+          },
+          "chunk_lengths": [
+            6
+          ]
+        },
+        "local_exists": true,
+        "local_size": 3,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 6,
+          "downloaded_size": 9,
+          "retry": 0
+        },
+        "range_header": "bytes=3-"
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/cancelled",
+      "input": {
+        "response": {
+          "status_code": 200,
+          "headers": {
+            "content-length": "6"
+          },
+          "chunk_lengths": [
+            6
+          ]
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": true,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Cancelled",
+        "state": {
+          "total_size": 6,
+          "downloaded_size": 6,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/empty_chunks",
+      "input": {
+        "response": {
+          "status_code": 200,
+          "headers": {
+            "content-length": "6"
+          },
+          "chunk_lengths": []
+        },
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 6,
+          "downloaded_size": 0,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-25/resume/switch_after_retry",
+      "input": {
+        "response": null,
+        "local_exists": false,
+        "local_size": 0,
+        "cancelled": false,
+        "max_retries": 1
+      },
+      "output": {
+        "action": "Continue",
+        "state": {
+          "total_size": 0,
+          "downloaded_size": 0,
+          "retry": 0
+        },
+        "range_header": null
+      },
+      "truth_ref": "downloader.py:259-437（决策层，MAX_RETRIES 注入为 1；零 HTTP）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

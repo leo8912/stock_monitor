@@ -1,0 +1,32 @@
+{
+  "source": "python_truth",
+  "category": "macd_none",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "macd_short_59",
+      "input": {
+        "window": 30,
+        "end_idx": null,
+        "top": false,
+        "len": 59
+      },
+      "output": null,
+      "truth_ref": "quant_indicators.py:57-58 / :70 / :76",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "macd_latest_fail",
+      "input": {
+        "window": 30,
+        "end_idx": null,
+        "top": false,
+        "len": 60
+      },
+      "output": null,
+      "truth_ref": "quant_indicators.py:57-58 / :70 / :76",
+      "no_swallowed_exception": true
+    }
+  ]
+}

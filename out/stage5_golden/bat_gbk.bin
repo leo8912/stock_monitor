@@ -1,0 +1,50 @@
+@echo off
+cd /d "%~dp0"
+
+:: 等待主程序退出 (最多等待 10 秒)
+set "wait_count=0"
+:loop
+tasklist /FI "PID eq 4244" 2>nul | find "4244" >nul 2>&1
+if errorlevel 1 goto proceed
+set /a wait_count+=1
+if %wait_count% GEQ 10 goto force_kill
+timeout /t 1 /nobreak >nul 2>&1
+goto loop
+
+:force_kill
+echo %date% %time% Timeout waiting for 4244, attempting taskkill... >> "D:\股票监控\主程序\.stock_monitor\update_log.txt"
+taskkill /F /PID 4244 >nul 2>&1
+
+:proceed
+:: 额外保险：确保没有其他重名进程在运行（如果有多个实例）
+taskkill /F /IM "stock_monitor.exe" /T >nul 2>&1
+timeout /t 1 /nobreak >nul 2>&1
+
+:: 替换文件
+xcopy /Y /E /H /R "D:\股票监控\主程序\临时更新\更新包\*" "D:\股票监控\主程序" >nul 2>&1
+if not errorlevel 1 goto copied
+:: 可能因为文件被占用需要一点点时间完全释放
+timeout /t 2 /nobreak >nul 2>&1
+xcopy /Y /E /H /R "D:\股票监控\主程序\临时更新\更新包\*" "D:\股票监控\主程序" >nul 2>&1
+if errorlevel 1 goto error
+
+:copied
+:: 清理临时文件
+rmdir /S /Q "D:\股票监控\主程序\临时更新" >nul 2>&1
+
+:: 写入更新成功标记
+echo %date% %time% SUCCESS > "D:\股票监控\主程序\.stock_monitor\update_complete.txt"
+
+:: 启动程序
+start "" "D:\股票监控\主程序\stock_monitor.exe"
+del "%~f0" >nul 2>&1
+exit /b 0
+
+:error
+:: 写入更新失败标记
+echo UPDATE_FAILED %date% %time% > "D:\股票监控\主程序\.stock_monitor\update_failed.txt"
+echo Error: xcopy failed with errorlevel %errorlevel% >> "D:\股票监控\主程序\.stock_monitor\update_failed.txt"
+echo Source: "D:\股票监控\主程序\临时更新\更新包" >> "D:\股票监控\主程序\.stock_monitor\update_failed.txt"
+echo Target: "D:\股票监控\主程序" >> "D:\股票监控\主程序\.stock_monitor\update_failed.txt"
+del "%~f0" >nul 2>&1
+exit /b 1

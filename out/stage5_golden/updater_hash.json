@@ -1,0 +1,421 @@
+{
+  "source": "python_truth",
+  "category": "updater_hash",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/0",
+      "input": {
+        "url": "https://github.com/a/b.zip"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/1",
+      "input": {
+        "url": "https://api.github.com/repos/a/b"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/2",
+      "input": {
+        "url": "https://objects.githubusercontent.com/x"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/3",
+      "input": {
+        "url": "https://raw.githubusercontent.com/a/b/main/f"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/4",
+      "input": {
+        "url": "https://codeload.github.com/a/b/zip/refs/tags/v1"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/5",
+      "input": {
+        "url": "https://github.com:443/a/b.zip"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/6",
+      "input": {
+        "url": "https://GITHUB.COM/a/b.zip"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/7",
+      "input": {
+        "url": "https://github.com/a/b.zip?x=1#f"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/8",
+      "input": {
+        "url": "https://github.com:444/a/b.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/9",
+      "input": {
+        "url": "http://github.com/a/b.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/10",
+      "input": {
+        "url": "https://github.com.evil.example/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/11",
+      "input": {
+        "url": "https://evilgithub.com/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/12",
+      "input": {
+        "url": "https://sub.github.com/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/13",
+      "input": {
+        "url": "https://github.com.evil.com/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/14",
+      "input": {
+        "url": "https://api.github.com.evil/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/15",
+      "input": {
+        "url": "https://objects.githubusercontent.com:443/x"
+      },
+      "output": {
+        "is_official": true
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/16",
+      "input": {
+        "url": "https://raw.githubusercontent.com:8443/a"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/17",
+      "input": {
+        "url": "ftp://github.com/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/18",
+      "input": {
+        "url": ""
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-22/is_official_url/19",
+      "input": {
+        "url": "https://notgithub.com/a.zip"
+      },
+      "output": {
+        "is_official": false
+      },
+      "truth_ref": "downloader.py:86-112（OFFICIAL_HOSTS 5 域 × scheme/端口/大小写/伪装域）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/is_valid_sha256/0",
+      "input": {
+        "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "output": {
+        "valid": true,
+        "hex": null,
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:115-119",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/is_valid_sha256/1",
+      "input": {
+        "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa "
+      },
+      "output": {
+        "valid": true,
+        "hex": null,
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:115-119",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/is_valid_sha256/2",
+      "input": {
+        "value": "ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"
+      },
+      "output": {
+        "valid": false,
+        "hex": null,
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:115-119",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/is_valid_sha256/3",
+      "input": {
+        "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "output": {
+        "valid": false,
+        "hex": null,
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:115-119",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/sha256_hex_upper/0",
+      "input": {
+        "data_len": 0,
+        "data_sha256_lower": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "output": {
+        "valid": null,
+        "hex": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:122-128（str.encode 大写 hex）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/sha256_hex_upper/1",
+      "input": {
+        "data_len": 3,
+        "data_sha256_lower": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+      },
+      "output": {
+        "valid": null,
+        "hex": "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:122-128（str.encode 大写 hex）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/sha256_hex_upper/2",
+      "input": {
+        "data_len": 20,
+        "data_sha256_lower": "84734212296e02e7878775d6983b6ef358f74dd59a3914db5c568e946bc18f4a"
+      },
+      "output": {
+        "valid": null,
+        "hex": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:122-128（str.encode 大写 hex）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/sha256_hex_upper/3",
+      "input": {
+        "data_len": 1048576,
+        "data_sha256_lower": "15d414601da8558309434ed89fe9bf86cef3d99f864a26b225c04b49f3653a7a"
+      },
+      "output": {
+        "valid": null,
+        "hex": "15D414601DA8558309434ED89FE9BF86CEF3D99F864A26B225C04B49F3653A7A",
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:122-128（str.encode 大写 hex）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/extract_body_sha256/0",
+      "input": {
+        "body": "Release notes\nSHA256: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\nend"
+      },
+      "output": {
+        "valid": null,
+        "hex": null,
+        "extracted": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+      },
+      "truth_ref": "downloader.py:544-549（正则由真源 AST 读取）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/extract_body_sha256/1",
+      "input": {
+        "body": "**SHA256**: `cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc`"
+      },
+      "output": {
+        "valid": null,
+        "hex": null,
+        "extracted": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      },
+      "truth_ref": "downloader.py:544-549（正则由真源 AST 读取）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/extract_body_sha256/2",
+      "input": {
+        "body": "no hash here"
+      },
+      "output": {
+        "valid": null,
+        "hex": null,
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:544-549（正则由真源 AST 读取）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-23/extract_body_sha256/3",
+      "input": {
+        "body": "SHA256: DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD trailing"
+      },
+      "output": {
+        "valid": null,
+        "hex": null,
+        "extracted": null
+      },
+      "truth_ref": "downloader.py:544-549（正则由真源 AST 读取）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

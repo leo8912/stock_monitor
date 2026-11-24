@@ -1,0 +1,97 @@
+{
+  "source": "python_truth",
+  "category": "updater_mirrors",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-20/mirrors/list_3",
+      "input": {
+        "raw": [
+          "https://a.example/",
+          "https://b.example",
+          " https://c.example/ "
+        ]
+      },
+      "output": {
+        "mirrors": [
+          "https://a.example/",
+          "https://b.example/",
+          "https://c.example/"
+        ]
+      },
+      "truth_ref": "downloader.py:39-71",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-20/mirrors/list_dup_comment",
+      "input": {
+        "raw": [
+          "# comment",
+          "https://a.example",
+          "https://a.example/",
+          "ftp://bad.example",
+          "",
+          "https://b.example/"
+        ]
+      },
+      "output": {
+        "mirrors": [
+          "https://a.example/",
+          "https://b.example/"
+        ]
+      },
+      "truth_ref": "downloader.py:39-71",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-20/mirrors/list_other",
+      "input": {
+        "raw": [
+          "http://plain.example",
+          "https://secure.example/"
+        ]
+      },
+      "output": {
+        "mirrors": [
+          "http://plain.example/",
+          "https://secure.example/"
+        ]
+      },
+      "truth_ref": "downloader.py:39-71",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-20/mirrors/text_multiline",
+      "input": {
+        "raw": "https://m1.example/\r\nhttps://m2.example,\n#skip\nhttps://m3.example"
+      },
+      "output": {
+        "mirrors": [
+          "https://m1.example/",
+          "https://m2.example/",
+          "https://m3.example/"
+        ]
+      },
+      "truth_ref": "downloader.py:39-71",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-20/mirrors/other_type",
+      "input": {
+        "raw": 12345
+      },
+      "output": {
+        "mirrors": []
+      },
+      "truth_ref": "downloader.py:39-71",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

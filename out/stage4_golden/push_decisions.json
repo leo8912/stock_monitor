@@ -1,0 +1,104 @@
+{
+  "source": "python_truth",
+  "category": "push_decisions",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "push_new_signal",
+      "input": {
+        "state": null,
+        "score": 3,
+        "now": 1000.0,
+        "config": {
+          "quant_alert_cooldown": 1800,
+          "quant_alert_score_threshold": 2
+        }
+      },
+      "output": {
+        "allow": true,
+        "reason_text": "新信号",
+        "placeholder": {
+          "last_score": 3,
+          "last_push_ts": 1000.0
+        }
+      },
+      "truth_ref": "quant_worker.py:804-852",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "push_cooldown_small_diff",
+      "input": {
+        "state": {
+          "last_score": 3,
+          "last_push_ts": 1000.0
+        },
+        "score": 3,
+        "now": 1000.0,
+        "config": {
+          "quant_alert_cooldown": 1800,
+          "quant_alert_score_threshold": 2
+        }
+      },
+      "output": {
+        "allow": false,
+        "reason_text": "冷却中 (剩余1800s)",
+        "placeholder": null
+      },
+      "truth_ref": "quant_worker.py:804-852",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "push_cooldown_score_changed",
+      "input": {
+        "state": {
+          "last_score": 3,
+          "last_push_ts": 1000.0
+        },
+        "score": 5,
+        "now": 1000.0,
+        "config": {
+          "quant_alert_cooldown": 1800,
+          "quant_alert_score_threshold": 2
+        }
+      },
+      "output": {
+        "allow": true,
+        "reason_text": "评分显著变化 (+3→+5)",
+        "placeholder": {
+          "last_score": 5,
+          "last_push_ts": 1000.0
+        }
+      },
+      "truth_ref": "quant_worker.py:804-852",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "push_cooldown_ended",
+      "input": {
+        "state": {
+          "last_score": 3,
+          "last_push_ts": -800.0
+        },
+        "score": 3,
+        "now": 1000.0,
+        "config": {
+          "quant_alert_cooldown": 1800,
+          "quant_alert_score_threshold": 2
+        }
+      },
+      "output": {
+        "allow": true,
+        "reason_text": "冷却结束",
+        "placeholder": {
+          "last_score": 3,
+          "last_push_ts": 1000.0
+        }
+      },
+      "truth_ref": "quant_worker.py:804-852",
+      "no_swallowed_exception": true
+    }
+  ]
+}

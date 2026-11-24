@@ -19,7 +19,19 @@ Thumbs.db
 !/out/*.bat
 !/out/*.ps1
 !/out/*.py
+# 阶段 3/4/5 Python 真源 frozen golden 基准纳入版本控制：
+# CI parity job 直接读这些快照对拍，且真源 D:\code\stock 不可在 runner 上重建。
+!/out/stage3_golden/
+!/out/stage4_golden/
+!/out/stage5_golden/
+# MACD 柱 golden 由 stock-core/src/macd.rs 的 include_str! 编译期嵌入，
+# 不入库会导致任何新克隆 / CI 直接编译失败（error: couldn't read ...）。
+!/out/macd_golden/
 *.jsonl
+
+# Python 字节码缓存（verify_window_behavior.pyc 曾被误跟踪）
+__pycache__/
+*.pyc
 
 # 阶段 3 导出产物（每日生成，不纳入版本控制）
 /analysis_reports/

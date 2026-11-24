@@ -1,0 +1,179 @@
+{
+  "source": "python_truth",
+  "category": "updater_release",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-19/release/v_prefix",
+      "input": {
+        "tag_name": "v1.2.3",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "1.2.3",
+        "parse_latest": "1.2.3",
+        "parse_current": "1.0.0",
+        "ordering": "Greater",
+        "update_available": true
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/stock_monitor_prefix",
+      "input": {
+        "tag_name": "stock_monitor_v1.2.3",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "1.2.3",
+        "parse_latest": "1.2.3",
+        "parse_current": "1.0.0",
+        "ordering": "Greater",
+        "update_available": true
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/global_replace_defect",
+      "input": {
+        "tag_name": "1.0.dev1",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "1.0.de1",
+        "parse_latest": null,
+        "parse_current": "1.0.0",
+        "ordering": null,
+        "update_available": null
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/equal",
+      "input": {
+        "tag_name": "v1.0.0",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "1.0.0",
+        "parse_latest": "1.0.0",
+        "parse_current": "1.0.0",
+        "ordering": "Equal",
+        "update_available": false
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/older",
+      "input": {
+        "tag_name": "v0.9.9",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "0.9.9",
+        "parse_latest": "0.9.9",
+        "parse_current": "1.0.0",
+        "ordering": "Less",
+        "update_available": false
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/pre_release",
+      "input": {
+        "tag_name": "v1.2.3rc1",
+        "current_version": "1.2.3"
+      },
+      "output": {
+        "normalized": "1.2.3rc1",
+        "parse_latest": "1.2.3rc1",
+        "parse_current": "1.2.3",
+        "ordering": "Less",
+        "update_available": false
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/post_release",
+      "input": {
+        "tag_name": "v1.2.3.post1",
+        "current_version": "1.2.3"
+      },
+      "output": {
+        "normalized": "1.2.3.post1",
+        "parse_latest": "1.2.3.post1",
+        "parse_current": "1.2.3",
+        "ordering": "Greater",
+        "update_available": true
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/empty_tag",
+      "input": {
+        "tag_name": "",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "",
+        "parse_latest": null,
+        "parse_current": "1.0.0",
+        "ordering": null,
+        "update_available": null
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/invalid_tag",
+      "input": {
+        "tag_name": "not-a-version",
+        "current_version": "1.0.0"
+      },
+      "output": {
+        "normalized": "not-a-ersion",
+        "parse_latest": null,
+        "parse_current": "1.0.0",
+        "ordering": null,
+        "update_available": null
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-19/release/current_invalid",
+      "input": {
+        "tag_name": "v1.2.3",
+        "current_version": "not-a-version"
+      },
+      "output": {
+        "normalized": "1.2.3",
+        "parse_latest": "1.2.3",
+        "parse_current": null,
+        "ordering": null,
+        "update_available": null
+      },
+      "truth_ref": "checker.py:38-56 / packaging.version.parse（venv 真实产出）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

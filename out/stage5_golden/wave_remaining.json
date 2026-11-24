@@ -1,0 +1,462 @@
+{
+  "source": "python_truth",
+  "category": "wave_remaining",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/two_up_0",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "",
+          "confidence": 0.7,
+          "rule_check": ""
+        },
+        "actual_current_price": null,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": {
+          "target_price": 18.09,
+          "remaining_pct": 20.599999999999998,
+          "remaining_days_est": 5,
+          "basis": "浪1幅度×1.618"
+        },
+        "avg_days": 5,
+        "up_segments": [
+          5.0
+        ],
+        "down_segments": [],
+        "last_peak": 15.0,
+        "last_trough": 10.0,
+        "resolved_price": 15.0,
+        "estimate_inputs": {
+          "wave": "3",
+          "trend": "bullish",
+          "extremes_len": 2,
+          "curr_price": 15.0
+        },
+        "bullish_target": {
+          "price": 18.09,
+          "basis": "浪1幅度×1.618"
+        },
+        "bearish_target": null
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/two_down_1",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "5",
+          "trend": "bullish",
+          "desc": "",
+          "confidence": 0.8,
+          "rule_check": ""
+        },
+        "actual_current_price": 13.0,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": null,
+        "avg_days": 5,
+        "up_segments": [],
+        "down_segments": [
+          8.0
+        ],
+        "last_peak": 20.0,
+        "last_trough": 12.0,
+        "resolved_price": 13.0,
+        "estimate_inputs": {
+          "wave": "5",
+          "trend": "bullish",
+          "extremes_len": 2,
+          "curr_price": 13.0
+        },
+        "bullish_target": null,
+        "bearish_target": null
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/five_alternating_2",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            14.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "4",
+          "trend": "bullish",
+          "desc": "",
+          "confidence": 0.6,
+          "rule_check": ""
+        },
+        "actual_current_price": null,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": {
+          "target_price": 11.708,
+          "remaining_pct": -16.37142857142857,
+          "remaining_days_est": 4,
+          "basis": "浪3幅度×0.382回调"
+        },
+        "avg_days": 4,
+        "up_segments": [
+          5.0,
+          6.0
+        ],
+        "down_segments": [
+          3.0,
+          4.0
+        ],
+        "last_peak": 18.0,
+        "last_trough": 14.0,
+        "resolved_price": 14.0,
+        "estimate_inputs": {
+          "wave": "4",
+          "trend": "bullish",
+          "extremes_len": 5,
+          "curr_price": 14.0
+        },
+        "bullish_target": {
+          "price": 11.708,
+          "basis": "浪3幅度×0.382回调"
+        },
+        "bearish_target": null
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/with_current_3",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "current",
+            13.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "",
+          "confidence": 0.75,
+          "rule_check": ""
+        },
+        "actual_current_price": 12.5,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": {
+          "target_price": 12.0,
+          "remaining_pct": -4.0,
+          "remaining_days_est": 4,
+          "basis": "浪A幅度等长"
+        },
+        "avg_days": 4,
+        "up_segments": [
+          5.0
+        ],
+        "down_segments": [
+          3.0
+        ],
+        "last_peak": 15.0,
+        "last_trough": 12.0,
+        "resolved_price": 12.5,
+        "estimate_inputs": {
+          "wave": "C",
+          "trend": "bearish",
+          "extremes_len": 3,
+          "curr_price": 12.5
+        },
+        "bullish_target": null,
+        "bearish_target": {
+          "price": 12.0,
+          "basis": "浪A幅度等长"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/single_4",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "B",
+          "trend": "bearish",
+          "desc": "",
+          "confidence": 0.65,
+          "rule_check": ""
+        },
+        "actual_current_price": 20.0,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": null,
+        "avg_days": 20,
+        "up_segments": [],
+        "down_segments": [],
+        "last_peak": 20.0,
+        "last_trough": null,
+        "resolved_price": 20.0,
+        "estimate_inputs": null,
+        "bullish_target": null,
+        "bearish_target": null
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/two_up_5",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "unknown",
+          "trend": "bullish",
+          "desc": "",
+          "confidence": 0.3,
+          "rule_check": ""
+        },
+        "actual_current_price": 11.0,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": null,
+        "avg_days": 5,
+        "up_segments": [
+          5.0
+        ],
+        "down_segments": [],
+        "last_peak": 15.0,
+        "last_trough": 10.0,
+        "resolved_price": 11.0,
+        "estimate_inputs": null,
+        "bullish_target": null,
+        "bearish_target": null
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/two_down_6",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "1",
+          "trend": "bullish",
+          "desc": "",
+          "confidence": 0.45,
+          "rule_check": ""
+        },
+        "actual_current_price": 15.5,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": null,
+        "avg_days": 5,
+        "up_segments": [],
+        "down_segments": [
+          8.0
+        ],
+        "last_peak": 20.0,
+        "last_trough": 12.0,
+        "resolved_price": 15.5,
+        "estimate_inputs": null,
+        "bullish_target": null,
+        "bearish_target": null
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-08/remaining/five_alternating_7",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            14.0
+          ]
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "",
+          "confidence": 0.55,
+          "rule_check": ""
+        },
+        "actual_current_price": 9.0,
+        "fib_coefficients": {
+          "wave_5_target": 0.618,
+          "wave_4_retrace": 0.382,
+          "wave_b_retrace": 0.5
+        }
+      },
+      "output": {
+        "remaining": {
+          "target_price": 15.0,
+          "remaining_pct": 66.66666666666666,
+          "remaining_days_est": 4,
+          "basis": "浪A幅度等长"
+        },
+        "avg_days": 4,
+        "up_segments": [
+          5.0,
+          6.0
+        ],
+        "down_segments": [
+          3.0,
+          4.0
+        ],
+        "last_peak": 18.0,
+        "last_trough": 14.0,
+        "resolved_price": 9.0,
+        "estimate_inputs": {
+          "wave": "C",
+          "trend": "bearish",
+          "extremes_len": 5,
+          "curr_price": 9.0
+        },
+        "bullish_target": null,
+        "bearish_target": {
+          "price": 15.0,
+          "basis": "浪A幅度等长"
+        }
+      },
+      "truth_ref": "wave_analyzer.py:696-864",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

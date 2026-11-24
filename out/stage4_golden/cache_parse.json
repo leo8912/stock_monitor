@@ -1,0 +1,174 @@
+{
+  "source": "python_truth",
+  "category": "cache_parse",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "cache_new_format",
+      "input": {
+        "data_keys": [
+          "sh600519::MACD底背离"
+        ],
+        "note": "新格式状态对象"
+      },
+      "output": {
+        "last_signal_time": [
+          [
+            [
+              "sh600519",
+              "MACD底背离"
+            ],
+            900.0
+          ]
+        ],
+        "signal_states": [
+          [
+            [
+              "sh600519",
+              "MACD底背离"
+            ],
+            {
+              "last_score": 3,
+              "last_push_ts": 900.0
+            }
+          ]
+        ],
+        "expired_count": 0,
+        "skipped_bad_keys": 0
+      },
+      "truth_ref": "signal_cache.py:20-64 / quant_worker.py:45",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "cache_legacy_timestamp",
+      "input": {
+        "data_keys": [
+          "sh600519::MACD底背离"
+        ],
+        "note": "旧格式裸时间戳"
+      },
+      "output": {
+        "last_signal_time": [
+          [
+            [
+              "sh600519",
+              "MACD底背离"
+            ],
+            900.0
+          ]
+        ],
+        "signal_states": [],
+        "expired_count": 0,
+        "skipped_bad_keys": 0
+      },
+      "truth_ref": "signal_cache.py:20-64 / quant_worker.py:45",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "cache_bad_key",
+      "input": {
+        "data_keys": [
+          "good",
+          "a::b::c",
+          "ok::key"
+        ],
+        "note": "split('::') != 2 段跳过"
+      },
+      "output": {
+        "last_signal_time": [
+          [
+            [
+              "ok",
+              "key"
+            ],
+            900.0
+          ]
+        ],
+        "signal_states": [],
+        "expired_count": 0,
+        "skipped_bad_keys": 2
+      },
+      "truth_ref": "signal_cache.py:20-64 / quant_worker.py:45",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "cache_non_finite",
+      "input": {
+        "data_keys": [
+          "a::nan",
+          "b::inf",
+          "c::str",
+          "d::ok"
+        ],
+        "note": "NaN/Inf/字符串为非法时间戳；Rust 侧 JSON 无 NaN 字面量，用非数值类型等价验证"
+      },
+      "output": {
+        "last_signal_time": [
+          [
+            [
+              "d",
+              "ok"
+            ],
+            900.0
+          ]
+        ],
+        "signal_states": [],
+        "expired_count": 3,
+        "skipped_bad_keys": 0
+      },
+      "truth_ref": "signal_cache.py:20-64 / quant_worker.py:45",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "cache_expiry_strictly_greater",
+      "input": {
+        "now": 100000.0,
+        "note": "now-v == 86400 保留、86401 剔除（严格大于）"
+      },
+      "output": {
+        "last_signal_time": [
+          [
+            [
+              "a",
+              "exact"
+            ],
+            13600.0
+          ]
+        ],
+        "signal_states": [],
+        "expired_count": 1,
+        "skipped_bad_keys": 0
+      },
+      "truth_ref": "signal_cache.py:20-64 / quant_worker.py:45",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "cache_24h_sliding",
+      "input": {
+        "now": 88000.0,
+        "note": "跨自然日但 elapsed < 86400 保留，不按自然日清零（Q-D）"
+      },
+      "output": {
+        "last_signal_time": [
+          [
+            [
+              "a",
+              "cross_day"
+            ],
+            1600.0
+          ]
+        ],
+        "signal_states": [],
+        "expired_count": 1,
+        "skipped_bad_keys": 0
+      },
+      "truth_ref": "signal_cache.py:20-64 / quant_worker.py:45",
+      "no_swallowed_exception": true
+    }
+  ]
+}

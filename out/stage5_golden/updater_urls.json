@@ -1,0 +1,167 @@
+{
+  "source": "python_truth",
+  "category": "updater_urls",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-21/urls/empty",
+      "input": {
+        "official_url": "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip",
+        "mirrors": []
+      },
+      "output": {
+        "urls": [
+          [
+            "GitHub原始地址",
+            "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ]
+        ]
+      },
+      "truth_ref": "downloader.py:142-160",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-21/urls/one_mirror",
+      "input": {
+        "official_url": "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip",
+        "mirrors": [
+          "https://m1.example/"
+        ]
+      },
+      "output": {
+        "urls": [
+          [
+            "镜像1",
+            "https://m1.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "GitHub原始地址",
+            "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ]
+        ]
+      },
+      "truth_ref": "downloader.py:142-160",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-21/urls/trailing_slash",
+      "input": {
+        "official_url": "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip",
+        "mirrors": [
+          "https://m1.example",
+          "https://m2.example/"
+        ]
+      },
+      "output": {
+        "urls": [
+          [
+            "镜像1",
+            "https://m1.examplehttps://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "镜像2",
+            "https://m2.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "GitHub原始地址",
+            "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ]
+        ]
+      },
+      "truth_ref": "downloader.py:142-160",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-21/urls/duplicate",
+      "input": {
+        "official_url": "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip",
+        "mirrors": [
+          "https://m1.example/",
+          "https://m1.example/"
+        ]
+      },
+      "output": {
+        "urls": [
+          [
+            "镜像1",
+            "https://m1.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "镜像2",
+            "https://m1.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "GitHub原始地址",
+            "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ]
+        ]
+      },
+      "truth_ref": "downloader.py:142-160",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-21/urls/three",
+      "input": {
+        "official_url": "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip",
+        "mirrors": [
+          "https://m1.example/",
+          "https://m2.example/",
+          "https://m3.example/"
+        ]
+      },
+      "output": {
+        "urls": [
+          [
+            "镜像1",
+            "https://m1.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "镜像2",
+            "https://m2.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "镜像3",
+            "https://m3.example/https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ],
+          [
+            "GitHub原始地址",
+            "https://github.com/leo8912/stock_monitor/releases/download/v1.2.3/update.zip"
+          ]
+        ]
+      },
+      "truth_ref": "downloader.py:142-160",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-21/urls/zip_name",
+      "input": {
+        "official_url": "https://github.com/x/y/releases/download/v9/pkg.zip",
+        "mirrors": [
+          "https://ghproxy.example/"
+        ]
+      },
+      "output": {
+        "urls": [
+          [
+            "镜像1",
+            "https://ghproxy.example/https://github.com/x/y/releases/download/v9/pkg.zip"
+          ],
+          [
+            "GitHub原始地址",
+            "https://github.com/x/y/releases/download/v9/pkg.zip"
+          ]
+        ]
+      },
+      "truth_ref": "downloader.py:142-160",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}
