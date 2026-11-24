@@ -6,3 +6,7 @@ docs/endpoint-contract.md text eol=lf
 Cargo.toml text eol=lf
 Cargo.lock text eol=lf
 */Cargo.toml text eol=lf
+# stage5 golden 里的 GBK 字节快照被 manifest.json 的 SHA-256 断言
+# （scripts/parity_stage5_longtail.py 的 manifest SHA-256 一致项）。
+# 它们是二进制基准，必须按原字节检出：否则 CRLF 转换会把 1645 B 变成 1695 B。
+out/stage5_golden/*.bin binary
