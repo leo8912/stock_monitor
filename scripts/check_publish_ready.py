@@ -44,7 +44,18 @@ REQUIRED_FIELDS: tuple[str, ...] = (
     "license",
     "readme",
 )
+# 必须存在的 eol=lf 规则（逐条断言，顺序不限、不允许重复）：
+# 1) 契约文件：纯 LF 是阶段 5 的既有硬约束。
+# 2) 三个 Cargo 文件：被 stock-core/tests/stage5_longtail.rs 与
+#    parity_stage4_signals.py 的 SHA-256 整文件基线断言；Windows 默认
+#    core.autocrlf=true 检出时会转 CRLF，使哈希与基线不符、干净克隆必红。
 EXPECTED_GITATTRIBUTES: str = "docs/endpoint-contract.md text eol=lf"
+REQUIRED_GITATTRIBUTES: tuple[str, ...] = (
+    EXPECTED_GITATTRIBUTES,
+    "Cargo.toml text eol=lf",
+    "Cargo.lock text eol=lf",
+    "*/Cargo.toml text eol=lf",
+)
 GITATTRIBUTES_REL: str = ".gitattributes"
 CONTRACT_REL: str = "docs/endpoint-contract.md"
 CHANGELOG_REL: str = "CHANGELOG.md"
@@ -201,15 +212,19 @@ def check_gitattributes() -> None:
     check(not raw.startswith(b"\xef\xbb\xbf"), f"{GITATTRIBUTES_REL} 无 UTF-8 BOM")
     bare_cr: int = raw.count(b"\r") - raw.count(b"\r\n")
     check(bare_cr == 0, f"{GITATTRIBUTES_REL} 无裸 CR（bare_cr={bare_cr}）")
-    # 允许行尾为 LF 或 CRLF（core.autocrlf=true 检出时可能出现），但语义必须精确一行。
+    # 允许行尾为 LF 或 CRLF（core.autocrlf=true 检出时可能出现）。
     text: str = raw.decode("utf-8").replace("\r\n", "\n")
-    exact: bool = (
-        text.splitlines() == [EXPECTED_GITATTRIBUTES]
-        and text in (EXPECTED_GITATTRIBUTES, EXPECTED_GITATTRIBUTES + "\n")
+    lines: list[str] = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    rules: list[str] = [ln for ln in lines if not ln.startswith("#")]
+    missing: list[str] = [r for r in REQUIRED_GITATTRIBUTES if r not in rules]
+    duplicated: list[str] = [r for r in REQUIRED_GITATTRIBUTES if rules.count(r) > 1]
+    check(
+        not missing,
+        f"{GITATTRIBUTES_REL} 含全部必需的 eol=lf 规则（缺失：{missing}）",
     )
     check(
-        exact,
-        f"{GITATTRIBUTES_REL} 内容精确等于单行 {EXPECTED_GITATTRIBUTES!r}",
+        not duplicated,
+        f"{GITATTRIBUTES_REL} 无重复规则（重复：{duplicated}）",
     )
     check(
         "* text=auto" not in text and not text.lstrip().startswith("*"),

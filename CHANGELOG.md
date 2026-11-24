@@ -13,6 +13,80 @@
 
 ## [Unreleased]
 
+### 第二十轮 · P0-1 收盘导出接线 / P0-2 MACD 柱对齐 / 交付闭环修补（2026-11-24）
+
+> 本节记录阶段 5 之后第一条真正的「能力接线」增量：把已存在但从未被消费的
+> 收盘导出与量化扫描接进 GUI worker，并把 MACD 柱逐值对齐真源 pandas_ta。
+> 同时修掉三处会让**新克隆直接失败**的交付缺陷（golden 未入库 / CRLF 破坏
+> SHA-256 基线 / `.pyc` 误跟踪）。
+
+#### Added
+
+- `stock-app/src/export_jobs.rs`（新）：把 `main.rs` 的 B→C→A→推送构造链搬迁为
+  可复用模块，入参从 `&CliArgs` 解耦为 `dir` / `days` / `codes`，使 GUI worker 可调用。
+  CLI 行为逐字不变，`main.rs` 净减 95 行。
+- `stock-app/src/app.rs::CloseExportDriver`：挂现有 worker loop，每 60s 节流
+  `tick()`（`should_export_now` + `CloseExportState`），**不新起后台线程**；
+  默认 `close_export_enabled=false` → `Skip(Disabled)` 零副作用。
+- `stock-core/src/macd.rs`（新）：`ema_presma` / `macd` / `macd_histogram`，逐值对齐
+  pandas_ta `MACDh_12_26_9`（`presma=True` / `adjust=False`，`n<34` 三列全 `None`）；
+  3 个离线单测，其中 golden 用 `include_str!` 编译期嵌入。
+- `stock-app/src/app.rs::QuantScanDriver`：量化扫描调度骨架，默认 `quant_enabled=false`
+  恒不触发；`t25`/`t26` 锁死关闭态与 `quant_scan_interval` 节流。
+- `scripts/verify_macd_golden.py`：由一次性 `out/qa_macd_golden_verify.py` 转正，
+  改用仓库相对路径，用真源 venv 的 pandas_ta 独立重算 golden 并逐值比对。
+- `out/macd_golden/macd_hist_golden.json`：5 case 的 MACD 柱基准（4 个真序列 + 1 个
+  `n=20` 短序列），由 Python 真源独立生成，非 Rust 自证。
+
+#### Changed
+
+- `easyquotation/src/http.rs`：`reqwest::Client` 改为进程级 `OnceLock` 共享，
+  每个 `Http` 只克隆句柄；轮询刷新不再反复重建连接池。
+- `stock-app/src/taskbar.rs::apply_settings_backdrop`：Win11 系统亚克力
+  （`DWMWA_USE_HOSTBACKDROPBRUSH` + `DWMWA_SYSTEMBACKDROP_TYPE`），`STOCK_APP_GLASS=0`
+  可关闭；不支持的系统 `DwmSetWindowAttribute` 返回非 0，无害降级为纯色玻璃。
+- `stock-app/src/config.rs`：删除三个零调用方的预留 API（`window_position` /
+  `set_window_position` / `holidays_for`）；`parse_window_pos` 的真实生产调用点在
+  `sanitize()` 内，保留。
+- `docs/endpoint-contract.md` 条款 17-21：登记「用 worker loop 轮询替代
+  `schedule.rs` 常驻线程」这一有意偏差及其四条理由。
+
+#### Fixed
+
+- **`out/macd_golden/` 未入库会导致编译失败**：`macd.rs` 用 `include_str!` 编译期嵌入
+  该 golden，而 `.gitignore` 的 `/out/*` 白名单只补了 stage3/4/5。已在干净 worktree
+  实证 `error: couldn't read .../out/macd_golden/macd_hist_golden.json (os error 3)`。
+  本次补 `!/out/macd_golden/` 并把 golden 入库。
+- **CRLF 破坏 `Cargo.toml` / `Cargo.lock` 的 SHA-256 基线**：
+  `stock-core/tests/stage5_longtail.rs:1646-1670` 与 `parity_stage4_signals.py` 的
+  `CARGO_BASELINE` 做整文件哈希断言，但 Windows 默认 `core.autocrlf=true` 会在检出时
+  把 `Cargo.toml` 从 101 B 转成 104 B，哈希变成 `ff8f5d00…`（基线 `5fd2ac62…`），
+  任何新克隆的 `stage5_longtail` 必红（已在 `f33d13c` 干净 worktree 实证）。
+  本次在 `.gitattributes` 为 `Cargo.toml` / `Cargo.lock` / `*/Cargo.toml` 固化 `eol=lf`。
+- `scripts/__pycache__/verify_window_behavior.cpython-313.pyc` 曾被 git 跟踪；
+  本次出库并新增 `__pycache__/` 与 `*.pyc` 忽略规则。
+
+#### 门禁（本机实跑）
+
+- `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings`：0 错误。
+- `cargo test --workspace --exclude pyeasyquotation`：**425 passed / 0 failed / 9 ignored**
+  （第十九轮 419+9，本轮 +6：`t24`/`t25`/`t26` + `macd.rs` 3 个）。
+- Python：契约 3 源 114 键 6 约束 / publish-ready 39 断言 0 FAIL（本轮因 `.gitattributes` 增 3 条 eol=lf 规则而 +1） / stage3 73-0-0 /
+  stage4 673-0-0 / stage5 1864-0-0（246 case 0 mismatch）。
+- `scripts/verify_macd_golden.py`：5 case 逐值 0 mismatch。
+- **干净克隆复核**：`git worktree add --detach` 后在 `37dc0d4` 实跑
+  `cargo test -p stock-core` 全绿（含 `cargo_toml_dependencies_unchanged`）。
+
+#### 已知边界
+
+- 量化链路只完成**第一步（调度骨架）**：`macd.rs` 目前除自身单测外无消费者，
+  `QuantScanDriver::is_due` 为真时只记录刻度，未接「K 线 → MACD → pipeline」。
+- `close_export_enabled` 与 `quant_enabled` 默认均为 `false`，GUI 无开关，
+  需手工改 `config.json` 才会触发；本轮不提供界面入口。
+- 收盘导出链路的推送仍是「只构造不发送」（凭据位恒 `false`）。
+
+---
+
 ### 第十九轮 · 双击收起主界面 / 设置窗取消置顶（2026-11-13）
 
 > 本节是阶段 5 之后的**实际代码增量**；下方「阶段 5 发布就绪子集」保留为
