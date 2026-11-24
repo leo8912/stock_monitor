@@ -13,6 +13,57 @@
 
 ## [Unreleased]
 
+### 第二十二轮 · 量化链路第二步接线（K 线 → MACD → BOLL → pipeline）（2026-11-24）
+
+> 本节把前两轮的纯计算模块接进真实作业链：`macd.rs` / `boll.rs` 此前除自身单测外
+> 无任何消费者，`QuantScanDriver::is_due` 为真时只记录刻度。现在开启
+> `quant_enabled=true` 后，worker 会真的跑完「取数 → 计算 → 编排」。
+
+#### Added
+
+- `stock-app/src/quant_jobs.rs`（新）：`macd_hist_aligned` / `build_input` / `scan_all`，
+  把 `model::fetch_daily_bars` 的日线串到 `macd::macd_histogram`、
+  `boll::boll_position_desc`、`quant::run_quant_pipeline`。6 个离线单测。
+- `stock-core/src/calendar.rs`：`now_cn_datetime_string` / `now_epoch_seconds`，
+  供**无 chrono 依赖**的 `stock-app` 注入 `PipelineInput.now_cn` / `now_epoch`。
+- `app.rs::WorkerMsg::Quant(ScanSummary)`：worker → UI 的扫描汇总通道；
+  设置页「外观 → 关于」新增一行如实统计（未运行时整行不显示）。
+- `t27` / `t28`：锁死「关闭态不调度」与「作业链纯函数确定性」。
+
+#### 关键语义：MACD 柱的 NaN 用 `f64::NAN` 表达，不是 `0.0`
+
+真源 `describe_macd_divergence` 直接读 `df["MACDh_12_26_9"]`，前 33 根是 NaN，
+与价格比较时 `NaN < x` / `NaN > x` 恒 `False`，因此这些位置**不会**触发背离。
+`macd_histogram` 返回 `Vec<Option<f64>>`，转 `Vec<f64>` 时把 `None` 映射为
+`f64::NAN`。若用 `0.0` 填充，前 33 根会凭空产生「柱值 0」的假极值点，
+背离判定会被静默改写——`macd_hist_aligned_uses_nan_not_zero_for_short_series`
+锁死这一点。
+
+#### 有意偏差（如实登记）
+
+- `merge_items` 的 `p_info` 用**最后一根日线收盘价**、涨跌幅填 `0.0`；真源用实时
+  行情。本模块不额外联网，故不伪报实时价。
+- `prior_states` / `cache_data` / `history_list` / `last_report_marker` 本轮恒为
+  空 / 默认值：防抖缓存与复盘 marker 的持久化不在本步范围。
+- 推送仍**只构造不发送**，凭据位恒 `false`，零外发。
+
+#### 门禁（本机实跑）
+
+- `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings`：0 错误。
+- `cargo test --workspace --exclude pyeasyquotation`：**437 passed / 0 failed / 9 ignored**
+  （第二十一轮 429，本轮 +8：`quant_jobs` 6 个 + `t27`/`t28`）。
+- 契约 / publish-ready 39 断言 / stage3 / stage4 / stage5 / verify_macd / verify_boll：
+  全部保持 EXIT=0。
+- `--quant-dry-run` CLI 回归：`emitted=false`，零 HTTP、零凭据、零后台线程。
+
+#### 已知边界
+
+- `quant_enabled` 默认仍为 `false`，GUI 无开关（只保留在 `config.json`）；
+  这是刻意设计：真实联网扫描需要用户显式开启。
+- 信号防抖缓存、复盘 marker、推送发送三者仍未持久化 / 未外发。
+
+---
+
 ### 第二十一轮 · BOLL 位置描述逐字对齐（P0-2 第二步前置）（2026-11-24）
 
 > 本节补上量化链路的**输入依赖**：`PipelineInput.pos_desc` 此前只能由 fixture 注入

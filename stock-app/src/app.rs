@@ -54,6 +54,7 @@ use crate::model::{
     columns, fetch, fetch_breadth, fetch_dark_index_for_display, normalize_code, window_size,
     Breadth, DarkIndex, Row, Snapshot, FONT_SIZE, ROW_HEIGHT, STATUS_BAR_HEIGHT,
 };
+use crate::quant_jobs;
 #[cfg(windows)]
 use crate::taskbar;
 
@@ -131,6 +132,8 @@ pub enum WorkerMsg {
     /// 全市场股票目录（代码 + 名称），由 UI 线程写入 `StockStore`
     Catalog(Vec<StockRecord>),
     Dark(DarkStatus),
+    /// P0-2 第二步：一次量化扫描的汇总（只含统计与信号名，不含推送动作）。
+    Quant(quant_jobs::ScanSummary),
     Fatal(String),
 }
 
@@ -276,11 +279,17 @@ fn spawn_worker(
                 close_export_at = Some(Instant::now());
             }
 
-            // 量化扫描调度（P0 第二项第一步）：默认关闭恒不触发。第二步在 is_due
-            // 为真处接入真实 K 线 → MACD 柱 → run_quant_pipeline 作业链；当前仅记录刻度。
+            // 量化扫描（P0 第二项第二步）：默认 quant_enabled=false → is_due 恒 false，
+            // 不取数/不算/不写库/不推送。开启后按 quant_scan_interval 节流跑完整作业链：
+            // 自选股 → 腾讯日线（qfq, 350 根）→ MACD 柱 → BOLL 位置 → run_quant_pipeline。
+            // 全程零外发：推送只构造不发送，凭据位恒 false。
             let now = Instant::now();
             if quant_scan.is_due(&app_cfg, now) {
+                let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
+                let summary = run_quant_tick(&rt, &codes);
                 quant_scan.mark_scanned(now);
+                let _ = tx.send(WorkerMsg::Quant(summary));
+                ctx.request_repaint();
             }
 
             // 暗盘（较慢，单独节流）。第十二轮改用容错版：3 天不必全齐，
@@ -305,6 +314,33 @@ fn spawn_worker(
             std::thread::sleep(Duration::from_millis(120));
         }
     });
+}
+
+/// P0-2 第二步：跑一个量化扫描刻度（取数 → 计算 → 编排）。
+///
+/// 取数走与产物 A 相同的 `model::fetch_daily_bars`（腾讯日线 qfq，350 根，
+/// 对齐真源 `category=9 / offset=350`）；名称走本地 `stocks.db` 只读映射。
+/// 取数失败时返回空汇总（不 panic、不阻塞后续刷新）。
+///
+/// 本函数只在 `quant_enabled=true` 时被调用；默认关闭态零开销。
+fn run_quant_tick(rt: &tokio::runtime::Runtime, codes: &[String]) -> quant_jobs::ScanSummary {
+    if codes.is_empty() {
+        return quant_jobs::ScanSummary::default();
+    }
+    let bars = rt.block_on(crate::model::fetch_daily_bars(codes, 350));
+    if bars.is_empty() {
+        return quant_jobs::ScanSummary {
+            failed: codes.len(),
+            ..Default::default()
+        };
+    }
+    let names = crate::model::load_name_map(&crate::config::data_dir().join("stocks.db"));
+    let now_epoch = stock_core::now_epoch_seconds();
+    let now_cn = stock_core::now_cn_datetime_string();
+    let mut summary = quant_jobs::scan_all(&bars, &names, now_epoch, &now_cn);
+    // 取数整体成功的代码数少于请求数时，把差额计入 failed（便于 UI 如实显示）。
+    summary.failed += codes.len().saturating_sub(bars.len());
+    summary
 }
 
 /// 全市场统计按配置间隔节流（对应 MarketStatsWorker.interval）
@@ -799,6 +835,8 @@ pub struct StockApp {
     dark_note: Option<String>,
     errors: Vec<String>,
     last_update: Option<String>,
+    /// P0-2 第二步：最近一次量化扫描的汇总（仅统计，供设置页如实展示）。
+    quant_summary: Option<quant_jobs::ScanSummary>,
 
     watchlist: Vec<String>,
     show_settings: bool,
@@ -888,6 +926,7 @@ impl StockApp {
             dark_note: None,
             errors: Vec::new(),
             last_update: None,
+            quant_summary: None,
             watchlist: codes,
             // STOCK_APP_OPEN_SETTINGS=1：启动直接进设置页（也用于自动化截图验收）。
             show_settings: settings_logic::open_settings_on_start(
@@ -951,6 +990,9 @@ impl StockApp {
                             self.errors.push(format!("股票库写入失败: {e}"));
                         }
                     }
+                }
+                WorkerMsg::Quant(s) => {
+                    self.quant_summary = Some(s);
                 }
                 WorkerMsg::Dark(s) => {
                     self.dark_date = s.date;
@@ -1151,6 +1193,7 @@ impl StockApp {
             draft.cfg.refresh_secs, last_update, dark_date, self.dark_count, dark_note
         );
         let error_text = draft.error.clone();
+        let quant_summary = self.quant_summary.clone();
 
         // ① 顶栏 56px：只放身份信息，不放长句说明（说明归内容区页标题下）。
         egui::Panel::top("settings_header")
@@ -1295,7 +1338,9 @@ impl StockApp {
                                 settings_watchlist_page(ui, &mut draft, watchlist_view)
                             }
                             SettingsTab::Display => settings_display_page(ui, &mut draft),
-                            SettingsTab::Appearance => settings_appearance_page(ui, &mut draft),
+                            SettingsTab::Appearance => {
+                                settings_appearance_page(ui, &mut draft, quant_summary.as_ref())
+                            }
                         }
                         ui.add_space(10.0);
                     });
@@ -2143,7 +2188,11 @@ fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
 /// - 主窗口三个即时生效项从原「显示设置」页搬来；
 /// - 量化 / 导出 / 推送参数只保留在 config.json，本界面不提供开关；
 /// - 主题与偏好默认折叠；版本与能力状态用一行短状态呈现，不写免责长句。
-fn settings_appearance_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
+fn settings_appearance_page(
+    ui: &mut egui::Ui,
+    d: &mut SettingsDraft,
+    quant_summary: Option<&quant_jobs::ScanSummary>,
+) {
     settings_section(ui, "主窗口");
     settings_field(ui, "字号", |ui| {
         let w = ui.available_width();
@@ -2218,6 +2267,20 @@ fn settings_appearance_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
                 .size(11.0)
                 .color(UI_MUTED),
         );
+        // P0-2 第二步：量化扫描只在 config.json 里 quant_enabled=true 时运行，
+        // 界面不提供开关。这里如实显示最近一次刻度的统计（未运行时不显示）。
+        if let Some(q) = quant_summary {
+            let text = format!(
+                "量化扫描：{} 只 / 命中 {} 只 / 信号 {} 条 / 放行 {} 条（跳过 {} · 失败 {}）",
+                q.symbols.len(),
+                q.hit_symbols(),
+                q.signal_count(),
+                q.push_allowed(),
+                q.skipped_short,
+                q.failed
+            );
+            ui.label(RichText::new(text).size(11.0).color(UI_MUTED));
+        }
         ui.label(
             RichText::new("版本、构建号与校验值见 version.json")
                 .size(11.0)
@@ -2955,6 +3018,41 @@ mod settings_tests {
         assert!(driver.last_scan_at.is_none());
     }
 
+    #[test]
+    fn t27_quant_jobs_never_run_when_disabled() {
+        // P0-2 第二步：作业链已接线，但默认 quant_enabled=false 时 is_due 恒 false，
+        // worker 分支不进入 → 不取数、不算、不发 Quant 消息。
+        let cfg = AppConfig::default();
+        assert!(!cfg.quant_enabled);
+        let driver = QuantScanDriver::new();
+        assert!(!driver.is_due(&cfg, Instant::now() + Duration::from_secs(86_400)));
+        assert!(driver.last_scan_at.is_none());
+    }
+
+    #[test]
+    fn t28_quant_scan_summary_is_pure_and_deterministic() {
+        // 作业链核心是纯函数：同输入同输出，不读时钟、不联网。
+        use std::collections::HashMap;
+        let mut bars: HashMap<String, Vec<easyquotation::KlineBar>> = HashMap::new();
+        let series: Vec<easyquotation::KlineBar> = (0..60)
+            .map(|i| easyquotation::KlineBar {
+                date: format!("bar-{i:04}"),
+                open: 10.0 + i as f64 * 0.05,
+                close: 10.0 + i as f64 * 0.05,
+                high: 10.1 + i as f64 * 0.05,
+                low: 9.9 + i as f64 * 0.05,
+                volume: 1000.0,
+                extra: Vec::new(),
+            })
+            .collect();
+        bars.insert("sh600519".to_string(), series);
+        let names = HashMap::new();
+        let a = quant_jobs::scan_all(&bars, &names, 1000.0, "2026-11-24 14:00:00");
+        let b = quant_jobs::scan_all(&bars, &names, 1000.0, "2026-11-24 14:00:00");
+        assert_eq!(a, b);
+        assert_eq!(a.symbols.len(), 1);
+        assert_eq!(a.symbols[0].bars_len, 60);
+    }
     #[test]
     fn t26_quant_scan_interval_throttling() {
         // 开启态按 quant_scan_interval 节流：首次到期、间隔内不到期、到期后重到期。

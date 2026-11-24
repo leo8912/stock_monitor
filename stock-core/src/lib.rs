@@ -51,7 +51,8 @@ pub use store::{escape_like_pattern, market_type_for, StockRecord, StockStore};
 // rusqlite(bundled) / serde_json；stock-app 只通过 stock_core::* 调用。
 pub use calendar::{
     current_year_cn, default_holiday_calendar, holidays_for, market_session, market_session_now,
-    market_session_now_default, set_default_holiday_calendar, HolidayCalendar, MarketSession,
+    market_session_now_default, now_cn_datetime_string, now_epoch_seconds,
+    set_default_holiday_calendar, HolidayCalendar, MarketSession,
 };
 pub use dark::recent_trade_dates_from_calendar;
 pub use pinyin::{apply_pinyin, fallback_pinyin, import_pinyin_from, PinyinMap};

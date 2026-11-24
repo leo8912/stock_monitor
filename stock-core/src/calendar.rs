@@ -102,6 +102,24 @@ pub fn market_session_now_default() -> MarketSession {
     market_session_now(default_holiday_calendar().as_set())
 }
 
+/// 当前 UTC+8 的 `"YYYY-MM-DD HH:MM:SS"`。
+///
+/// 供**无 chrono 依赖**的 `stock-app` 注入 `PipelineInput.now_cn`
+/// （`quant::parse_now_cn` 按同一格式解析）。单测不覆盖（读系统时钟）。
+pub fn now_cn_datetime_string() -> String {
+    Utc::now()
+        .with_timezone(&cn_offset())
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
+
+/// 当前 Unix 时间戳（秒，含小数），供 `PipelineInput.now_epoch` 注入。
+///
+/// 与真源 `time.time()` 同义；单测不覆盖（读系统时钟）。
+pub fn now_epoch_seconds() -> f64 {
+    Utc::now().timestamp_micros() as f64 / 1_000_000.0
+}
+
 /// 当前 UTC+8 年份（供 `config::holidays_for` 等按年查询使用）。
 pub fn current_year_cn() -> i32 {
     Utc::now().with_timezone(&cn_offset()).year()

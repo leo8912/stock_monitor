@@ -23,6 +23,7 @@ mod app;
 mod config;
 mod export_jobs;
 mod model;
+mod quant_jobs;
 #[cfg(windows)]
 mod taskbar;
 mod window;
