@@ -60,6 +60,13 @@
 
 - `quant_enabled` 默认仍为 `false`，GUI 无开关（只保留在 `config.json`）；
   这是刻意设计：真实联网扫描需要用户显式开启。
+
+#### 交付产物
+
+- `build-0003` / commit `5defb55` / `15,632,384 B` /
+  SHA-256 `E8221C3CFE0E33708FB91E2909A918D7FBEB1B1511F0E73EA0B52F698EA25D88`，
+  归档于 `out/releases/build-0003/`；`version_tool.py verify` 全项 PASS
+  （含 `--help` 冒烟与拼音库校验）。第二十轮的 `build-0002`（`f33d13c`）已被替换。
 - 信号防抖缓存、复盘 marker、推送发送三者仍未持久化 / 未外发。
 
 ---
