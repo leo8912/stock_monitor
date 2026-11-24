@@ -211,3 +211,7 @@ pub mod wave_report;
 // 只追加 pub mod；既有模块声明与 pub use 一行不改。通过 `stock_core::macd::*`
 // 访问，避免与 quant.rs 已重导出的 MACD_* 常量同名冲突。
 pub mod macd;
+
+// ── P0-2 量化扫描：布林带位置描述（逐字对齐真源 get_bbands_position_desc）──
+// 同上只追加 pub mod，通过 `stock_core::boll::*` 访问。
+pub mod boll;

@@ -13,6 +13,57 @@
 
 ## [Unreleased]
 
+### 第二十一轮 · BOLL 位置描述逐字对齐（P0-2 第二步前置）（2026-11-24）
+
+> 本节补上量化链路的**输入依赖**：`PipelineInput.pos_desc` 此前只能由 fixture 注入
+> 固定串（`stock-app/src/main.rs:596` 的 `quant_pos_desc()`），Rust 侧没有真实计算。
+> 补完 BOLL 后，第二步接线才有意义（先有真 `pos_desc`，再谈 K 线 → MACD → pipeline）。
+
+#### Added
+
+- `stock-core/src/boll.rs`（新）：`bbands` / `boll_position_desc`，逐字移植真源
+  `stock_monitor/core/engine/quant_indicators.py:288-316` 的 `get_bbands_position_desc`。
+  4 个离线单测，其中 golden 用 `include_str!` 编译期嵌入。
+- `out/boll_golden/boll_pos_desc_golden.json`：11 个 case 的位置描述基准，由真源函数
+  **直接调用**产出（`scripts/gen_boll_golden.py`），非 Rust 自证。
+- `scripts/gen_boll_golden.py` / `scripts/verify_boll_golden.py`：生成与独立复核。
+
+#### 关键发现：真源实际生效的是 `pandas_ta_classic`，不是 `pandas_ta`
+
+真源 `QuantEngine._ensure_ta_active`（`quant_engine.py:603-611`）先
+`import pandas_ta_classic`、失败才退回 `import pandas_ta`。本机两个包都装了
+（classic 0.4.47 / pandas_ta 0.4.71b0），**实际注册 `df.ta` 访问器的是 classic**，
+已实测 `pd.DataFrame.ta.__module__ == 'pandas_ta_classic.core'`。
+
+两者的 `bbands` 默认 `ddof` 不同：classic 是 **0**（总体方差），pandas_ta 是 **1**
+（样本方差），列名也不同（`BBL_20_2.0` vs `BBL_20_2.0_2.0`）。若按 pandas_ta 的
+`ddof=1` 实现，`n60_mid` 用例会从「🔴 上轨阻力」翻成「🟡 中位震荡」，**方向相反**。
+本轮先按 pandas_ta 写错、被 golden 抓出，再按 classic 改正——这正是 golden 的作用。
+
+#### 其他对齐细节
+
+- `non_zero_range(upper, lower)` 在 `upper == lower` 时加 `sys.float_info.epsilon`，
+  因此全平序列的带宽是 `2.22e-15` 而非 0；Rust 侧用 `f64::EPSILON` 逐字对齐。
+- `v_series(close, 20)`：样本 < 20 根时 pandas_ta 不产生 BB 列，真源走 `not bbl`
+  分支返回「🟡 中位震荡」；空序列 / 1 根 / 19 根 / 缺 `close` 列均已实测确认。
+- 返回值含**前导空格**（`" 🟢 下轨支撑-变盘"`），与真源 f-string 逐字一致。
+
+#### 门禁（本机实跑）
+
+- `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings`：0 错误。
+- `cargo test --workspace --exclude pyeasyquotation`：**429 passed / 0 failed / 9 ignored**
+  （第二十轮 425，本轮 +4：`boll.rs` 4 个）。
+- `scripts/verify_boll_golden.py`：11 case 全部 MATCH，EXIT=0。
+- 契约 / publish-ready / stage3 / stage4 / stage5 / verify_macd_golden：全部保持 EXIT=0。
+
+#### 已知边界
+
+- 量化链路仍只到「调度骨架 + 两个纯计算模块」：`boll.rs` 与 `macd.rs` 都还没有
+  生产消费者，`QuantScanDriver::is_due` 为真时仍只记录刻度。
+- 真源 `except` 分支返回空串 `""`，纯计算下不可达，Rust 侧不复刻（已记入模块文档）。
+
+---
+
 ### 第二十轮 · P0-1 收盘导出接线 / P0-2 MACD 柱对齐 / 交付闭环修补（2026-11-24）
 
 > 本节记录阶段 5 之后第一条真正的「能力接线」增量：把已存在但从未被消费的

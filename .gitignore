@@ -27,6 +27,8 @@ Thumbs.db
 # MACD 柱 golden 由 stock-core/src/macd.rs 的 include_str! 编译期嵌入，
 # 不入库会导致任何新克隆 / CI 直接编译失败（error: couldn't read ...）。
 !/out/macd_golden/
+# BOLL 位置描述 golden 同样由 include_str! 编译期嵌入（stock-core/src/boll.rs）。
+!/out/boll_golden/
 *.jsonl
 
 # Python 字节码缓存（verify_window_behavior.pyc 曾被误跟踪）
