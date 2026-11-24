@@ -679,6 +679,12 @@ const DWMNCRP_DISABLED: u32 = 1;
 const DWMWA_BORDER_COLOR: u32 = 34;
 /// 让保留系统标题栏的视口跟随深色主题（Win10 1809+ / Win11）。
 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+/// 玻璃方案 B：系统背景笔刷 / 背景材质（Win11 专属 DWM 属性）。
+/// USE_HOSTBACKDROPBRUSH=35 让系统材质可透到客户区；
+/// SYSTEMBACKDROP_TYPE=38 设为 DWMSBT_TRANSIENTWINDOW(3) 即亚克力（真模糊）。
+const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 35;
+const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 /// COLORREF 0x00BBGGRR，与第十八轮玻璃底 #10141C 一致。
 const DWM_BORDER_DARK: u32 = 0x001C_1410;
 const ROOT_TITLE: &str = "A股行情监控";
@@ -880,6 +886,41 @@ pub fn tint_settings_border() {
         // 不改 decorations、不碰第十一轮修好的无边框逻辑。不支持时返回非 0，无害。
         let dark = 1u32;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
+    }
+    DONE.store(true, Ordering::Relaxed);
+}
+
+/// 玻璃方案 B（真模糊）：给设置视口申请 Win11 系统亚克力背景。
+///
+/// egui 无法采样窗口背后像素，真正的 backdrop-filter 只能由 DWM 承载。
+/// 仅在支持该属性的系统（Win11）生效；不支持时 DwmSetWindowAttribute 返回非 0，
+/// 无害降级为方案 A 的纯色玻璃观感，保留系统标题栏 / 拖动 / ✕ 与既有边框修复。
+///
+/// 设 `STOCK_APP_GLASS=0` 可整体关闭本效果，回到方案 A 原状。
+/// 注意：CentralPanel 以 UI_BG 不透明填充，系统材质主要从标题栏 / 非客户区透出；
+/// 让整个客户区都透出亚克力需要透明视口 + 自绘标题栏（docs/GLASS_UI.md §4，
+/// 会动到已修好的边框逻辑，风险较高，作为待确认项暂不启用）。
+pub fn apply_settings_backdrop() {
+    if std::env::var("STOCK_APP_GLASS")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+    {
+        return;
+    }
+    static DONE: AtomicBool = AtomicBool::new(false);
+    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(SETTINGS_TITLE).as_ptr()) };
+    if hwnd == 0 {
+        DONE.store(false, Ordering::Relaxed);
+        return;
+    }
+    if DONE.load(Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        let host = 1u32;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &host, 4);
+        let acrylic = DWMSBT_TRANSIENTWINDOW;
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, 4);
     }
     DONE.store(true, Ordering::Relaxed);
 }

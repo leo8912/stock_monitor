@@ -49,6 +49,7 @@ use egui::{
 use stock_core::{StockRecord, StockStore};
 
 use crate::config::{self, AppConfig};
+use crate::export_jobs;
 use crate::model::{
     columns, fetch, fetch_breadth, fetch_dark_index_for_display, normalize_code, window_size,
     Breadth, DarkIndex, Row, Snapshot, FONT_SIZE, ROW_HEIGHT, STATUS_BAR_HEIGHT,
@@ -133,6 +134,83 @@ pub enum WorkerMsg {
     Fatal(String),
 }
 
+/// P0-1：收盘导出后台状态机封装（对齐 `main.rs::run_trigger_export` 的判定/防重语义）。
+///
+/// 只包装 `stock_core::CloseExportState` 的纯状态机，加上一层 60s 轮询节流；
+/// 具体作业链在 `export_jobs::run_close_export_job`，本结构不命名 chrono 类型。
+struct CloseExportDriver {
+    state: stock_core::CloseExportState,
+}
+
+impl CloseExportDriver {
+    fn new() -> Self {
+        Self {
+            state: stock_core::CloseExportState::new(),
+        }
+    }
+
+    /// 每个轮询刻度调用一次；`holidays` 用进程级日历（未注入则空表，只跳周末）。
+    /// 返回是否真正执行了一次作业链（供调用方决定节流计时）。
+    fn tick(&mut self, cfg: &AppConfig, codes: &[String]) -> bool {
+        use stock_core::ExportDecision;
+
+        let holidays = stock_core::default_holiday_calendar();
+        let decision = stock_core::should_export_now(
+            &self.state,
+            holidays.as_set(),
+            cfg.close_export_enabled,
+            false,
+        );
+        let mark_exported = match decision {
+            ExportDecision::Run { mark_exported } => mark_exported,
+            ExportDecision::Skip(_) => return false,
+        };
+        if !self.state.try_begin() {
+            return false;
+        }
+        let produced = export_jobs::run_close_export_job(cfg, codes);
+        self.state
+            .mark_exported(stock_core::today_cn(), produced, mark_exported);
+        self.state.end();
+        true
+    }
+}
+
+/// P0 第二项第一步：量化扫描调度骨架（只做调度判定，不产生任何副作用）。
+///
+/// `quant_enabled` 默认 false → [`QuantScanDriver::is_due`] 恒 false，不取数、不算、
+/// 不写库、不推送。真正作业链（真实自选股 K 线 → MACD 柱 → `run_quant_pipeline`）
+/// 待第二步解决 MACD 柱对拍后接入；届时在 `is_due` 为真处调用并 `mark_scanned`。
+/// 本结构刻意不命名 chrono / tokio 类型，保持纯调度、可离线单测。
+struct QuantScanDriver {
+    last_scan_at: Option<Instant>,
+}
+
+impl QuantScanDriver {
+    fn new() -> Self {
+        Self { last_scan_at: None }
+    }
+
+    /// 纯调度判定：关闭时恒 false；开启时按 `quant_scan_interval` 节流。
+    /// 不触碰 IO / 网络 / 数据，`now` 注入便于离线单测（含时区无关的确定性）。
+    fn is_due(&self, cfg: &AppConfig, now: Instant) -> bool {
+        if !cfg.quant_enabled {
+            return false;
+        }
+        let interval = Duration::from_secs(cfg.quant_scan_interval.max(1));
+        match self.last_scan_at {
+            None => true,
+            Some(t) => now.checked_duration_since(t).is_some_and(|e| e >= interval),
+        }
+    }
+
+    /// 记录一次扫描调度刻度（第二步接入真实作业链后由调用方触发）。
+    /// `now` 注入保持与 [`Self::is_due`] 同一时基，离线可测。
+    fn mark_scanned(&mut self, now: Instant) {
+        self.last_scan_at = Some(now);
+    }
+}
+
 fn spawn_worker(
     cfg: Arc<SharedCfg>,
     ctx: egui::Context,
@@ -158,6 +236,14 @@ fn spawn_worker(
         let mut dark_retry = Duration::from_secs(app_cfg.dark_secs);
         let mut breadth_at: Option<Instant> = None;
         let mut quotes_at: Option<Instant> = None;
+        // P0-1：收盘导出状态机（进程内单例，随 worker 生命周期存活）。
+        // 默认 close_export_enabled=false → 每轮判定恒 Skip(Disabled)，零副作用。
+        let mut close_export = CloseExportDriver::new();
+        let mut close_export_at: Option<Instant> = None;
+        // P0 第二项第一步：量化扫描调度骨架。默认 quant_enabled=false → is_due 恒 false，
+        // 不取数/不算/不写库/不推送。第二步接入真实作业链（K 线→MACD→pipeline）后
+        // 在 is_due 分支内执行；此处仅记录调度刻度，零副作用。
+        let mut quant_scan = QuantScanDriver::new();
 
         loop {
             let forced = cfg.force.swap(false, Ordering::Relaxed);
@@ -180,6 +266,21 @@ fn spawn_worker(
                 let _ = tx.send(WorkerMsg::Snapshot(snapshot));
                 quotes_at = Some(Instant::now());
                 ctx.request_repaint();
+            }
+
+            // 收盘窗口自动导出（P0-1）：60s 轮询，默认关闭时零开销/零副作用。
+            let close_due = close_export_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+            if close_due {
+                let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
+                close_export.tick(&app_cfg, &codes);
+                close_export_at = Some(Instant::now());
+            }
+
+            // 量化扫描调度（P0 第二项第一步）：默认关闭恒不触发。第二步在 is_due
+            // 为真处接入真实 K 线 → MACD 柱 → run_quant_pipeline 作业链；当前仅记录刻度。
+            let now = Instant::now();
+            if quant_scan.is_due(&app_cfg, now) {
+                quant_scan.mark_scanned(now);
             }
 
             // 暗盘（较慢，单独节流）。第十二轮改用容错版：3 天不必全齐，
@@ -1449,6 +1550,8 @@ impl eframe::App for StockApp {
             }
             if self.show_settings {
                 crate::taskbar::tint_settings_border();
+                // 玻璃方案 B：Win11 系统亚克力（真模糊，STOCK_APP_GLASS=0 可关闭）。
+                crate::taskbar::apply_settings_backdrop();
             }
         }
         self.drain();
@@ -2823,5 +2926,54 @@ mod settings_tests {
         for v in [None, Some("0"), Some(""), Some("false"), Some("random")] {
             assert!(!open_settings_on_start(v), "{v:?} 不应打开设置窗口");
         }
+    }
+
+    #[test]
+    fn t24_close_export_default_disabled_has_zero_side_effects() {
+        // P0-1：默认配置下收盘导出状态机恒跳过，不触发任何作业链 / 落盘。
+        let cfg = AppConfig::default();
+        assert!(!cfg.close_export_enabled, "默认必须关闭收盘导出");
+        let mut driver = CloseExportDriver::new();
+        let codes = sample_watchlist();
+        // 连续多次 tick 均应返回 false（Skip(Disabled)），不会执行写文件。
+        for _ in 0..3 {
+            assert!(!driver.tick(&cfg, &codes));
+        }
+        assert!(!driver.state.is_in_flight());
+        assert!(driver.state.last_export_date().is_none());
+    }
+
+    #[test]
+    fn t25_quant_scan_default_disabled_has_zero_side_effects() {
+        // P0 第二项第一步：默认 quant_enabled=false → 任何时点 is_due 恒 false。
+        let cfg = AppConfig::default();
+        assert!(!cfg.quant_enabled, "默认必须关闭量化扫描");
+        let driver = QuantScanDriver::new();
+        let base = Instant::now();
+        // 即便时间远超间隔，关闭态也不调度；且不产生 last_scan_at。
+        assert!(!driver.is_due(&cfg, base + Duration::from_secs(10_000)));
+        assert!(driver.last_scan_at.is_none());
+    }
+
+    #[test]
+    fn t26_quant_scan_interval_throttling() {
+        // 开启态按 quant_scan_interval 节流：首次到期、间隔内不到期、到期后重到期。
+        let cfg = AppConfig {
+            quant_enabled: true,
+            quant_scan_interval: 300,
+            ..Default::default()
+        };
+        let mut driver = QuantScanDriver::new();
+        let t0 = Instant::now();
+        assert!(driver.is_due(&cfg, t0), "首次应到期");
+        driver.mark_scanned(t0);
+        assert!(
+            !driver.is_due(&cfg, t0 + Duration::from_secs(299)),
+            "间隔内不应到期"
+        );
+        assert!(
+            driver.is_due(&cfg, t0 + Duration::from_secs(300)),
+            "满间隔应重新到期"
+        );
     }
 }

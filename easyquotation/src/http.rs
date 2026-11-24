@@ -3,6 +3,7 @@
 //! Python 版（requests 库）会依据响应头自动选择编码，这里显式传入字符集
 //! 提示（CharsetHint），优先使用响应声明的 charset，否则回落到提示值。
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use encoding_rs::GB18030;
@@ -43,15 +44,12 @@ pub struct Http {
 }
 
 impl Http {
+    /// 构造客户端。底层 reqwest::Client 由 `shared_client()` 进程级共享，
+    /// 每个 `Http` 只克隆一个句柄（连接池共享），避免轮询刷新反复重建连接池。
     pub fn new() -> Result<Self> {
-        let client = Client::builder()
-            .user_agent(DEFAULT_USER_AGENT)
-            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-            .connect_timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-            .gzip(true)
-            .deflate(true)
-            .build()?;
-        Ok(Self { client })
+        Ok(Self {
+            client: shared_client()?.clone(),
+        })
     }
 
     /// GET 请求并把响应解码为文本。
@@ -106,6 +104,22 @@ impl Http {
     pub fn client(&self) -> &Client {
         &self.client
     }
+}
+
+/// 进程级共享的底层 reqwest 客户端（连接池复用，避免重复 TLS/建连开销）。
+fn shared_client() -> Result<&'static Client> {
+    static CLIENT: OnceLock<Client> = OnceLock::new();
+    if let Some(c) = CLIENT.get() {
+        return Ok(c);
+    }
+    let client = Client::builder()
+        .user_agent(DEFAULT_USER_AGENT)
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .connect_timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .gzip(true)
+        .deflate(true)
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client))
 }
 
 fn tuples_to_headers(headers: &[(&str, &str)]) -> Result<reqwest::header::HeaderMap> {

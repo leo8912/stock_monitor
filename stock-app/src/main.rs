@@ -21,6 +21,7 @@
 
 mod app;
 mod config;
+mod export_jobs;
 mod model;
 #[cfg(windows)]
 mod taskbar;
@@ -190,79 +191,6 @@ fn fetch_stats(cli: &CliArgs) -> Option<stock_core::DarkTradeStats> {
     rt.block_on(model::fetch_dark_stats(&codes, &names))
 }
 
-/// 产物 B 落盘；`None` = 无符合条件项 / 数据不可用（不写文件、不报错）。
-fn write_stats_file(
-    cli: &CliArgs,
-    stats: &stock_core::DarkTradeStats,
-) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let Some(sheets) = stock_core::build_stats_sheets(stats) else {
-        return Ok(None);
-    };
-    let dir = resolve_dir(cli);
-    stock_core::ensure_export_dir(&dir)?;
-    let path = stock_core::stats_output_path(&dir, &stats.date);
-    stock_core::write_stats_xlsx(&path, &sheets)?;
-    Ok(Some(path.display().to_string()))
-}
-
-/// 产物 C 落盘；`None` = 无可用交易日 / 取数失败。
-fn write_csv_file(cli: &CliArgs) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let rt = runtime()?;
-    let dates = stock_core::recent_trade_dates_now(cli.days.max(1));
-    if dates.is_empty() {
-        return Ok(None);
-    }
-    let Some((records, quotes, history)) = rt.block_on(model::fetch_dark_export_data(&dates))
-    else {
-        return Ok(None);
-    };
-    let rows = stock_core::build_csv_rows(&records, &quotes, &dates, &history);
-    let headers = stock_core::csv_headers(&dates);
-    let bytes = stock_core::csv_bytes(&headers, &rows);
-    let dir = resolve_dir(cli);
-    stock_core::ensure_export_dir(&dir)?;
-    let path = stock_core::csv_output_path(&dir, &dates[0]);
-    stock_core::write_csv(&path, &bytes)?;
-    Ok(Some(path.display().to_string()))
-}
-
-/// 产物 A 落盘；`None` = 无自选股 / 无日线数据。
-fn write_history_file(cli: &CliArgs) -> Result<Option<String>, Box<dyn std::error::Error>> {
-    let rt = runtime()?;
-    let codes = resolve_codes(cli);
-    if codes.is_empty() {
-        return Ok(None);
-    }
-    let names = model::load_name_map(&db_path());
-    let bars = rt.block_on(model::fetch_daily_bars(&codes, 350));
-    if bars.is_empty() {
-        return Ok(None);
-    }
-    let mut keys: Vec<String> = bars.keys().cloned().collect();
-    keys.sort();
-    let rows_by_code: Vec<(String, String, Vec<stock_core::IndicatorRow>)> = keys
-        .into_iter()
-        .map(|code| {
-            let name = names
-                .get(&code)
-                .or_else(|| names.get(&stock_core::clean_code(&code)))
-                .cloned()
-                .unwrap_or_else(|| code.clone());
-            let rows = stock_core::build_history_rows(&bars[&code], &code, &name);
-            (code, name, rows)
-        })
-        .collect();
-    let sheets = stock_core::build_history_sheets(&rows_by_code);
-    let dir = resolve_dir(cli);
-    stock_core::ensure_export_dir(&dir)?;
-    let date = stock_core::default_date_ymd();
-    let path = stock_core::history_output_path(&dir, &date);
-    stock_core::write_history_xlsx(&path, &sheets)?;
-    // Q-B：CLI 显式打印缺席列名说明（概览 Sheet 数据区末行另有同一说明）
-    println!("{}", stock_core::MISSING_COLUMNS_NOTE);
-    Ok(Some(path.display().to_string()))
-}
-
 // ── Windows 控制台分离（实机修复：GUI 模式不再残留后台命令行窗口）──────────
 #[cfg(windows)]
 mod win_console {
@@ -316,15 +244,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     if should_detach_console(cli.action) {
         win_console::detach();
-    }
-
-    if cli.action == CliAction::Help {
-        print!("{HELP_TEXT}");
-        // 交付侧识别：编译期 crate 版本。精确构建号 / SHA-256 / commit 由
-        // out/dist/version.json 提供（release.bat 生成，verify_release.bat 校验）。
-        // 这里只加一行说明，不新增 CliAction 变体、不改动 13 个动作的顺序。
-        println!("版本: {}（本地构建，未发布）", env!("CARGO_PKG_VERSION"));
-        return Ok(());
     }
 
     // 阶段 2：所有路径（--stats / --once / GUI / 导出）统一注入进程级默认节假日源。
@@ -497,7 +416,7 @@ fn run_export_stats(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         println!("暗盘数据暂不可用，跳过产物 B 导出");
         return Ok(());
     };
-    match write_stats_file(cli, &stats)? {
+    match export_jobs::write_stats_file(&resolve_dir(cli), &stats)? {
         Some(path) => println!("产物 B 已写出：{path}"),
         None => println!("无符合条件的自选股（3日净流入>0且5日流入天数>3），跳过产物 B 导出"),
     }
@@ -506,7 +425,7 @@ fn run_export_stats(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
 /// 产物 C：暗盘全市场 CSV（utf-8-sig）。
 fn run_export_csv(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    match write_csv_file(cli)? {
+    match export_jobs::write_csv_file(&resolve_dir(cli), cli.days)? {
         Some(path) => println!("产物 C 已写出：{path}（utf-8-sig）"),
         None => println!("暗盘数据暂不可用 / 无可用交易日，跳过产物 C 导出"),
     }
@@ -515,7 +434,7 @@ fn run_export_csv(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
 
 /// 产物 A：日线 + MA 最小可用集 xlsx。
 fn run_export_history(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    match write_history_file(cli)? {
+    match export_jobs::write_history_file(&resolve_dir(cli), &resolve_codes(cli))? {
         Some(path) => println!("产物 A 已写出：{path}"),
         None => println!("无自选股 / 日线数据暂不可用，跳过产物 A 导出"),
     }
@@ -578,7 +497,7 @@ fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     // ① 产物 B（与推送共用同一次统计取数，避免重复联网）
     let stats = fetch_stats(cli);
     match &stats {
-        Some(s) => match write_stats_file(cli, s) {
+        Some(s) => match export_jobs::write_stats_file(&resolve_dir(cli), s) {
             Ok(Some(path)) => {
                 files.push(path);
                 outcomes.push(stock_core::TaskOutcome::FileProduced);
@@ -592,7 +511,7 @@ fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         None => outcomes.push(stock_core::TaskOutcome::Failed),
     }
     // ② 产物 C
-    match write_csv_file(cli) {
+    match export_jobs::write_csv_file(&resolve_dir(cli), cli.days) {
         Ok(Some(path)) => {
             files.push(path);
             outcomes.push(stock_core::TaskOutcome::FileProduced);
@@ -604,7 +523,7 @@ fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     // ③ 产物 A
-    match write_history_file(cli) {
+    match export_jobs::write_history_file(&resolve_dir(cli), &resolve_codes(cli)) {
         Ok(Some(path)) => {
             files.push(path);
             outcomes.push(stock_core::TaskOutcome::FileProduced);

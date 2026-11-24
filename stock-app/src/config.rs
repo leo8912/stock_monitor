@@ -31,7 +31,6 @@
 //! **目录差异**：Python `%LOCALAPPDATA%\stock_monitor`，Rust `%LOCALAPPDATA%\stock-app`
 //! （按裁决 Q5 不改路径）。
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -253,19 +252,6 @@ impl AppConfig {
         stock_core::export::resolve_export_dir(self.export_dir.as_deref())
     }
 
-    /// 解析 window_pos → `Option<(i32,i32)>`（长度必须 2、两分量须能放入 i32）。
-    /// 预留 API：S2-07 GUI 位置恢复接线时使用，本轮不接 `with_position`。
-    #[allow(dead_code)]
-    pub fn window_position(&self) -> Option<(i32, i32)> {
-        crate::window::parse_window_pos(&self.window_pos)
-    }
-
-    /// 预留 API：S2-07 保存拖动后的窗口位置时使用。
-    #[allow(dead_code)]
-    pub fn set_window_position(&mut self, pos: (i32, i32)) {
-        self.window_pos = crate::window::encode_window_pos(pos);
-    }
-
     /// 用户自定义路径优先；否则按 `pinyin_db_candidates` 顺序取第一个存在的库。
     /// 全部缺失时返回「exe 同目录 `resources/`」这一首选路径（只读打开失败即静默降级），
     /// 不再把开发机的 `D:\code\stock\...` 当成唯一默认值。
@@ -334,13 +320,6 @@ pub fn holidays_path() -> PathBuf {
 /// 不存在 / 损坏 / 权限错误 → 返回 ""（静默降级，绝不 panic、不进 UI errors）。
 pub fn load_holidays_text() -> String {
     std::fs::read_to_string(holidays_path()).unwrap_or_default()
-}
-
-/// 阶段 2 新增【裁决字面签名】：组合版 = `stock_core::holidays_for(year, &load_holidays_text())`。
-/// 预留 API（供后续 UI/CLI 查询），依赖文件、不纳入离线单测。
-#[allow(dead_code)]
-pub fn holidays_for(year: i32) -> HashSet<String> {
-    stock_core::holidays_for(year, &load_holidays_text())
 }
 
 #[cfg(test)]
@@ -451,14 +430,13 @@ mod tests {
         assert_eq!(d.taskbar_per_page, 1);
         assert!(d.window_pos.is_empty());
 
-        // 合法负坐标（副屏）保留，且 window_position() 可解析
+        // 合法负坐标（副屏）保留
         let mut e = AppConfig {
             window_pos: vec![-1920, 100],
             ..AppConfig::default()
         };
         e.sanitize();
         assert_eq!(e.window_pos, vec![-1920, 100]);
-        assert_eq!(e.window_position(), Some((-1920, 100)));
     }
 
     #[test]

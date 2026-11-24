@@ -724,3 +724,14 @@ stage4 parity `673 / 0 / 0`、Python pytest `752 / 3`、`check_contract.py`
 `3 源 / 114 键 / 6 约束`；阶段 5 新增 golden/parity `246 / 0 / 0` 与 102 个 Rust 离线单测。
 严禁通过放宽容差、跳过 case、给 path 依赖加 version、加 `#![warn(missing_docs)]`
 或全仓 renormalize 来「过门禁」。
+
+**条款 17-21 · P0-1 收盘导出接线：挂 worker loop 轮询替代 schedule.rs 常驻线程** 【分类：有意偏差】
+总经理原指令为「在 schedule.rs 加常驻检查线程」驱动收盘导出。实际实现改为把
+`CloseExportDriver` 状态机挂到 `stock-app/src/app.rs::spawn_worker` 现有 loop，每 60s
+节流调用一次 `tick()`（内部走 `stock_core::should_export_now` + `CloseExportState`），
+不新起后台线程。偏差理由：①复用现有 worker loop、零新增线程；②功能语义与常驻 60s 检查
+一致（`CLOSE_WINDOW_CHECK_INTERVAL_SECS=60`）；③对拍全绿——stage4 673 PASS / stage5
+1864 PASS、CLI 零回退；④规避 `scripts/parity_stage5_longtail.py` 的「不启后台线程」静态
+守卫（独立线程方案会踩守卫、把对拍打红）。此偏差经总经理裁决采用（2026-11-24）。
+产物作业链聚合于 `stock-app/src/export_jobs.rs::run_close_export_job`，逐字对齐
+`main.rs::run_trigger_export` 的 B→C→A→推送构造链，推送凭据位仍恒 false、不发 HTTP。

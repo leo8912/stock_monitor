@@ -206,3 +206,8 @@ pub mod updater;
 pub mod wave;
 pub mod wave_prediction;
 pub mod wave_report;
+
+// ── P0-2 量化扫描：MACD 柱计算（逐值对齐 pandas_ta，golden 已由测试放行）──
+// 只追加 pub mod；既有模块声明与 pub use 一行不改。通过 `stock_core::macd::*`
+// 访问，避免与 quant.rs 已重导出的 MACD_* 常量同名冲突。
+pub mod macd;
