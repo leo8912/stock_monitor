@@ -65,6 +65,11 @@
   本次在 `.gitattributes` 为 `Cargo.toml` / `Cargo.lock` / `*/Cargo.toml` 固化 `eol=lf`。
 - `scripts/__pycache__/verify_window_behavior.cpython-313.pyc` 曾被 git 跟踪；
   本次出库并新增 `__pycache__/` 与 `*.pyc` 忽略规则。
+- **CRLF 破坏 stage5 golden 的 `bat_gbk.bin` 哈希**：`parity_stage5_longtail.py` 用
+  `out/stage5_golden/manifest.json` 对该文件做 SHA-256 断言，而该文件含 0x0D 字节
+  （GBK 编码的 CRLF 文本快照），检出时被再转一次：1645 B → 1695 B，哈希
+  `4aaff5a8…` → `d509ba49…`，干净克隆的 stage5 parity 必红（已在 `37dc0d4` 后的
+  干净 worktree 实证）。本次在 `.gitattributes` 增 `out/stage5_golden/*.bin binary`。
 
 #### 门禁（本机实跑）
 
@@ -74,8 +79,10 @@
 - Python：契约 3 源 114 键 6 约束 / publish-ready 39 断言 0 FAIL（本轮因 `.gitattributes` 增 3 条 eol=lf 规则而 +1） / stage3 73-0-0 /
   stage4 673-0-0 / stage5 1864-0-0（246 case 0 mismatch）。
 - `scripts/verify_macd_golden.py`：5 case 逐值 0 mismatch。
-- **干净克隆复核**：`git worktree add --detach` 后在 `37dc0d4` 实跑
-  `cargo test -p stock-core` 全绿（含 `cargo_toml_dependencies_unchanged`）。
+- **干净克隆复核**：`git worktree add --detach` 后在 `b39e272` 实跑全部 8 项门禁：
+  `fmt` / `clippy` / `cargo test` 425-0-9 / 契约 / publish-ready 39 断言 /
+  stage3 73-0-0 / stage4 673-0-0 / stage5 1864-0-0，**全绿**。
+  本轮共修掉 3 个「只在干净克隆暴露」的缺陷（golden 未入库、Cargo CRLF、bin CRLF）。
 
 #### 已知边界
 
