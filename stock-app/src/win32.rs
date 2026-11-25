@@ -52,6 +52,32 @@ pub(crate) const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
 pub(crate) const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 /// COLORREF 0x00BBGGRR，与第十八轮玻璃底 #10141C 一致。
 pub(crate) const DWM_BORDER_DARK: u32 = 0x001C_1410;
+// ── 托盘图标 / 全局热键（第二十四轮，零新依赖） ──────────────
+// 全局热键 Ctrl+Shift+S 复用 taskbar.rs 的 SHOW_MAIN 路径；
+// 托盘图标用系统默认应用图标（LoadIconW(IDI_APPLICATION)），仓库无 .ico 资源。
+pub(crate) const WM_HOTKEY: u32 = 0x0312;
+pub(crate) const WM_APP: u32 = 0x8000;
+pub(crate) const WM_LBUTTONUP: u32 = 0x0202;
+pub(crate) const WM_LBUTTONDBLCLK: u32 = 0x0203;
+pub(crate) const WM_RBUTTONUP: u32 = 0x0205;
+pub(crate) const WM_DESTROY: u32 = 0x0002;
+pub(crate) const MOD_CONTROL: u32 = 0x0002;
+pub(crate) const MOD_SHIFT: u32 = 0x0004;
+pub(crate) const NIM_ADD: u32 = 0;
+pub(crate) const NIF_MESSAGE: u32 = 0x0000_0001;
+pub(crate) const NIF_ICON: u32 = 0x0000_0002;
+pub(crate) const NIF_TIP: u32 = 0x0000_0004;
+pub(crate) const IDI_APPLICATION: usize = 32512;
+pub(crate) const HOTKEY_ID: i32 = 1;
+pub(crate) const TRAY_CALLBACK: u32 = WM_APP + 1;
+/// Ctrl+Shift+S 的虚拟键码（S）。
+pub(crate) const VK_S: u32 = 0x53;
+/// 隐藏托盘窗口的类名。
+pub(crate) const TRAY_CLASS: &str = "StockAppTrayWnd";
+/// MF_STRING：菜单项为字符串。
+pub(crate) const MF_STRING: u32 = 0x0000;
+/// TPM_RIGHTBUTTON：右键也触发菜单项选择。
+pub(crate) const TPM_RIGHTBUTTON: u32 = 0x0002;
 pub(crate) const ROOT_TITLE: &str = "A股行情监控";
 pub(crate) const SETTINGS_TITLE: &str = "A 股行情监控设置";
 
@@ -82,6 +108,57 @@ pub(crate) struct Msg {
     pub time: u32,
     pub pt_x: i32,
     pub pt_y: i32,
+}
+
+#[repr(C)]
+pub(crate) struct Point {
+    pub x: i32,
+    pub y: i32,
+}
+
+#[repr(C)]
+pub(crate) struct WndClassExW {
+    pub cb_size: u32,
+    pub style: u32,
+    pub wnd_proc: Option<WndProc>,
+    pub cls_extra: i32,
+    pub wnd_extra: i32,
+    pub instance: isize,
+    pub icon: isize,
+    pub cursor: isize,
+    pub background: isize,
+    pub menu: *const u16,
+    pub class_name: *const u16,
+    pub icon_sm: isize,
+}
+
+#[repr(C)]
+pub(crate) struct Guid {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+/// Shell_NotifyIconW 的完整 NOTIFYICONDATAW（Vista+ 布局）。
+/// cb_size 必须等于本结构大小；dwState / szInfo 等字段留零，只用 MESSAGE|ICON|TIP。
+#[repr(C)]
+pub(crate) struct NotifyIconDataW {
+    pub cb_size: u32,
+    pub hwnd: Hwnd,
+    pub u_id: u32,
+    pub u_flags: u32,
+    pub u_callback_message: u32,
+    pub h_icon: isize,
+    pub sz_tip: [u16; 128],
+    pub dw_state: u32,
+    pub dw_state_mask: u32,
+    pub sz_info: [u16; 256],
+    pub u_version: u32,
+    pub sz_info_title: [u16; 64],
+    pub dw_info_flags: u32,
+    pub guid_item: Guid,
+    pub h_balloon_icon: isize,
 }
 
 pub(crate) type EventHook = isize;
@@ -124,12 +201,53 @@ unsafe extern "system" {
     pub(crate) fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     pub(crate) fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     pub(crate) fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
+    /// 全局热键：hwnd=0 时热键消息（WM_HOTKEY）投递到调用线程消息队列。
+    pub(crate) fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, vk: u32) -> i32;
+    pub(crate) fn CreateWindowExW(
+        ex_style: u32,
+        class: *const u16,
+        name: *const u16,
+        style: u32,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        parent: Hwnd,
+        menu: isize,
+        instance: isize,
+        param: *const std::ffi::c_void,
+    ) -> Hwnd;
+    pub(crate) fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
+    pub(crate) fn LoadIconW(instance: isize, icon: *const u16) -> isize;
+    pub(crate) fn GetModuleHandleW(module: *const u16) -> isize;
+    pub(crate) fn RegisterClassExW(class: *const WndClassExW) -> u16;
+    /// 用于 WM_RBUTTONUP 弹菜单时的光标定位。
+    pub(crate) fn GetCursorPos(point: *mut Point) -> i32;
+    pub(crate) fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    pub(crate) fn TrackPopupMenu(
+        menu: isize,
+        flags: u32,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        hwnd: Hwnd,
+        rect: *const RectL,
+    ) -> i32;
+    pub(crate) fn CreatePopupMenu() -> isize;
+    pub(crate) fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
+    pub(crate) fn DestroyMenu(menu: isize) -> i32;
 }
 
 #[link(name = "dwmapi")]
 unsafe extern "system" {
     pub(crate) fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, value: *const u32, size: u32)
         -> i32;
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    /// 添加 / 删除通知区图标；data 指向 NOTIFYICONDATAW，由 cb_size 决定版本。
+    pub(crate) fn Shell_NotifyIconW(message: u32, data: *const NotifyIconDataW) -> i32;
 }
 
 /// 回调签名按 Win32 文档一字一句声明
@@ -143,7 +261,41 @@ pub(crate) type EventHookProc = unsafe extern "system" fn(
     time_ms: u32,
 );
 pub(crate) type TimerProc = unsafe extern "system" fn(hwnd: Hwnd, msg: u32, id: usize, time: u32);
+pub(crate) type WndProc = unsafe extern "system" fn(Hwnd, u32, usize, isize) -> isize;
 
 pub(crate) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
+}
+// ── ABI 静态断言（headless 门禁无法跑托盘，用单测锁死结构体布局） ──
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// NOTIFYICONDATAW 在 x64 的 Vista+ 布局固定 976 字节。
+    /// Shell_NotifyIconW 按 cb_size 判断版本，尺寸错则静默失败。
+    #[test]
+    fn notify_icon_data_abi() {
+        assert_eq!(std::mem::size_of::<NotifyIconDataW>(), 976);
+    }
+
+    /// WNDCLASSEXW(x64)=80、POINT=8，错位会让 RegisterClassExW 失败。
+    #[test]
+    fn wnd_class_and_point_abi() {
+        assert_eq!(std::mem::size_of::<WndClassExW>(), 80);
+        assert_eq!(std::mem::size_of::<Point>(), 8);
+    }
+
+    #[test]
+    fn hotkey_and_tray_constants() {
+        assert_eq!(VK_S, 0x53);
+        assert_eq!(MOD_CONTROL | MOD_SHIFT, 0x0006);
+        assert_eq!(HOTKEY_ID, 1);
+        assert_eq!(TRAY_CALLBACK, WM_APP + 1);
+        assert_eq!(WM_HOTKEY, 0x0312);
+    }
+
+    #[test]
+    fn wide_is_nul_terminated_utf16() {
+        assert_eq!(wide("abc"), vec![0x0061u16, 0x0062, 0x0063, 0]);
+    }
 }

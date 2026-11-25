@@ -824,8 +824,166 @@ unsafe extern "system" fn on_tick(_: Hwnd, _: u32, _: usize, _: u32) {
     reposition_and_pin();
 }
 
+// ── 托盘图标 / 全局热键（第二十四轮） ────────────────────────
+// 控制面：Ctrl+Shift+S 全局唤起主界面；托盘图标左键显示主界面、右键菜单
+// （显示主界面 / 设置 / 退出）。全部复用现有 SHOW_MAIN / SETTINGS 信号与
+// send_to_main(Close) 退出路径，与行情条右键菜单完全同构。
+const TRAY_MENU_SHOW: usize = 1;
+const TRAY_MENU_SETTINGS: usize = 2;
+const TRAY_MENU_EXIT: usize = 3;
+
+/// 托盘隐藏窗口的 WndProc。热键与托盘消息都投递到这个窗口。
+unsafe extern "system" fn tray_wndproc(
+    hwnd: Hwnd,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    match msg {
+        WM_HOTKEY => {
+            // Ctrl+Shift+S：与行情条「显示主界面」同构，只置请求位。
+            SHOW_MAIN.store(true, Ordering::Relaxed);
+            if let Some(ctx) = egui_ctx() {
+                ctx.request_repaint();
+            }
+            0
+        }
+        TRAY_CALLBACK => {
+            match lparam as u32 {
+                WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
+                    SHOW_MAIN.store(true, Ordering::Relaxed);
+                    if let Some(ctx) = egui_ctx() {
+                        ctx.request_repaint();
+                    }
+                }
+                WM_RBUTTONUP => {
+                    let menu = CreatePopupMenu();
+                    if menu != 0 {
+                        AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
+                        AppendMenuW(menu, MF_STRING, TRAY_MENU_SETTINGS, wide("设置").as_ptr());
+                        AppendMenuW(menu, MF_STRING, TRAY_MENU_EXIT, wide("退出").as_ptr());
+                        let mut p = Point { x: 0, y: 0 };
+                        if GetCursorPos(&mut p) != 0 {
+                            SetForegroundWindow(hwnd);
+                            let cmd = TrackPopupMenu(
+                                menu,
+                                TPM_RIGHTBUTTON,
+                                p.x,
+                                p.y,
+                                0,
+                                hwnd,
+                                std::ptr::null(),
+                            );
+                            DestroyMenu(menu);
+                            match cmd as usize {
+                                TRAY_MENU_SHOW => {
+                                    SHOW_MAIN.store(true, Ordering::Relaxed);
+                                    if let Some(c) = egui_ctx() {
+                                        c.request_repaint();
+                                    }
+                                }
+                                TRAY_MENU_SETTINGS => {
+                                    SETTINGS.store(true, Ordering::Relaxed);
+                                    if let Some(c) = egui_ctx() {
+                                        c.request_repaint();
+                                    }
+                                }
+                                TRAY_MENU_EXIT => {
+                                    send_to_main(egui::ViewportCommand::Close);
+                                }
+                                _ => {}
+                            }
+                        } else {
+                            DestroyMenu(menu);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            0
+        }
+        WM_DESTROY => 0,
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// 在协调线程上安装托盘图标与全局热键。失败静默降级（headless / 老系统）。
+unsafe fn install_tray_and_hotkey() -> Option<Hwnd> {
+    let instance = GetModuleHandleW(std::ptr::null());
+    // wide() 返回临时 Vec；必须先绑定到变量，否则 as_ptr() 在语句末悬垂。
+    let class_name = wide(TRAY_CLASS);
+    let window_name = wide(TRAY_CLASS);
+    let cls = WndClassExW {
+        cb_size: std::mem::size_of::<WndClassExW>() as u32,
+        style: 0,
+        wnd_proc: Some(tray_wndproc),
+        cls_extra: 0,
+        wnd_extra: 0,
+        instance,
+        icon: 0,
+        cursor: 0,
+        background: 0,
+        menu: std::ptr::null(),
+        class_name: class_name.as_ptr(),
+        icon_sm: 0,
+    };
+    if RegisterClassExW(&cls) == 0 {
+        return None;
+    }
+    let hwnd = CreateWindowExW(
+        0,
+        class_name.as_ptr(),
+        window_name.as_ptr(),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        instance,
+        std::ptr::null(),
+    );
+    if hwnd == 0 {
+        return None;
+    }
+    // Ctrl+Shift+S；若被其它程序占用则仅托盘可用，不阻断启动。
+    RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_SHIFT, VK_S);
+
+    let icon = LoadIconW(0, IDI_APPLICATION as *const u16);
+    let tip = wide("A股行情监控");
+    let mut data = NotifyIconDataW {
+        cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+        hwnd,
+        u_id: 0,
+        u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+        u_callback_message: TRAY_CALLBACK,
+        h_icon: icon,
+        sz_tip: [0; 128],
+        dw_state: 0,
+        dw_state_mask: 0,
+        sz_info: [0; 256],
+        u_version: 0,
+        sz_info_title: [0; 64],
+        dw_info_flags: 0,
+        guid_item: Guid {
+            data1: 0,
+            data2: 0,
+            data3: 0,
+            data4: [0; 8],
+        },
+        h_balloon_icon: 0,
+    };
+    let n = tip.len().min(data.sz_tip.len());
+    data.sz_tip[..n].copy_from_slice(&tip[..n]);
+    Shell_NotifyIconW(NIM_ADD, &data);
+    Some(hwnd)
+}
+
 fn run_message_loop() {
     unsafe {
+        // 托盘图标 + 全局热键（失败静默降级，不影响原有行情条）。
+        let _tray_hwnd = install_tray_and_hotkey();
         // 前台切换事件（WINEVENT_OUTOFCONTEXT 要求安装线程泵消息，回调才会被送达）
         let _hook = SetWinEventHook(
             EVENT_SYSTEM_FOREGROUND,
