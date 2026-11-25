@@ -40,12 +40,18 @@
 explorer 任务栏按钮的真实激活序列（脚本局限，非产品缺陷）。托盘 / 热键
 提供不依赖 egui 视口焦点的恢复路径，作为该 WARN 的兜底。
 
-#### 门禁（本机实跑）
+#### 门禁（本机 + 干净克隆双跑）
 - fmt 0 / clippy -D warnings 0。
 - `cargo test --workspace --exclude pyeasyquotation`：
   **441 passed / 0 failed / 9 ignored**（= 437 + 4 ABI）。
 - 契约 3 源 114 键 6 约束 / publish-ready 39 断言 /
   stage3 73 / stage4 673 / stage5 1864 / verify_macd / verify_boll：全 EXIT=0。
+- 干净 worktree `eq-rs-r24`（HEAD `521da6b`）实跑上面全部门禁，全绿。
+
+#### 交付产物
+- `build-0004` / commit `521da6b` / `15,636,992 B` / SHA-256 `79EDD404…`；
+  `out/dist/` 与 `out/releases/build-0004/` 就绪，`--help` / `--quant-dry-run`
+  冒烟 EXIT=0。这是含托盘 + 热键的最终交付包。
 
 ---
 
