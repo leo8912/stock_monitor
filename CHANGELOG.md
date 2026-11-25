@@ -13,6 +13,42 @@
 
 ## [Unreleased]
 
+### 第二十四轮 · 系统托盘 + 全局热键 + render 抽取（2026-11-25）
+
+> 用户授权「除 git push 外全做」。本轮完成两件事：① 抽出渲染工具到
+> `render.rs`（零行为改动）；② 新增系统托盘图标 + 全局热键 Ctrl+Shift+S，
+> 给「恢复主窗口」多两条独立于 explorer 任务栏按钮的 Win32 路径。
+
+#### Added
+- `stock-app/src/render.rs`（103 行）：BG_RGB / row_font / bg_color /
+  h_gradient / hex / now_hhmm / paint_breadth，从 `app.rs` 抽出为独立函数，
+  app.rs / taskbar.rs 共用；app.rs 减 108 行。纯搬迁，437 passed 逐项对齐。
+- `win32.rs` 新增手写 FFI（**零新依赖**，Cargo.toml/lock 有 SHA-256 基线断言）：
+  NotifyIconDataW / WndClassExW / Guid / Point / WndProc，extern user32
+  （RegisterHotKey / RegisterClassExW / GetCursorPos / TrackPopupMenu /
+  CreatePopupMenu / AppendMenuW 等）与 shell32（Shell_NotifyIconW）。
+- `taskbar.rs` 协调线程接入：`install_tray_and_hotkey()` 注册隐藏窗口 +
+  Ctrl+Shift+S 热键 + 托盘图标（系统 IDI_APPLICATION）；`tray_wndproc`
+  处理热键 / 托盘左键显示 / 右键菜单（显示主界面·设置·退出）。复用现有
+  SHOW_MAIN / SETTINGS 原子信号与 send_to_main 退出路径，失败静默降级。
+- 4 个 ABI 静态单测（win32.rs）：NotifyIconDataW=976B / WndClassExW=80B /
+  Point=8B / 常量与 wide NUL 结尾。headless 门禁测不到托盘运行时行为，
+  用单测锁死结构体布局（尺寸错会让 Shell_NotifyIconW 静默失败）。
+
+#### 为何做
+`verify_window_behavior.py:15-17` 自认 PostMessage(SC_RESTORE) 复现不了
+explorer 任务栏按钮的真实激活序列（脚本局限，非产品缺陷）。托盘 / 热键
+提供不依赖 egui 视口焦点的恢复路径，作为该 WARN 的兜底。
+
+#### 门禁（本机实跑）
+- fmt 0 / clippy -D warnings 0。
+- `cargo test --workspace --exclude pyeasyquotation`：
+  **441 passed / 0 failed / 9 ignored**（= 437 + 4 ABI）。
+- 契约 3 源 114 键 6 约束 / publish-ready 39 断言 /
+  stage3 73 / stage4 673 / stage5 1864 / verify_macd / verify_boll：全 EXIT=0。
+
+---
+
 ### 第二十三轮 · app.rs 结构性拆分（纯搬迁，零行为改动）（2026-11-25）
 
 > `app.rs` 曾长到 2762 行，纯逻辑、egui 渲染、主循环混在一个文件里。本轮把它
