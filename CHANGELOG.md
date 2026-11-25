@@ -17,7 +17,7 @@
 
 > `app.rs` 曾长到 2762 行，纯逻辑、egui 渲染、主循环混在一个文件里。本轮把它
 > 拆成四块，**函数体 / 常量 / 文档注释逐字保留**，唯一变化是 `use super::*` 换成
-> 显式导入。两次拆分各自用 437 passed 与拆分前逐项对齐，证明零行为改动。
+> 显式导入。三次拆分各自用 437 passed 与拆分前逐项对齐，证明零行为改动。
 
 #### 拆分结果
 
@@ -26,12 +26,17 @@
 | `stock-app/src/app.rs` | 2762 → 1887 | 主循环 / 数据模型 / worker / 视口 / 主题 |
 | `stock-app/src/settings_logic.rs` | 274（新） | 草稿 / 校验 / 收敛 / env 解析 / 自选 CRUD，零 IO |
 | `stock-app/src/settings_ui.rs` | 626（新） | 设置窗口各页的 egui 渲染与 widget helper |
+| `stock-app/src/taskbar.rs` | 1326 → 1206 | 行情条渲染 / 协调线程 / 窗口几何 |
+| `stock-app/src/win32.rs` | 138（新） | Win32 FFI 声明层（类型 / 常量 / extern / 宽字符工具，零业务逻辑） |
 
 - 第一次抽出 `settings_logic`：原 `mod settings_logic`（366-682 行）+ `UndoRemove`。
 - 第二次抽出 `settings_ui`：7 个 widget helper（1097-1254）+ 三个页面与 `wl_*`
   辅助（1494-1964）+ `watchlist_try_add`。
 - `UI_*` 颜色令牌保留在 app.rs（主循环绘制也用），settings_ui.rs 反向引用；
   crate 内模块互引合法，taskbar.rs 早已同做法。
+- 第三次抽出 `win32`：taskbar.rs 的 642-771 行 FFI 声明块（完全自包含，不含任何
+  业务逻辑）整块搬到 `win32.rs`，所有符号加 `pub(crate)`，taskbar.rs 用
+  `use crate::win32::*;` 承接。**零新依赖**：Cargo.toml/lock 有 SHA-256 基线断言。
 
 #### 门禁（本机实跑，两次拆分各自验证）
 

@@ -28,6 +28,8 @@ mod settings_logic;
 mod settings_ui;
 #[cfg(windows)]
 mod taskbar;
+#[cfg(windows)]
+mod win32;
 mod window;
 
 use std::path::PathBuf;
