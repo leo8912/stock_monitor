@@ -24,6 +24,7 @@ mod config;
 mod export_jobs;
 mod model;
 mod quant_jobs;
+mod render;
 mod settings_logic;
 mod settings_ui;
 #[cfg(windows)]

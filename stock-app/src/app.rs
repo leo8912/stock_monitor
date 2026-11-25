@@ -43,8 +43,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontFamily, FontId, Frame, Layout, Margin, Pos2, Rect,
-    RichText, Sense, Stroke, Vec2,
+    Align, Align2, Color32, CornerRadius, FontFamily, Frame, Layout, Margin, Pos2, Rect, RichText,
+    Sense, Stroke, Vec2,
 };
 use stock_core::{StockRecord, StockStore};
 
@@ -55,11 +55,9 @@ use crate::model::{
     Row, Snapshot, ROW_HEIGHT, STATUS_BAR_HEIGHT,
 };
 use crate::quant_jobs;
+use crate::render::{bg_color, hex, now_hhmm, row_font};
 #[cfg(windows)]
 use crate::taskbar;
-
-/// 背景色（对应 #1e1e1e + transparency）
-const BG_RGB: (u8, u8, u8) = (30, 30, 30);
 
 // ── 设置界面视觉令牌（第十四轮：交易终端 · 单色仪表）────────────────────
 // 设计审核结论：旧版 17 个令牌里蓝 / 绿 / 黄 / 红四种彩色徽章同时出现，
@@ -711,53 +709,6 @@ impl StockApp {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
     }
 
-    /// 顶部 3px 涨跌家数条（红-灰-绿按比例分段，带渐变）
-    fn paint_breadth(&self, painter: &egui::Painter, rect: Rect) {
-        let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), STATUS_BAR_HEIGHT));
-        let b = self.breadth;
-        if b.total == 0 {
-            // 无数据时整条红色渐变（与 Python 版一致）
-            h_gradient(
-                painter,
-                bar,
-                Color32::from_rgba_unmultiplied(231, 76, 60, 220),
-                Color32::from_rgba_unmultiplied(231, 76, 60, 180),
-            );
-            return;
-        }
-        let total = b.total as f32;
-        let up_w = rect.width() * b.up as f32 / total;
-        let down_w = rect.width() * b.down as f32 / total;
-        let flat_w = rect.width() - up_w - down_w;
-
-        let mut x = rect.left();
-        if up_w > 0.0 {
-            h_gradient(
-                painter,
-                Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(up_w, bar.height())),
-                Color32::from_rgba_unmultiplied(255, 69, 0, 220),
-                Color32::from_rgba_unmultiplied(231, 76, 60, 200),
-            );
-            x += up_w;
-        }
-        if flat_w > 0.0 {
-            painter.rect_filled(
-                Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(flat_w, bar.height())),
-                0.0,
-                Color32::from_rgba_unmultiplied(128, 128, 128, 100),
-            );
-            x += flat_w;
-        }
-        if down_w > 0.0 {
-            h_gradient(
-                painter,
-                Rect::from_min_size(Pos2::new(x, bar.top()), Vec2::new(down_w, bar.height())),
-                Color32::from_rgba_unmultiplied(39, 174, 96, 200),
-                Color32::from_rgba_unmultiplied(30, 132, 73, 220),
-            );
-        }
-    }
-
     /// 关闭设置窗口并丢弃草稿（取消 / 右上角 ✕）。零写盘、零 commit、零回滚需求：
     /// 编辑期从未写过 `app_cfg` / `watchlist`。
     fn close_settings(&mut self) {
@@ -1137,7 +1088,7 @@ impl eframe::App for StockApp {
         // 背景（半透明，对应 #1e1e1e + alpha）
         painter.rect_filled(rect, 0.0, bg_color(self.app_cfg.transparency));
 
-        self.paint_breadth(&painter, rect);
+        crate::render::paint_breadth(&painter, rect, self.breadth);
 
         // 行：字号 / 行高按当前生效配置构造（默认 13px 与旧版逐值一致）；
         // 字体族恒为 cjk_bold（C-06：font_family 仅配置位、不参与渲染）
@@ -1318,56 +1269,6 @@ impl eframe::App for StockApp {
 
 // ── 设置窗口各页（只绑草稿，不触碰 self.app_cfg / self.watchlist）────────
 
-/// 行文本字体（C-06）：本轮**只改字号**，字体族恒为 `cjk_bold`。
-/// `font_family` 仅记录偏好，实际字体文件由 `STOCK_APP_FONT` 指定、重启后生效；
-/// 这里刻意不读 `cfg.font_family`，避免出现「UI 声称已生效但渲染未变」的虚报。
-fn row_font(cfg: &AppConfig) -> FontId {
-    let size = if cfg.font_size == 0 {
-        settings_logic::DEFAULT_FONT_SIZE as f32
-    } else {
-        cfg.font_size as f32
-    };
-    FontId::new(size, FontFamily::Name("cjk_bold".into()))
-}
-
-fn bg_color(transparency: u8) -> Color32 {
-    // compute_background_alpha: 128 + 127 * transparency/100
-    let alpha = (128.0 + 127.0 * transparency as f32 / 100.0).clamp(128.0, 255.0) as u8;
-    Color32::from_rgba_unmultiplied(BG_RGB.0, BG_RGB.1, BG_RGB.2, alpha)
-}
-
-/// 水平渐变矩形（egui 用顶点着色实现）
-pub(crate) fn h_gradient(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
-    let mut mesh = egui::Mesh::default();
-    let base = mesh.vertices.len() as u32;
-    mesh.colored_vertex(rect.left_top(), left);
-    mesh.colored_vertex(rect.right_top(), right);
-    mesh.colored_vertex(rect.right_bottom(), right);
-    mesh.colored_vertex(rect.left_bottom(), left);
-    mesh.add_triangle(base, base + 1, base + 2);
-    mesh.add_triangle(base, base + 2, base + 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-pub(crate) fn hex(h: &str) -> Color32 {
-    let s = h.trim_start_matches('#');
-    if s.len() < 6 {
-        return Color32::GRAY;
-    }
-    let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(200);
-    let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(200);
-    let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(200);
-    Color32::from_rgb(r, g, b)
-}
-
-fn now_hhmm() -> String {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    easyquotation::hhmm_from_epoch_secs(secs as i64)
-}
-
 /// 加载中文粗体字体（C-06 / §6 S1：本轮**不注册多字体族**）。
 ///
 /// 优先级：`STOCK_APP_FONT` 指定文件 > 微软雅黑 Bold > 黑体 > 等线
@@ -1457,6 +1358,7 @@ mod settings_tests {
     use super::settings_logic::*;
     use super::*;
     use crate::model::FONT_SIZE;
+    use egui::FontFamily;
 
     fn sample_watchlist() -> Vec<String> {
         vec!["sz000559".to_string(), "sh600879".to_string()]

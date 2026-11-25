@@ -41,9 +41,9 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Sense, Vec2, ViewportId};
 
-use crate::app::{h_gradient, hex};
 use crate::config::AppConfig;
 use crate::model::{self, Breadth};
+use crate::render::{h_gradient, hex};
 use crate::settings_logic;
 
 // ── 配置（进程级下发 + 环境变量覆盖） ────────────────────────
