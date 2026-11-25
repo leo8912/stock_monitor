@@ -13,6 +13,35 @@
 
 ## [Unreleased]
 
+### 第二十三轮 · app.rs 结构性拆分（纯搬迁，零行为改动）（2026-11-25）
+
+> `app.rs` 曾长到 2762 行，纯逻辑、egui 渲染、主循环混在一个文件里。本轮把它
+> 拆成四块，**函数体 / 常量 / 文档注释逐字保留**，唯一变化是 `use super::*` 换成
+> 显式导入。两次拆分各自用 437 passed 与拆分前逐项对齐，证明零行为改动。
+
+#### 拆分结果
+
+| 文件 | 行数 | 职责 |
+|---|---|---|
+| `stock-app/src/app.rs` | 2762 → 1887 | 主循环 / 数据模型 / worker / 视口 / 主题 |
+| `stock-app/src/settings_logic.rs` | 274（新） | 草稿 / 校验 / 收敛 / env 解析 / 自选 CRUD，零 IO |
+| `stock-app/src/settings_ui.rs` | 626（新） | 设置窗口各页的 egui 渲染与 widget helper |
+
+- 第一次抽出 `settings_logic`：原 `mod settings_logic`（366-682 行）+ `UndoRemove`。
+- 第二次抽出 `settings_ui`：7 个 widget helper（1097-1254）+ 三个页面与 `wl_*`
+  辅助（1494-1964）+ `watchlist_try_add`。
+- `UI_*` 颜色令牌保留在 app.rs（主循环绘制也用），settings_ui.rs 反向引用；
+  crate 内模块互引合法，taskbar.rs 早已同做法。
+
+#### 门禁（本机实跑，两次拆分各自验证）
+
+- `cargo fmt --all -- --check` / `cargo clippy --all-targets -- -D warnings`：0 错误 / 0 警告。
+- `cargo test --workspace --exclude pyeasyquotation`：**437 passed / 0 failed / 9 ignored**
+  （与第二十二轮完全一致）。
+- 契约 / publish-ready 39 断言 / stage3 / stage4 / stage5 / verify_macd / verify_boll：全部 EXIT=0。
+
+---
+
 ### 第二十二轮 · 量化链路第二步接线（K 线 → MACD → BOLL → pipeline）（2026-11-24）
 
 > 本节把前两轮的纯计算模块接进真实作业链：`macd.rs` / `boll.rs` 此前除自身单测外

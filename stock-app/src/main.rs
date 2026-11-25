@@ -24,6 +24,8 @@ mod config;
 mod export_jobs;
 mod model;
 mod quant_jobs;
+mod settings_logic;
+mod settings_ui;
 #[cfg(windows)]
 mod taskbar;
 mod window;
