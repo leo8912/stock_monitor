@@ -209,6 +209,8 @@ unsafe extern "system" {
     pub(crate) fn IsWindow(hwnd: Hwnd) -> i32;
     pub(crate) fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     pub(crate) fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    /// 显示状态切换：SW_HIDE=0 / SW_SHOW=5；改任务栏按钮样式后用于强制重算。
+    pub(crate) fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     pub(crate) fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
     /// 全局热键：hwnd=0 时热键消息（WM_HOTKEY）投递到调用线程消息队列。
     pub(crate) fn RegisterHotKey(hwnd: Hwnd, id: i32, modifiers: u32, vk: u32) -> i32;

@@ -189,8 +189,13 @@ fn spawn_hide_taskbar_button() {
     const TITLE: &str = "A股行情监控";
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0080;
+    // winit 默认给主窗口加 WS_EX_APPWINDOW；不清掉的话 TOOLWINDOW 压不掉任务栏按钮。
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
     // NOSIZE|NOMOVE|NOACTIVATE|FRAMECHANGED
     const SWP_FLAGS: u32 = 0x0001 | 0x0002 | 0x0010 | 0x0020;
+    // 强制任务栏重算按钮：隐藏再显示（启动期一次，肉眼几乎不可见）。
+    const SW_HIDE: i32 = 0;
+    const SW_SHOW: i32 = 5;
     std::thread::spawn(move || {
         let title: Vec<u16> = std::ffi::OsStr::new(TITLE)
             .encode_wide()
@@ -211,8 +216,14 @@ fn spawn_hide_taskbar_button() {
             }
             unsafe {
                 let style = win32::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                win32::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW);
+                win32::SetWindowLongPtrW(
+                    hwnd,
+                    GWL_EXSTYLE,
+                    (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW,
+                );
                 win32::SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS);
+                win32::ShowWindow(hwnd, SW_HIDE);
+                win32::ShowWindow(hwnd, SW_SHOW);
             }
             return;
         }
