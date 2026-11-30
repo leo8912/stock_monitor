@@ -25,6 +25,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -136,8 +137,11 @@ def cmd_release(_args: argparse.Namespace) -> int:
     # fully functional with no dependency on the developer's D:\code\stock.
     if not PINYIN_DB.is_file() and LEGACY_PINYIN_DB.is_file():
         PINYIN_DB.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(LEGACY_PINYIN_DB, PINYIN_DB)
-        print(f"pinyin db    : staged {PINYIN_DB.name}")
+        try:
+            shutil.copy2(LEGACY_PINYIN_DB, PINYIN_DB)
+            print(f"pinyin db    : staged {PINYIN_DB.name}")
+        except OSError as exc:
+            print(f"pinyin db    : WARN staging skipped ({exc})")
     pinyin_digest = sha256(PINYIN_DB) if PINYIN_DB.is_file() else ""
 
     build = next_build()
@@ -189,14 +193,21 @@ def cmd_update(args: argparse.Namespace) -> int:
             shutil.copy2(VERSION_JSON, BACKUP_JSON)
         print(f"backup       : {BACKUP}")
 
+    # 同目录暂存 → 校验 → 原子替换：任何失败都恢复备份，绝不留下半成品 exe。
+    staged = DIST / ".stock-app.exe.staging"
     try:
-        shutil.copy2(new, EXE)
-    except OSError as exc:
-        print(f"ERROR: copy failed: {exc}")
-        return 1
-
-    if not smoke(EXE):
-        print("ERROR: installed exe failed --help. Rolling back automatically.")
+        shutil.copy2(new, staged)
+        if sha256(staged).upper() != digest.upper():
+            raise OSError("staged exe SHA-256 mismatch")
+        if not smoke(staged):
+            raise OSError("staged exe failed --help smoke test")
+        os.replace(staged, EXE)
+    except (OSError, shutil.Error) as exc:
+        print(f"ERROR: install failed: {exc}; rolling back automatically.")
+        try:
+            staged.unlink()
+        except OSError:
+            pass
         _restore_backup(had_old)
         return 1
 
@@ -211,14 +222,18 @@ def cmd_update(args: argparse.Namespace) -> int:
 
 
 def _restore_backup(had_old: bool) -> bool:
-    if had_old and BACKUP.is_file():
-        shutil.copy2(BACKUP, EXE)
-        if BACKUP_JSON.is_file():
-            shutil.copy2(BACKUP_JSON, VERSION_JSON)
-        return smoke(EXE)
-    if not had_old and EXE.is_file():
-        EXE.unlink()
-        return True
+    try:
+        if had_old and BACKUP.is_file():
+            shutil.copy2(BACKUP, EXE)
+            if BACKUP_JSON.is_file():
+                shutil.copy2(BACKUP_JSON, VERSION_JSON)
+            return smoke(EXE)
+        if not had_old and EXE.is_file():
+            EXE.unlink()
+            return True
+    except OSError as exc:
+        print(f"ERROR: rollback failed: {exc}")
+        return False
     return False
 
 
@@ -263,13 +278,16 @@ def cmd_verify(_args: argparse.Namespace) -> int:
     print(f"size match   : {'PASS' if size_ok else 'FAIL'}")
     print(f"smoke test   : {'PASS' if smoke_ok else 'FAIL'}")
     py = meta.get("pinyin_db")
+    py_ok = True
     if isinstance(py, dict) and py.get("sha256"):
+        expected_py = str(py["sha256"]).upper()
         if PINYIN_DB.is_file():
-            py_ok = sha256(PINYIN_DB).upper() == str(py["sha256"]).upper()
-            print(f"pinyin db    : {'PASS' if py_ok else 'FAIL'} (optional)")
+            py_ok = sha256(PINYIN_DB).upper() == expected_py
+            print(f"pinyin db    : {'PASS' if py_ok else 'FAIL'} (declared resource)")
         else:
-            print("pinyin db    : MISSING (optional, search degrades silently)")
-    ok = bool(expected) and actual == expected and size_ok and smoke_ok
+            py_ok = False
+            print("pinyin db    : FAIL (declared resource missing)")
+    ok = bool(expected) and actual == expected and size_ok and smoke_ok and py_ok
     print("=== VERIFY " + ("OK" if ok else "FAILED") + " ===")
     return 0 if ok else 1
 

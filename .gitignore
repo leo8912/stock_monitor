@@ -46,3 +46,8 @@ __pycache__/
 # 临时日志
 /*.txt
 !py_keys.txt
+
+# 本地分发包与构建产物（不入库）
+/stock-app-免安装版/
+/stock-app-免安装版.zip
+/assets/user_icon_preview.png

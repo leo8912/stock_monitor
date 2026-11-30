@@ -6,7 +6,7 @@
 
 ## 背景
 
-[stock_monitor](https://github.com/)（A 股实时行情监控桌面工具）正在从
+本地 Python 项目 `stock_monitor`（未开源；A 股实时行情监控桌面工具）正在从
 Python/PyQt6 分阶段迁移到 Rust——数据层先行。把 easyquotation 原样移植
 （字段语义、批量策略一致），可以做逐项对拍，替换 Python 数据底座后
 整个程序不再需要内置 Python 运行时。
@@ -29,9 +29,11 @@ Python/PyQt6 分阶段迁移到 Rust——数据层先行。把 easyquotation �
 
 ## 快速开始
 
+本仓库**尚未发布到 crates.io**；workspace 内以本地 `path` 依赖引用（发布前需补 `version`）：
+
 ```toml
 [dependencies]
-easyquotation = "0.1"
+easyquotation = { path = "../easyquotation" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -59,7 +61,7 @@ async fn main() -> easyquotation::Result<()> {
 | `easyquotation` | 数据源：sina / tencent / hkquote / daykline / jsl / boc + 东财、A股K线扩展源 |
 | `pyeasyquotation` | PyO3 桥：drop-in 替换 Python 版 easyquotation |
 | `stock-core` | 业务层：涨跌颜色/封单/大单/暗盘统计 + SQLite 持久化（schema 与 Python 版一致） |
-| `stock-app` | **可运行的 GUI 原型**（egui/eframe）：主窗口逐项对齐 + 任务栏行情条；托盘/自启/量化等桌面功能仍在补齐 |
+| `stock-app` | **可运行的 GUI 原型**（egui/eframe）：主窗口逐项对齐 + 任务栏行情条；系统托盘（托盘菜单 + Ctrl+Shift+S 热键）已实装；开机自启仍为配置位，窗口位置恢复等尚未交付 |
 
 ![stock-app](docs/stock-app-screenshot.png)
 
@@ -183,19 +185,19 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
 用于把 stock_monitor 的数据底座切到 Rust（业务代码几乎零改动）：
 
 ```powershell
-python scripts/check_contract.py                                  # 静态键名契约门禁（不联网/不编译）
-powershell -ExecutionPolicy Bypass -File scripts\build_bridge.ps1
-& D:\code\stock\.venv\Scripts\python.exe scripts\verify_bridge.py   # 兼容性
-& D:\code\stock\.venv\Scripts\python.exe scripts\bench_bridge.py    # 性能
+py -3.11 scripts/check_contract.py                                # 静态键名契约门禁（不联网/不编译；无 py 时改用 python）
+powershell -ExecutionPolicy Bypass -File scripts/build_bridge.ps1
+py -3.11 scripts/verify_bridge.py                                 # 兼容性（需已装 Python 版 easyquotation）
+py -3.11 scripts/bench_bridge.py                                  # 性能
 ```
 
 在 stock_monitor 里切换（**默认仍走纯 Python，行为零变化**）：
 
 ```powershell
-$env:PYTHONPATH = "D:\code\easyquotation-rs\python"
+$env:PYTHONPATH = "$PWD/python"          # 本仓库根目录；无 py 启动器时把下面 py -3.11 改成 python
 $env:STOCK_QUOTATION_BACKEND = "rust"   # 严格模式：桥不可用直接报错，避免假验证
-cd D:\code\stock
-& .venv\Scripts\python.exe -m stock_monitor.main
+cd <stock_monitor 本地根目录>            # Python 版 stock_monitor 未开源，按你的本地路径填写
+py -3.11 -m stock_monitor.main
 ```
 
 删掉环境变量重启即回退。实现见 `stock_monitor/quotation_backend.py`：在入口把
@@ -220,10 +222,10 @@ cargo test -- --ignored # 联网冒烟（需可达新浪/腾讯通道）
 
 ```powershell
 # 业务计算：228 组行计算 + 13 组代码清理 + 3 组交易日历
-& D:\code\stock\.venv\Scripts\python.exe scripts\parity_calc.py
+py -3.11 scripts/parity_calc.py
 
 # 数据库：Rust 只读打开 stock_monitor 的生产 stocks.db，逐字段比对
-& D:\code\stock\.venv\Scripts\python.exe scripts\parity_db.py
+py -3.11 scripts/parity_db.py
 ```
 
 
@@ -231,14 +233,14 @@ cargo test -- --ignored # 联网冒烟（需可达新浪/腾讯通道）
 
 ```sh
 # 1) 确定性对拍：同一份原始响应，两个解析器逐字段比对（容差 1e-9）
-D:\code\stock\.venv\Scripts\python.exe scripts\capture_raw.py
-D:\code\stock\.venv\Scripts\python.exe scripts\parity_offline.py --source sina
-D:\code\stock\.venv\Scripts\python.exe scripts\parity_offline.py --source tencent
-D:\code\stock\.venv\Scripts\python.exe scripts\parity_offline.py --source hk
+py -3.11 scripts/capture_raw.py
+py -3.11 scripts/parity_offline.py --source sina
+py -3.11 scripts/parity_offline.py --source tencent
+py -3.11 scripts/parity_offline.py --source hk
 
 # 2) 在线对拍：Rust 先导出 JSONL，再让 Python 现抓同标的比对（有行情跳动误差）
 cargo run --release --example dump -- --source sina --codes 600000,000559 > out/sina.jsonl
-D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
+py -3.11 scripts/parity.py --source sina \
   --codes 600000,000559 --rust out/sina.jsonl
 ```
 
@@ -283,7 +285,8 @@ D:\code\stock\.venv\Scripts\python.exe scripts\parity.py --source sina \
 - [x] 桥契约修正：港股 `prefix` 语义、腾讯 4 个恒 float 字段、`stock_list` 分批代码表
 - [x] stock_monitor 单点可回退数据底座开关（默认纯 Python，业务代码零改动）
 - [ ] **阶段 1 实跑验收**：`verify_bridge.py` / 4 套对拍 / 盘中 1~2 日观察（需本地执行）
-- [ ] `stock-app` 桌面最小集：系统托盘 / 开机自启 / 窗口位置记忆 / 拼音搜索 / 开闭市策略
+- [x] `stock-app` 系统托盘：托盘菜单 + Ctrl+Shift+S 全局热键（第二十四轮）
+- [ ] `stock-app` 桌面最小集剩余项：开机自启 / 窗口位置记忆 / 开闭市策略（拼音搜索已接线）
 - [ ] 量化预警最小闭环（K 线指标 + 推送防抖）
 - [ ] 港股代码表（HKEX xlsx，stock 项目用于新股/退市同步）
 - [ ] crates.io 发布

@@ -13,6 +13,44 @@
 
 ## [Unreleased]
 
+## [Unreleased]
+
+### 第二十五轮 · 数据层健壮性 + GUI 收口 + 封单骤降提醒（2026-11-30）
+
+> 本轮把前序未提交改动收口入库：数据层与 stock-core 修正、GUI 窗口/配置
+> 事务化、任务栏封单列，并补齐「封单骤降提醒」的完整实现（此前只有
+> 配置位，clippy -D warnings 不可编译）。三门禁 fmt / clippy / test 全绿。
+
+#### Added
+- `stock-core/src/seal_alert.rs`（644 行）：封单骤减预警状态机，与 Python 版
+  `core/workers/seal_alert.py` 逐条对齐（R=1−S_now/S_peak、净撤离=max(0,
+  S_peak−S_now−ΔV)×价、冷却、集合竞价 9:15–9:30 / 14:57–15:00 排除、开板
+  立即报、断流清窗、封板持续门槛），13 个离线单测。
+- stock-app 接线：`app.rs` drain() 在 UI 线程喂 (code, seal_kind, seal_volume,
+  now, cum_vol, ts)，事件经 `show_seal_alert` 走 Win32 NIF_INFO 托盘气泡；
+  `config.rs` 新增 9 个 `seal_alert_*` 字段（默认值与 Python 版一致），
+  settings_ui 暴露「弹窗预警」「开板提醒」开关。
+- 任务栏封单列（第 7 个配置位，涨停红/跌停绿）与任务栏交互修复（去
+  NOACTIVATE、WH_GETMESSAGE 钩子兜底翻页、页码越界收敛）。
+- CI：Linux 全量门禁 job（fmt/clippy/test/doc）+ Windows Python 3.11/3.13
+  矩阵 + PyO3 离线导入冒烟。
+- `assets/`（app_icon）、`gen_icon.py`、`rust-toolchain.toml` 入库。
+
+#### Fixed
+- easyquotation：`try_join_all` 无界并发改 `bounded_collect_ok`（上限 8、
+  部分成功保留）；HTTP 响应体 32MiB 上限；sina 分钟线多字节 panic；新浪
+  volume 单位手→股 ×100。
+- stock-core：`rolling_mean` 浮点消减误差；概览成交量误 ÷100；UPSERT
+  `IS NOT` null-safe；`normalize_tag_name` 全局去 v；日历诊断；RefreshState
+  重试标记。
+- stock-app：主窗高度封顶 80% + ScrollArea、窗口位置记忆、单实例互斥锁、
+  设置保存事务化（原子写+回滚）、暗盘取数独立线程 + 25s 超时。
+- 交付脚本去硬编码路径（`%~dp0` + `where`），`check_publish_ready.py` 改
+  tomllib 全量扫描，`verify_bridge.py` 加 `--gate` 模式。
+
+#### Tests
+- fmt / clippy(-D warnings) / test（easyquotation 43、stock-app 140、
+  stock-core 195）全绿；联网用例照旧 ignored。
 ### 第二十四轮 · 系统托盘 + 全局热键 + render 抽取（2026-11-25）
 
 > 用户授权「除 git push 外全做」。本轮完成两件事：① 抽出渲染工具到
@@ -52,6 +90,10 @@ explorer 任务栏按钮的真实激活序列（脚本局限，非产品缺陷�
 - `build-0004` / commit `521da6b` / `15,636,992 B` / SHA-256 `79EDD404…`；
   `out/dist/` 与 `out/releases/build-0004/` 就绪，`--help` / `--quant-dry-run`
   冒烟 EXIT=0。这是含托盘 + 热键的最终交付包。
+
+> 真实状态核对（2026-11-30）：托盘菜单与 Ctrl+Shift+S 全局热键已实装并由 ABI 单测
+> 锁定结构体布局；开机自启仍仅写 config.json 配置位（不写启动项 / 注册表），窗口
+> 位置恢复、开闭市策略尚未交付，不得据本节推断这些能力已上线。
 
 ---
 

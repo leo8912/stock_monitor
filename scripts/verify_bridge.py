@@ -8,17 +8,20 @@
 4. 调用签名一致（`use(src).stocks(codes, prefix=...)`）
 
 用法：
-  D:\\code\\stock\\.venv\\Scripts\\python.exe scripts\\..
-
   python scripts/verify_bridge.py            # 联网验证（会真实请求）
+  python scripts/verify_bridge.py --gate     # 门禁：核心检查不可跳过 + 最低实际验证数
 
-T06 健壮性：脚本高频连续请求时第三方（新浪 / 腾讯 / 东财）偶发 400 / 超时，
-为**第三方数据 / 网络异常**加 try/except，打印 [WARN] 跳过并继续后续检查。
-铁律：`check()` 的断言失败仍写入 FAILURES 且致命，绝不降级成 WARN；
-只降级网络 / 第三方数据异常（check() 自身不会抛异常，只会 append）。
+门禁口径（本轮修订）：
+* 只在唯一联网边界捕获**明确的网络异常**（OSError / http.client.HTTPException；
+  URLError / RequestException / socket.timeout 均为 OSError 子类）。
+* 本地 API、字段类型、数值转换异常一律致命，绝不降级成 [WARN]。
+* --gate 下任何跳过都记 FAIL；实际通过项低于 MIN_VERIFIED 也记 FAIL。
+* check() 的断言失败始终写入 FAILURES 并 fatal，不随网络跳过一起降级。
 """
 
+import argparse
 import datetime as dt
+import http.client
 import os
 import sys
 
@@ -30,6 +33,12 @@ import pyeasyquotation as rs_eq  # noqa: E402  Rust 桥
 FAILURES = []
 PASSES = []
 SKIPS = []
+GATE = False
+MIN_VERIFIED = 20
+
+# 明确的网络异常边界。urllib.error.URLError、requests.exceptions.RequestException、
+# TimeoutError、ConnectionError、socket.timeout 都是 OSError 子类；HTTPException 单列。
+NETWORK_EXCEPTIONS = (OSError, http.client.HTTPException)
 
 
 def check(cond, msg):
@@ -42,17 +51,32 @@ def check(cond, msg):
 
 
 def warn_skip(exc):
-    """只由第三方数据 / 网络异常调用；check() 断言失败走 FAILURES，不走这里。"""
+    """只由 network_call() 调用；--gate 下跳过即致命，不记入 SKIPS。"""
     text = str(exc).strip()
     first = text.splitlines()[0] if text else type(exc).__name__
+    if GATE:
+        check(False, f"门禁模式禁止跳过核心检查（网络异常）：{first}")
+        return
     SKIPS.append(first)
     print(f"  [WARN] 跳过（第三方不可用）：{first}")
 
 
+def network_call(fn, *args, **kwargs):
+    """唯一联网边界：只捕获明确网络异常；本地 API/类型/转换异常向上抛（致命）。"""
+    try:
+        return fn(*args, **kwargs)
+    except NETWORK_EXCEPTIONS as exc:
+        warn_skip(exc)
+        return None
+
+
 def compare_source(source, codes, label):
     print(f"\n=== {label} (source={source}) ===")
-    py_rows = py_eq.use(source).stocks(codes)
-    rs_rows = rs_eq.use(source).stocks(codes)
+    py_rows = network_call(lambda: py_eq.use(source).stocks(codes))
+    rs_rows = network_call(lambda: rs_eq.use(source).stocks(codes))
+    if py_rows is None or rs_rows is None:
+        return
+    # 以下都是本地断言：任何异常都不得被吞掉，直接 fatal。
     check(
         set(py_rows) == set(rs_rows),
         f"键集合一致 (py={sorted(py_rows)} rs={sorted(rs_rows)})",
@@ -98,37 +122,41 @@ def compare_source(source, codes, label):
 
 
 def main():
+    global GATE
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--gate", action="store_true",
+        help="门禁模式：核心检查不可跳过，且至少 20 项实际验证",
+    )
+    args = parser.parse_args()
+    GATE = bool(args.gate)
+
     print(f"Python 版: {py_eq.__file__}")
     print(f"Rust 桥 : {rs_eq.__file__}  v{rs_eq.__version__}")
 
-    # ── 三组对比：每组独立 try，第三方不可用只跳过本组，不影响后续 ──
+    # ── 三组对比：每组只在联网边界跳过，本地断言全部致命 ──
     for source, codes, label in [
         ("sina", ["600000", "000559"], "A股 新浪"),
         ("tencent", ["sh000001", "600879"], "A股 腾讯（指数+个股）"),
         ("hkquote", ["01810", "00700"], "港股"),
     ]:
-        try:
-            compare_source(source, codes, label)
-        except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
-            warn_skip(exc)
+        compare_source(source, codes, label)
 
     print("\n=== 港股 prefix=True 键语义 ===")
-    try:
-        py_hk = py_eq.use("hkquote").stocks(["00700"], prefix=True)
-        rs_hk = rs_eq.use("hkquote").stocks(["00700"], prefix=True)
+    py_hk = network_call(lambda: py_eq.use("hkquote").stocks(["00700"], prefix=True))
+    rs_hk = network_call(lambda: rs_eq.use("hkquote").stocks(["00700"], prefix=True))
+    if py_hk is not None and rs_hk is not None:
         check(
             set(py_hk) == set(rs_hk),
             f"两边键一致（py={sorted(py_hk)} rs={sorted(rs_hk)}）",
         )
-    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
-        warn_skip(exc)
 
     print("\n=== 签名与扩展能力 ===")
     engine = rs_eq.use("sina")
     # stock_monitor 的 fetcher.py / market_data_adapter.py 直接读 .stock_list，
     # 缺失会导致切换后 AttributeError。两份 stock_codes.conf 是逐字节副本，
     # 因此这里要求逐元素严格相等（也能发现代码表副本漂移）。
-    py_batches = py_eq.use("sina").stock_list
+    py_batches = py_eq.use("sina").stock_list   # 本地内置表，不联网、不跳过
     rs_batches = engine.stock_list
     check(
         isinstance(rs_batches, list) and len(rs_batches) > 1,
@@ -141,14 +169,12 @@ def main():
     check(hasattr(engine, "stocks") and hasattr(engine, "real"), "有 stocks() / real()")
     check(hasattr(engine, "market_snapshot"), "有 market_snapshot()")
     check(isinstance(engine.all, dict), ".all 属性返回 dict")
-    try:
-        single = engine.stocks("600000", prefix=True)
+    single = network_call(engine.stocks, "600000", prefix=True)
+    if single is not None:
         check(
             list(single) == ["sh600000"],
             f"单码 + prefix=True 返回 sh600000（实际 {list(single)}）",
         )
-    except Exception as exc:  # noqa: BLE001  高频连续请求偶发新浪 400
-        warn_skip(exc)
     try:
         # 注意：不能用 "jsl" / "boc" / "daykline" / "timekline" 来测未知源，
         # Python 版 use() 其实支持它们（桥目前不支持，见 docs/pyo3-bridge.md 第 8 节）。
@@ -159,29 +185,29 @@ def main():
 
     # 扩展能力（Python 版没有）
     print("\n=== 扩展能力 ===")
-    try:
-        k = rs_eq.kline_a_share(["600000"], period="day", adjust="qfq", count=5)
+    k = network_call(
+        rs_eq.kline_a_share, ["600000"], period="day", adjust="qfq", count=5
+    )
+    if k is not None:
         # 腾讯会多带一根当天（未收盘）的 K 线，因此是 count 或 count+1 根
         n_bars = len(k.get("600000", []))
         check("600000" in k and 5 <= n_bars <= 6, f"A股日K线 {n_bars} 根（请求 5 根）")
         print(f"  最新一根: {k['600000'][-1]}")
-        m = rs_eq.kline_minute(["600000"], scale=5, datalen=3)
+    m = network_call(rs_eq.kline_minute, ["600000"], scale=5, datalen=3)
+    if m is not None:
         check(len(m.get("600000", [])) == 3, "A股5分钟K线 3 根")
-    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
-        warn_skip(exc)
-    try:
-        idx = rs_eq.dark_trade_index("20261028")
+    idx = network_call(rs_eq.dark_trade_index, "20261028")
+    if idx is not None:
         check(len(idx) > 1000, f"暗盘索引 {len(idx)} 条")
-    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
-        warn_skip(exc)
-    try:
-        codes = rs_eq.stock_codes()
-        check(len(codes) > 5000, f"内置代码表 {len(codes)} 只")
-    except Exception as exc:  # noqa: BLE001  仅第三方网络 / 数据异常
-        warn_skip(exc)
+    codes = rs_eq.stock_codes()   # 离线内置表：本地 API，绝不跳过
+    check(len(codes) > 5000, f"内置代码表 {len(codes)} 只")
 
     print()
     print(f"兼容性验证：通过 {len(PASSES)} 项 / 跳过 {len(SKIPS)} 项 / 失败 {len(FAILURES)} 项")
+    if len(PASSES) < MIN_VERIFIED:
+        msg = f"实际验证项 {len(PASSES)} < 最低要求 {MIN_VERIFIED}（拒绝假绿）"
+        FAILURES.append(msg)
+        print(f"  [FAIL] {msg}")
     if FAILURES:
         for f in FAILURES:
             print("  -", f)

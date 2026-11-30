@@ -238,7 +238,7 @@ Rust `%LOCALAPPDATA%\stock-app`；键名 `refresh_interval` ↔ `refresh_secs`�
 > 验收状态（2026-11-06 更新）：以上为设计定稿时的口径。第四轮环境限制已解除，
 > 阶段 2 的 44 个离线单测已全部实跑通过（`cargo test --workspace --exclude pyeasyquotation`
 > = 111 passed / 0 failed / 9 ignored；阶段 3 后为 193 passed）。GUI 实机项
-> （托盘、窗口位置恢复、`RefreshState` 接刷新循环、拼音库端到端命中）仍未验，见 `VERIFY.md` §9。
+> （托盘菜单与 Ctrl+Shift+S 热键已实装并由 ABI 单测锁定，运行时仍待实机观察；窗口位置恢复、`RefreshState` 接刷新循环、拼音库端到端命中）仍未验，见 `VERIFY.md` §9。
 
 ---
 

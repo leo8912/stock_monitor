@@ -2,23 +2,24 @@
 # -*- coding: utf-8 -*-
 """发布就绪静态检查（纯静态 / 零网络 / 零凭据 / 仅标准库）。
 
-固定解释器：``D:\\code\\stock\\.venv\\Scripts\\python.exe``（3.13.17）。
-本脚本只使用标准库（``argparse`` / ``json`` / ``re`` / ``sys`` / ``tomllib`` /
-``pathlib``），不 import 任何项目模块、不发起网络请求、不读取任何凭据、不启动
-子进程、不修改任何文件。
+解释器要求：Python 3.11+（标准库 tomllib）；低于 3.11 会给出友好报错并以 2 退出。
+本脚本只使用标准库（argparse / json / re / sys / tomllib / pathlib），不 import 项目模块、
+不发起网络请求、不读取任何凭据、不启动子进程、不修改任何文件。
 
-用法（在 ``D:\\code\\easyquotation-rs`` 下）::
+用法（在仓库根目录下）::
 
-    "D:\\code\\stock\\.venv\\Scripts\\python.exe" scripts\\check_publish_ready.py
-    "D:\\code\\stock\\.venv\\Scripts\\python.exe" scripts\\check_publish_ready.py --json
+    py -3.11 scripts/check_publish_ready.py
+    py -3.11 scripts/check_publish_ready.py --json
 
 门禁口径沿用 ``scripts/check_contract.py:56``：``check()`` 的失败会写入
 ``FAILURES``，``main()`` 在存在失败时 ``sys.exit(1)``；**绝不**把断言失败
 降级成 ``[WARN]`` 后继续返回 0。
 
-``path`` 依赖未声明 ``version`` 属于「发布前待用户补齐」的阻塞点，按主理人
-裁决本轮不修，以 ``[BLOCKED-BY-USER]`` 如实列出，不计入 ``FAILURES``，
-不影响退出码。
+path 依赖未声明 version 属于「发布前待用户补齐」的阻塞点。**仅精确豁免
+主理人已裁决的 4 处**（见 DOCUMENTED_BLOCKERS），以 [BLOCKED-BY-USER]
+如实列出，不计入 FAILURES；任何**新增**无 version 的 path 依赖一律 FAIL /
+exit 1。扫描用 tomllib 覆盖 [dependencies] / [dependencies.foo] /
+[target.*.dependencies]（含 dev/build 变体）全部形式。
 """
 
 from __future__ import annotations
@@ -27,8 +28,17 @@ import argparse
 import json
 import re
 import sys
-import tomllib
 from pathlib import Path
+
+try:
+    import tomllib
+except ModuleNotFoundError as _tomllib_exc:
+    sys.stderr.write(
+        "本脚本需要 Python 3.11+（标准库 tomllib）；当前解释器为 "
+        + sys.version.split()[0]
+        + "。请用 py -3.11 scripts/check_publish_ready.py 运行（无 py 时改用 python）。\n"
+    )
+    raise SystemExit(2) from _tomllib_exc
 
 ROOT: Path = Path(__file__).resolve().parent.parent
 CRATES: tuple[str, ...] = (
@@ -60,7 +70,7 @@ GITATTRIBUTES_REL: str = ".gitattributes"
 CONTRACT_REL: str = "docs/endpoint-contract.md"
 CHANGELOG_REL: str = "CHANGELOG.md"
 VERSIONING_REL: str = "docs/VERSIONING.md"
-CANONICAL_PYTHON: str = r"D:\code\stock\.venv\Scripts\python.exe (3.13.17)"
+CANONICAL_PYTHON: str = "py -3.11 (Python 3.11+)"
 
 # 阶段 5 PRD §2.5 / Q11 / R12 引用的阻塞点位置。仅用于输出对照与文档同步提示，
 # 实际清单始终由 scan_path_dependencies() 逐行扫描得出，不做硬编码断言。
@@ -70,6 +80,9 @@ DOCUMENTED_BLOCKERS: tuple[tuple[str, int, str], ...] = (
     ("stock-app/Cargo.toml", 14, "stock-core"),
     ("pyeasyquotation/Cargo.toml", 13, "easyquotation"),
 )
+
+# 精确豁免集合：只有这 4 处允许 [BLOCKED-BY-USER]；多一处即 FAIL。
+EXEMPT_BLOCKERS: frozenset[tuple[str, int, str]] = frozenset(DOCUMENTED_BLOCKERS)
 
 BLOCKER_NOTE: str = (
     "cargo package / cargo publish 要求 path 依赖同时声明 version；"
@@ -265,61 +278,101 @@ def check_version_consistency(
     check(len(distinct) == 1, f"4 crate version 完全一致：{distinct}")
 
 
-SECTION_RE = re.compile(r"^\s*\[(?P<name>[^\]]+)\]\s*(?:#.*)?$")
-INLINE_DEP_RE = re.compile(
-    r"^\s*(?P<name>[A-Za-z0-9_-]+)\s*=\s*\{(?P<body>[^}]*)\}\s*(?:#.*)?$"
-)
-DEP_SECTIONS: frozenset[str] = frozenset(
-    {"dependencies", "dev-dependencies", "build-dependencies"}
-)
+DEP_KINDS: tuple[str, ...] = ("dependencies", "dev-dependencies", "build-dependencies")
+
+
+def _dependency_tables(data: dict[str, object]) -> list[tuple[str, dict[str, object]]]:
+    """从 tomllib 结果收集所有依赖表（内联 / [dependencies.foo] / [target.*.*] 全覆盖）。"""
+    tables: list[tuple[str, dict[str, object]]] = []
+    for kind in DEP_KINDS:
+        raw = data.get(kind)
+        if isinstance(raw, dict):
+            tables.append((kind, raw))
+    targets = data.get("target")
+    if isinstance(targets, dict):
+        for target_name, target_value in targets.items():
+            if not isinstance(target_value, dict):
+                continue
+            for kind in DEP_KINDS:
+                raw = target_value.get(kind)
+                if isinstance(raw, dict):
+                    tables.append((f"target.{target_name}.{kind}", raw))
+    return tables
+
+
+def _locate_line(lines: list[str], dep: str, path_value: str) -> int:
+    """tomllib 不返回行号：在原文中定位该 path 依赖所在行（仅用于展示 / 豁免比对）。"""
+    needle = 'path = "' + path_value + '"'
+    for i, line in enumerate(lines, start=1):
+        if dep + " =" in line and needle in line:
+            return i  # dep = { path = "..." } 内联表
+    for i, line in enumerate(lines, start=1):
+        if "dependencies." + dep + "]" in line:
+            for j in range(i, min(i + 10, len(lines) + 1)):
+                if needle in lines[j - 1]:
+                    return j  # [dependencies.dep] 子表里的 path 行
+    return 0
 
 
 def scan_path_dependencies() -> list[dict[str, object]]:
-    """逐行扫描 4 份 Cargo.toml，返回**无 version** 的 ``path`` 依赖清单。
+    """用 tomllib 遍历 4 份 Cargo.toml 的全部依赖形式，返回无 version 的 path 依赖。
 
-    只识别内联表写法 ``dep = { path = "..." }``（本仓库 4 处阻塞点均为该写法），
-    并把上下文限定在 ``[dependencies]`` / ``[dev-dependencies]`` /
-    ``[build-dependencies]`` 段内，避免把 ``[package]`` 字段误判为依赖。
-    行号由 ``enumerate(..., start=1)`` 实读得出，不硬编码。
+    覆盖 [dependencies] / [dependencies.foo] / [target.*.dependencies] 以及 dev/build 变体。
+    tomllib 会把 [dependencies.foo] 合并进 data["dependencies"]["foo"]，
+    因此内联表与子表共用同一套遍历。
     """
     found: list[dict[str, object]] = []
     for crate in CRATES:
         path: Path = ROOT / crate / "Cargo.toml"
         if not path.is_file():
             continue
+        data: dict[str, object] = load_toml(path)
+        if not data:
+            continue
         try:
             lines: list[str] = path.read_text(encoding="utf-8").splitlines()
         except (OSError, UnicodeDecodeError):
             continue
-        current_section: str = ""
-        for lineno, raw_line in enumerate(lines, start=1):
-            header = SECTION_RE.match(raw_line)
-            if header:
-                current_section = header.group("name").strip()
-                continue
-            if current_section not in DEP_SECTIONS:
-                continue
-            match = INLINE_DEP_RE.match(raw_line)
-            if not match:
-                continue
-            body: str = match.group("body")
-            has_path: bool = re.search(r"\bpath\s*=", body) is not None
-            has_version: bool = re.search(r"\bversion\s*=", body) is not None
-            if not has_path or has_version:
-                continue
-            path_match = re.search(r'\bpath\s*=\s*"([^"]+)"', body)
-            path_value: str = path_match.group(1) if path_match else ""
-            found.append(
-                {
-                    "crate": crate,
-                    "file": f"{crate}/Cargo.toml",
-                    "line": lineno,
-                    "dependency": match.group("name"),
-                    "path": path_value,
-                    "source": raw_line.strip(),
-                }
-            )
+        for section_name, table in _dependency_tables(data):
+            for dep_name, spec in table.items():
+                if not isinstance(spec, dict):
+                    continue  # 普通字符串版本依赖，不是 path 依赖
+                if "path" not in spec or "version" in spec:
+                    continue
+                path_value = str(spec["path"])
+                lineno = _locate_line(lines, dep_name, path_value)
+                found.append(
+                    {
+                        "crate": crate,
+                        "file": f"{crate}/Cargo.toml",
+                        "line": lineno,
+                        "dependency": dep_name,
+                        "path": path_value,
+                        "section": section_name,
+                        "source": lines[lineno - 1].strip() if 0 < lineno <= len(lines) else "",
+                    }
+                )
     return found
+
+
+def check_path_dependencies(found: list[dict[str, object]]) -> None:
+    """仅精确豁免 4 处；任何新增无 version 的 path 依赖都写入 FAILURES。"""
+    global BLOCKERS
+    BLOCKERS = []
+    section("=== path 依赖门禁（仅 4 处已知豁免，新增即 FAIL）===")
+    for item in found:
+        key = (str(item["file"]), int(item["line"]), str(item["dependency"]))
+        if key in EXEMPT_BLOCKERS:
+            entry: dict[str, object] = dict(item)
+            entry["reason"] = BLOCKER_NOTE
+            BLOCKERS.append(entry)
+        else:
+            check(
+                False,
+                f"新增无 version 的 path 依赖（必须补 version 或经主理人裁决）："
+                f"{item['file']}:{item['line']} {item['dependency']} "
+                f"= {{ path = \"{item['path']}\" }}",
+            )
 
 
 def check_easyquotation_packagable(found: list[dict[str, object]]) -> None:
@@ -334,22 +387,17 @@ def check_easyquotation_packagable(found: list[dict[str, object]]) -> None:
     )
 
 
-def report_blockers(found: list[dict[str, object]]) -> None:
-    """以 ``[BLOCKED-BY-USER]`` 如实列出，不计入 ``FAILURES``、不改变退出码。"""
-    global BLOCKERS
-    BLOCKERS = []
-    section("=== 发布阻塞点（[BLOCKED-BY-USER]，本轮不修，不计 FAIL）===")
-    for item in found:
-        entry: dict[str, object] = dict(item)
-        entry["reason"] = BLOCKER_NOTE
-        BLOCKERS.append(entry)
+def report_blockers() -> None:
+    """只列出 check_path_dependencies 精确豁免的 4 处；新增阻塞已记 FAIL。"""
+    section("=== 发布阻塞点（[BLOCKED-BY-USER]，仅 4 处已知，不计 FAIL）===")
+    for item in BLOCKERS:
         if not JSON_MODE:
             print(
                 f"  [BLOCKED-BY-USER] {item['file']}:{item['line']} "
                 f"{item['dependency']} = {{ path = \"{item['path']}\" }} 无 version"
             )
     if not JSON_MODE:
-        print(f"  [BLOCKED-BY-USER] 共 {len(found)} 处。{BLOCKER_NOTE}")
+        print(f"  [BLOCKED-BY-USER] 共 {len(BLOCKERS)} 处。{BLOCKER_NOTE}")
         print(
             "  [BLOCKED-BY-USER] 说明：上述阻塞点是发布 stock-core / stock-app / "
             "pyeasyquotation 的前置条件；easyquotation 本身无 path 依赖，"
@@ -386,7 +434,7 @@ def build_json(exit_code: int) -> dict[str, object]:
         "blocked_by_user": BLOCKERS,
         "blocked_by_user_note": (
             BLOCKER_NOTE
-            + " 标记为 [BLOCKED-BY-USER] 而非 FAIL，不计入 FAILURES，不改变退出码。"
+            + " 仅精确豁免 4 处；新增无 version 的 path 依赖计入 FAILURES 并 exit 1。"
         ),
         "documented_blocker_locations": [
             {"file": file, "line": line, "dependency": dependency}
@@ -425,7 +473,8 @@ def main() -> int:
 
     found: list[dict[str, object]] = scan_path_dependencies()
     check_easyquotation_packagable(found)
-    report_blockers(found)
+    check_path_dependencies(found)
+    report_blockers()
 
     exit_code: int = 1 if FAILURES else 0
     if JSON_MODE:

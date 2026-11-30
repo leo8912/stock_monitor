@@ -1,8 +1,14 @@
 @echo off
 setlocal
-set "PY=D:\code\stock\.venv\Scripts\python.exe"
-if not exist "%PY%" set "PY=python"
-"%PY%" "%~dp0version_tool.py" release
+rem Python auto-discovery: prefer py -3.11, fall back to python on PATH.
+set "PY=python"
+where py >nul 2>&1
+if errorlevel 1 goto PY_READY
+py -3.11 -c "import sys" >nul 2>&1
+if errorlevel 1 goto PY_READY
+set "PY=py -3.11"
+:PY_READY
+call %PY% "%~dp0version_tool.py" release
 if errorlevel 1 goto FAILED
 echo.
 pause
