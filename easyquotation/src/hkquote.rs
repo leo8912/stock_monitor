@@ -5,15 +5,15 @@
 //!
 //! 注意：Python 版的 `market_snapshot()` 用的是内置 A 股代码表（conf 只有
 //! `stock` 键），对港股属于无效调用；这里不提供该方法，主路径是
-//! [`HkQuote::real`]（对应 stock 监控里的实际用法）。
+//! `HkStockClient::real`（对应 stock 监控里的实际用法）。
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use futures::future::try_join_all;
 use regex::Regex;
 
 use crate::error::Result;
+use crate::helpers::{bounded_collect_ok, MAX_CONCURRENCY};
 use crate::http::{CharsetHint, Http};
 use crate::model::HkQuote;
 
@@ -41,7 +41,8 @@ impl HkStockClient {
     /// 这里保留参数只为对齐 `stocks(codes, prefix=...)` 的调用签名。
     pub async fn real(&self, codes: &[&str], prefix: bool) -> Result<HashMap<String, HkQuote>> {
         let batches: Vec<String> = codes.iter().map(|c| format!("r_hk{c}")).collect();
-        let lines = try_join_all(batches.iter().map(|b| self.fetch_one(b))).await?;
+        let lines =
+            bounded_collect_ok(MAX_CONCURRENCY, batches.iter().map(|b| self.fetch_one(b))).await?;
         let joined: String = lines
             .iter()
             .map(String::as_str)

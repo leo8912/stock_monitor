@@ -6,10 +6,10 @@
 
 use std::collections::HashMap;
 
-use futures::future::try_join_all;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::helpers::{bounded_collect_ok, MAX_CONCURRENCY};
 use crate::http::{CharsetHint, Http};
 use crate::model::KlineBar;
 
@@ -40,7 +40,8 @@ impl DayKline {
         days: usize,
     ) -> Result<HashMap<String, Vec<KlineBar>>> {
         let fetches = codes.iter().map(|c| self.fetch_one(c, days));
-        let results: Vec<(String, Vec<KlineBar>)> = try_join_all(fetches).await?;
+        let results: Vec<(String, Vec<KlineBar>)> =
+            bounded_collect_ok(MAX_CONCURRENCY, fetches).await?;
         Ok(results.into_iter().collect())
     }
 

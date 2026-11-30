@@ -292,3 +292,15 @@ fn unified_quote_from_sources() {
     assert_eq!(uni.change_pct, Some(0.18));
     assert_eq!(uni.source, Some(easyquotation::Source::Tencent));
 }
+
+#[test]
+fn unified_quote_from_sina_volume_scaled_to_shares() {
+    // SinaQuote.turnover 单位为“手”，统一模型 Quote.volume 单位为“股”，必须 ×100
+    let map = parse_sina_response(SINA_SAMPLE, false);
+    let sina = map.get("600000").expect("应包含 600000");
+    assert_eq!(sina.turnover, 2_584_885);
+    let uni = easyquotation::Quote::from(sina);
+    assert_eq!(uni.volume, Some(2_584_885.0 * 100.0));
+    assert_eq!(uni.amount, Some(284_218_687.0));
+    assert_eq!(uni.source, Some(easyquotation::Source::Sina));
+}

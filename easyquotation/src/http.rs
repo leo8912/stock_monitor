@@ -17,6 +17,9 @@ pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKi
 /// 默认请求超时（秒）
 pub const DEFAULT_TIMEOUT_SECS: u64 = 30;
 
+/// 响应体大小上限（32 MiB）：超时只限制等待时间，此上限防止异常/恶意大响应耗尽内存
+pub const MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+
 /// 响应解码字符集提示
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharsetHint {
@@ -69,9 +72,23 @@ impl Http {
             .await?
             .error_for_status()?;
 
+        // Content-Length 预检：提前拒绝超大响应，避免无谓的流式读取
+        if let Some(len) = resp.content_length() {
+            if len > MAX_RESPONSE_BYTES as u64 {
+                return Err(Error::Parse(format!(
+                    "响应体过大：Content-Length={len}，上限={MAX_RESPONSE_BYTES}"
+                )));
+            }
+        }
+
         let charset = declared_charset(&resp).unwrap_or(hint);
-        let bytes = resp.bytes().await?;
-        Ok(charset.decode(bytes.as_ref()))
+        // 流式读取并按块累加大小；30 秒超时只限时间，这里补上空间上限
+        let mut resp = resp;
+        let mut buf = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            push_limited(&mut buf, &chunk)?;
+        }
+        Ok(charset.decode(&buf))
     }
 
     /// 带重试的 GET（用于东财等会偶发截断/限流的分页接口）。
@@ -136,6 +153,17 @@ fn tuples_to_headers(headers: &[(&str, &str)]) -> Result<reqwest::header::Header
     Ok(map)
 }
 
+/// 把一个响应块追加到缓冲区；累计大小超过上限时返回错误。
+fn push_limited(buf: &mut Vec<u8>, chunk: &[u8]) -> Result<()> {
+    if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+        return Err(Error::Parse(format!(
+            "响应体过大：累计字节超过上限 {MAX_RESPONSE_BYTES}"
+        )));
+    }
+    buf.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// 从响应头 Content-Type 中解析 charset（例如 "text/html; charset=GBK"）
 fn declared_charset(resp: &Response) -> Option<CharsetHint> {
     let ct = resp
@@ -155,4 +183,25 @@ fn declared_charset(resp: &Response) -> Option<CharsetHint> {
         };
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_body_size_limit() {
+        let mut buf = vec![0u8; MAX_RESPONSE_BYTES - 4];
+        assert!(push_limited(&mut buf, &[1, 2, 3, 4]).is_ok());
+        assert_eq!(buf.len(), MAX_RESPONSE_BYTES);
+        assert!(push_limited(&mut buf, &[5]).is_err(), "超过上限应报错");
+    }
+
+    #[test]
+    fn push_limited_accumulates_and_decodes() {
+        let mut buf = Vec::new();
+        push_limited(&mut buf, b"hello").unwrap();
+        push_limited(&mut buf, b" world").unwrap();
+        assert_eq!(CharsetHint::Utf8.decode(&buf), "hello world");
+    }
 }

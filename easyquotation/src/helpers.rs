@@ -1,11 +1,50 @@
 //! 与 Python 版 helpers.py 对应的工具函数。
 
+use std::future::Future;
 use std::sync::OnceLock;
 
+use futures::stream::{self, StreamExt};
 use serde_json::Value;
 
 use crate::error::Result;
 use crate::http::{CharsetHint, Http};
+
+/// 并发请求上限：避免无界并发打爆连接池与目标服务
+pub const MAX_CONCURRENCY: usize = 8;
+
+/// 有界并发执行异步任务：最多 `limit` 个同时运行。
+///
+/// 与 `try_join_all` 不同，单个失败不会丢弃全部结果：成功项全部保留，
+/// 失败项逐条记录到 stderr；仅当全部失败时才返回第一个错误。
+pub async fn bounded_collect_ok<T, E, F>(
+    limit: usize,
+    tasks: impl IntoIterator<Item = F>,
+) -> Result<Vec<T>, E>
+where
+    F: Future<Output = std::result::Result<T, E>>,
+    E: std::fmt::Display,
+{
+    let mut stream = stream::iter(tasks).buffer_unordered(limit);
+    let mut ok = Vec::new();
+    let mut first_err: Option<E> = None;
+    while let Some(res) = stream.next().await {
+        match res {
+            Ok(v) => ok.push(v),
+            Err(e) => {
+                eprintln!("[easyquotation] 单项请求失败：{e}");
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if ok.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+    Ok(ok)
+}
 
 /// 内置股票代码表（副本自 easyquotation/stock_codes.conf）
 const STOCK_CODES_JSON: &str = include_str!("assets/stock_codes.conf");
@@ -124,5 +163,24 @@ mod tests {
     fn percent() {
         assert!((percentage_to_float("-1.2%") - -0.012).abs() < 1e-9);
         assert!((percentage_to_float("12.3") - 0.123).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn bounded_collect_keeps_partial_success() {
+        let tasks = vec![
+            std::future::ready(Ok::<_, String>("a")),
+            std::future::ready(Err::<&str, String>("boom".to_string())),
+            std::future::ready(Ok::<_, String>("b")),
+        ];
+        let got = bounded_collect_ok(2, tasks)
+            .await
+            .expect("部分成功应返回 Ok");
+        assert_eq!(got, vec!["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn bounded_collect_all_failed_returns_err() {
+        let tasks = vec![std::future::ready(Err::<&str, String>("x".to_string()))];
+        assert!(bounded_collect_ok(2, tasks).await.is_err());
     }
 }

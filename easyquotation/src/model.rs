@@ -166,7 +166,8 @@ impl From<&SinaQuote> for Quote {
             low: q.low,
             change,
             change_pct,
-            volume: Some(q.turnover as f64),
+            // SinaQuote.turnover 单位为“手”，统一模型 volume 单位为“股”，需 ×100
+            volume: Some(q.turnover as f64 * 100.0),
             // 新浪 volume 字段实为成交额（元）
             amount: Some(q.volume),
             turnover: None,

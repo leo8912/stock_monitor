@@ -42,11 +42,10 @@
 
 use std::collections::HashMap;
 
-use futures::future::try_join_all;
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::helpers::with_market_prefix;
+use crate::helpers::{bounded_collect_ok, with_market_prefix, MAX_CONCURRENCY};
 use crate::http::{CharsetHint, Http};
 use crate::model::KlineBar;
 
@@ -126,7 +125,8 @@ impl KlineClient {
         let fetches = codes
             .iter()
             .map(|c| self.fetch_a_share_one(c, period, adjust, count));
-        let pairs: Vec<(String, Vec<KlineBar>)> = try_join_all(fetches).await?;
+        let pairs: Vec<(String, Vec<KlineBar>)> =
+            bounded_collect_ok(MAX_CONCURRENCY, fetches).await?;
         Ok(pairs.into_iter().collect())
     }
 
@@ -179,7 +179,8 @@ impl KlineClient {
         let fetches = codes
             .iter()
             .map(|c| self.fetch_minute_one(c, scale, datalen));
-        let pairs: Vec<(String, Vec<KlineBar>)> = try_join_all(fetches).await?;
+        let pairs: Vec<(String, Vec<KlineBar>)> =
+            bounded_collect_ok(MAX_CONCURRENCY, fetches).await?;
         Ok(pairs.into_iter().collect())
     }
 
@@ -273,7 +274,8 @@ fn sina_minute_bar(row: &Value) -> Option<KlineBar> {
     let date = s("day")?;
     // 新浪返回 "2026-09-10 14:30:00"，stock_monitor 会截到分钟
     let date = if date.len() > 16 {
-        date[..16].to_string()
+        // 多字节字符可能使第 16 字节落在字符中间，get() 返回 None 时跳过该条记录
+        date.get(..16)?.to_string()
     } else {
         date.to_string()
     };
@@ -339,5 +341,30 @@ mod tests {
     #[test]
     fn sina_minute_empty_array() {
         assert_eq!(parse_sina_minute("[]").map(|v| v.len()), Some(0));
+    }
+
+    #[test]
+    fn sina_minute_multibyte_time_does_not_panic() {
+        // 多字节字符使第 16 字节落在字符中间；旧实现 date[..16] 会 panic
+        let text = r#"[{"day":"2026-10-29 09:5中:00","open":"9.870","high":"9.900","low":"9.840","close":"9.890","volume":"1858200"}]"#;
+        let bars = parse_sina_minute(text).expect("整体解析应成功，不 panic");
+        assert!(bars.is_empty(), "畸形多字节时间应被跳过而非 panic");
+    }
+
+    #[test]
+    fn sina_minute_multibyte_after_ascii_prefix() {
+        // 截断边界落在 ASCII 处时仍应正常截到分钟（回归正常路径）
+        let text = r#"[{"day":"2026-10-29 09:55:00 中","open":"9.870","high":"9.900","low":"9.840","close":"9.890","volume":"1858200"}]"#;
+        let bars = parse_sina_minute(text).expect("整体解析应成功");
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].date, "2026-10-29 09:55");
+    }
+
+    #[test]
+    fn sina_minute_short_date_kept_whole() {
+        let text = r#"[{"day":"09:55","open":"9.870","high":"9.900","low":"9.840","close":"9.890","volume":"1858200"}]"#;
+        let bars = parse_sina_minute(text).unwrap();
+        assert_eq!(bars.len(), 1);
+        assert_eq!(bars[0].date, "09:55");
     }
 }

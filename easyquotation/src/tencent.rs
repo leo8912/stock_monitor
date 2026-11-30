@@ -6,11 +6,9 @@
 
 use std::collections::HashMap;
 
-use futures::future::try_join_all;
-
 use crate::base::gen_request_batches;
 use crate::error::Result;
-use crate::helpers::{load_stock_codes, with_market_prefix};
+use crate::helpers::{bounded_collect_ok, load_stock_codes, with_market_prefix, MAX_CONCURRENCY};
 use crate::http::{CharsetHint, Http};
 use crate::model::TencentQuote;
 
@@ -65,7 +63,11 @@ impl Tencent {
         batches: &[String],
         prefix: bool,
     ) -> Result<HashMap<String, TencentQuote>> {
-        let texts = try_join_all(batches.iter().map(|b| fetch_batch(&self.http, b))).await?;
+        let texts = bounded_collect_ok(
+            MAX_CONCURRENCY,
+            batches.iter().map(|b| fetch_batch(&self.http, b)),
+        )
+        .await?;
         let joined: String = texts
             .iter()
             .map(String::as_str)
