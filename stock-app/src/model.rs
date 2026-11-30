@@ -40,8 +40,6 @@ pub const DARK_DOWN_STRONG: &str = "#145a32";
 pub const DARK_DOWN: &str = "#27ae60";
 pub const DARK_GRAY: &str = "#888888";
 /// 封板行背景
-pub const BG_SEAL_UP: &str = "#ffecec";
-pub const BG_SEAL_DOWN: &str = "#e8f5e9";
 
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -69,13 +67,9 @@ pub struct Row {
 }
 
 impl Row {
-    /// 整行背景（封板高亮）
+    /// 整行背景（lbh 2026-11-30：涨停/跌停不再用粉色底色高亮，固定 None）
     pub fn bg_hex(&self) -> Option<&'static str> {
-        match self.seal_kind {
-            Some(SealKind::Up) => Some(BG_SEAL_UP),
-            Some(SealKind::Down) => Some(BG_SEAL_DOWN),
-            None => None,
-        }
+        None
     }
 }
 

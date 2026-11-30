@@ -179,6 +179,46 @@ fn resolve_codes(cli: &CliArgs) -> Vec<String> {
 
 /// GUI 初始视口：默认尺寸 + 高度上限（屏幕工作区 80% 的保守值），
 /// 并注入配置里的 window_pos。位置解析失败时不设置，交给 winit 默认居中。
+/// lbh 2026-11-30：桌面主窗口不显示任务栏按钮。
+/// eframe 没有「跳过任务栏」开关，等窗口创建后用 Win32 补 WS_EX_TOOLWINDOW；
+/// 用进程 id 校验归属，避免误改其他进程的同名窗口。窗口重建（极少数路径）
+/// 后样式可能丢失，此处只保证常规启动路径生效。
+#[cfg(windows)]
+fn spawn_hide_taskbar_button() {
+    use std::os::windows::ffi::OsStrExt;
+    const TITLE: &str = "A股行情监控";
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x0080;
+    // NOSIZE|NOMOVE|NOACTIVATE|FRAMECHANGED
+    const SWP_FLAGS: u32 = 0x0001 | 0x0002 | 0x0010 | 0x0020;
+    std::thread::spawn(move || {
+        let title: Vec<u16> = std::ffi::OsStr::new(TITLE)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let my_pid = std::process::id();
+        // eframe 建窗需要一点时间；最多等 15 秒。
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let hwnd = unsafe { win32::FindWindowW(std::ptr::null(), title.as_ptr()) };
+            if hwnd == 0 {
+                continue;
+            }
+            let mut pid: u32 = 0;
+            unsafe { win32::GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid != my_pid {
+                continue;
+            }
+            unsafe {
+                let style = win32::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                win32::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_TOOLWINDOW);
+                win32::SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS);
+            }
+            return;
+        }
+    });
+}
+
 fn main_viewport_builder(rows: usize, cfg: &config::AppConfig) -> egui::ViewportBuilder {
     let (w, h) = model::window_size_capped(rows.max(1), false, 720.0);
     let mut builder = egui::ViewportBuilder::default()
@@ -386,6 +426,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let codes = resolve_codes(&cli);
             let app_cfg = config::load();
 
+            #[cfg(windows)]
+            spawn_hide_taskbar_button();
             let native_options = eframe::NativeOptions {
                 viewport: main_viewport_builder(codes.len(), &app_cfg),
                 ..Default::default()
