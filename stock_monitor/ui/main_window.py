@@ -248,6 +248,7 @@ class MainWindow(QtWidgets.QWidget, DraggableWindowMixin):
                 show_dark_flow=config_center.get_bool(
                     ConfigKeys.TASKBAR_SHOW_DARK_FLOW, False
                 ),
+                show_seal=config_center.get_bool(ConfigKeys.TASKBAR_SHOW_SEAL, True),
             )
             bar.embed_failed.connect(self._on_taskbar_embed_failed)
             bar.show_main_requested.connect(self._show_main_window)
@@ -738,6 +739,7 @@ class MainWindow(QtWidgets.QWidget, DraggableWindowMixin):
                 show_dark_flow=config_center.get_bool(
                     ConfigKeys.TASKBAR_SHOW_DARK_FLOW, False
                 ),
+                show_seal=config_center.get_bool(ConfigKeys.TASKBAR_SHOW_SEAL, True),
             )
         except Exception as e:
             app_logger.warning(f"更新任务栏行情条配置失败: {e}")

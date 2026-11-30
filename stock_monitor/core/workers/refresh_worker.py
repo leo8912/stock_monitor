@@ -27,6 +27,8 @@ class RefreshWorker(QtCore.QThread):
     # 定义信号
     data_updated = QtCore.pyqtSignal(list, bool)  # 数据列表, 是否全部失败
     refresh_error = QtCore.pyqtSignal()
+    # 封单骤减预警：采集线程内判定完成，投递主线程弹窗（参数为 SealAlertEvent 列表）
+    seal_alert_triggered = QtCore.pyqtSignal(list)
 
     def __init__(self) -> None:
         """初始化刷新工作线程"""
@@ -42,6 +44,12 @@ class RefreshWorker(QtCore.QThread):
         self._closing_data_date = None  # 记录获取收盘数据的日期，用于次日重置
         self._last_market_open = None  # 追踪上次市场开闭状态，用于检测状态转换
         self._initial_update_done = False  # 首次更新是否完成
+
+        # 封单骤减预警状态机（纯 Python，仅供采集线程使用）
+        from stock_monitor.core.workers.seal_alert import SealAlertTracker
+
+        self._seal_tracker = SealAlertTracker()
+        self._seal_alerts: list = []  # 每轮采集暂存的预警事件
 
         # 线程同步机制：用于支持立即触发刷新
         self._wait_condition = QtCore.QWaitCondition()
@@ -98,6 +106,42 @@ class RefreshWorker(QtCore.QThread):
         self.refresh_interval = refresh_interval
         self._lock.unlock()
         app_logger.info(f"刷新线程间隔已更新: {refresh_interval}")
+
+    def _configure_seal_alert(self) -> None:
+        """从配置中心热更新封单预警参数（每轮刷新前调用）。"""
+        try:
+            from stock_monitor.core.config_center import config_center
+            from stock_monitor.core.workers.seal_alert import SealAlertConfig
+
+            cfg = SealAlertConfig.from_dict(
+                {
+                    key: config_center.get(key, default)
+                    for key, default in {
+                        "seal_alert_enabled": True,
+                        "seal_alert_window": 180,
+                        "seal_alert_decay_ratio": 0.40,
+                        "seal_alert_min_seal_amount": 10_000_000.0,
+                        "seal_alert_min_net_outflow": 3_000_000.0,
+                        "seal_alert_cooldown": 180,
+                        "seal_alert_open_board": True,
+                        "seal_alert_min_seal_duration": 180,
+                        "seal_alert_sample_interval": 5,
+                    }.items()
+                }
+            )
+            self._seal_tracker.configure(cfg)
+        except Exception as e:
+            app_logger.debug(f"读取封单预警配置失败，沿用默认值: {e}")
+
+    def _on_raw_quote(self, code: str, info: dict) -> None:
+        """采集线程回调：把单只股票原始行情喂入封单预警状态机。"""
+        try:
+            alerts = self._seal_tracker.update(
+                code, info, name=info.get("name", "")
+            )
+            self._seal_alerts.extend(alerts)
+        except Exception as e:
+            app_logger.debug(f"封单预警状态更新异常（忽略）: {e}")
 
     def trigger_now(self) -> None:
         """立即触发一次刷新（中断当前的休眠）"""
@@ -185,11 +229,21 @@ class RefreshWorker(QtCore.QThread):
                 # 获取数据
                 # app_logger.debug(f"开始刷新 {len(local_user_stocks)} 只股票数据")
 
+                # 封单骤减预警：热更新配置并清空本轮事件暂存
+                self._configure_seal_alert()
+                self._seal_alerts = []
+
                 # 使用 stock_manager 获取和处理数据
+                stock_manager.set_raw_quote_callback(self._on_raw_quote)
                 stocks, failed_count = stock_manager.fetch_and_process_stocks(
                     local_user_stocks,
                     wait_for_quant_data=False,  # 始终异步获取量化数据，避免阻塞UI
                 )
+
+                # 把采集线程内判定出的预警投递主线程弹窗
+                if self._seal_alerts:
+                    self.seal_alert_triggered.emit(list(self._seal_alerts))
+                    self._seal_alerts = []
 
                 # 检查变化并更新
                 force_update = not self._initial_update_done

@@ -116,9 +116,15 @@ class MarketDataAdapter:
         # （basequotation.BaseQuotation.__init__ → self._session = requests.session()），
         # 非线程安全，却被量化线程池（2~32 线程）并发调用。这里把其 session 换成
         # 「每线程独立」代理，与 G-10 的 _session 处理保持一致。
+        from stock_monitor.quotation_backend import backend_name
+
         sina_session = getattr(self._sina, "_session", None)
         if isinstance(sina_session, requests.Session):
             self._sina._session = _ThreadLocalSession(_DEFAULT_HEADERS)
+        elif backend_name() == "rust":
+            # Rust 桥用 reqwest 连接池（Send + Sync），本就不需要这个补丁；
+            # PyO3 的 Quotation 也没有 _session 属性，不应报「未暴露预期属性」告警。
+            app_logger.info("Rust 行情底座连接池线程安全，跳过 Session 线程本地化")
         else:
             app_logger.warning(
                 "easyquotation Sina 未暴露预期的 _session 属性，"

@@ -38,6 +38,13 @@ class DisplaySettingsPage(SettingsPage):
         "taskbar_show_price",
         "taskbar_show_change",
         "taskbar_show_dark_flow",
+        "taskbar_show_seal",
+        "seal_alert_enabled",
+        "seal_alert_window",
+        "seal_alert_decay_ratio",
+        "seal_alert_min_net_outflow",
+        "seal_alert_cooldown",
+        "seal_alert_open_board",
     )
 
     def __init__(self, ctx: SettingsContext, parent=None) -> None:
@@ -191,16 +198,90 @@ class DisplaySettingsPage(SettingsPage):
         self.taskbar_show_change_checkbox.setChecked(True)
         self.taskbar_show_dark_flow_checkbox = QCheckBox("显示暗盘")
         self.taskbar_show_dark_flow_checkbox.setChecked(False)
+        self.taskbar_show_seal_checkbox = QCheckBox("显示封单")
+        self.taskbar_show_seal_checkbox.setChecked(True)
         fields_row.addWidget(self.taskbar_show_price_checkbox)
         fields_row.addWidget(self.taskbar_show_change_checkbox)
         fields_row.addWidget(self.taskbar_show_dark_flow_checkbox)
+        fields_row.addWidget(self.taskbar_show_seal_checkbox)
         fields_row.addStretch()
         taskbar_layout.addLayout(fields_row)
+
+        # === 封单骤减预警设置 ===
+        seal_group = QGroupBox("🚨 封单骤减预警")
+        seal_layout = QVBoxLayout()
+        seal_layout.setContentsMargins(10, 10, 10, 10)
+        seal_layout.setSpacing(8)
+        seal_group.setLayout(seal_layout)
+
+        self.seal_alert_enabled_checkbox = QCheckBox("启用封单骤减弹窗预警")
+        self.seal_alert_enabled_checkbox.setToolTip(
+            "封板状态下，窗口内封单较峰值缩水且净撤离金额超阈值时弹窗提醒。"
+        )
+        seal_layout.addWidget(self.seal_alert_enabled_checkbox)
+
+        seal_row1 = QHBoxLayout()
+        seal_row1.setSpacing(15)
+        # 窗口
+        win_layout = QHBoxLayout()
+        win_layout.addWidget(QLabel("评估窗口:"))
+        self.seal_window_spin = QDoubleSpinBox()
+        self.seal_window_spin.setRange(30, 900)
+        self.seal_window_spin.setDecimals(0)
+        self.seal_window_spin.setSingleStep(30)
+        self.seal_window_spin.setValue(180)
+        win_layout.addWidget(self.seal_window_spin)
+        win_layout.addWidget(QLabel("秒"))
+        seal_row1.addLayout(win_layout)
+        # 缩水比
+        ratio_layout = QHBoxLayout()
+        ratio_layout.addWidget(QLabel("缩水比阈值:"))
+        self.seal_decay_ratio_spin = QDoubleSpinBox()
+        self.seal_decay_ratio_spin.setRange(0.10, 0.90)
+        self.seal_decay_ratio_spin.setDecimals(2)
+        self.seal_decay_ratio_spin.setSingleStep(0.05)
+        self.seal_decay_ratio_spin.setValue(0.40)
+        ratio_layout.addWidget(self.seal_decay_ratio_spin)
+        seal_row1.addLayout(ratio_layout)
+        seal_row1.addStretch()
+        seal_layout.addLayout(seal_row1)
+
+        seal_row2 = QHBoxLayout()
+        seal_row2.setSpacing(15)
+        # 净撤离额
+        net_layout = QHBoxLayout()
+        net_layout.addWidget(QLabel("净撤离≥:"))
+        self.seal_net_out_spin = QDoubleSpinBox()
+        self.seal_net_out_spin.setRange(0, 100000)
+        self.seal_net_out_spin.setDecimals(0)
+        self.seal_net_out_spin.setSingleStep(50)
+        self.seal_net_out_spin.setValue(300)
+        net_layout.addWidget(self.seal_net_out_spin)
+        net_layout.addWidget(QLabel("万元"))
+        seal_row2.addLayout(net_layout)
+        # 冷却
+        cd_layout = QHBoxLayout()
+        cd_layout.addWidget(QLabel("同股冷却:"))
+        self.seal_cooldown_spin = QDoubleSpinBox()
+        self.seal_cooldown_spin.setRange(0, 3600)
+        self.seal_cooldown_spin.setDecimals(0)
+        self.seal_cooldown_spin.setSingleStep(30)
+        self.seal_cooldown_spin.setValue(180)
+        cd_layout.addWidget(self.seal_cooldown_spin)
+        cd_layout.addWidget(QLabel("秒"))
+        seal_row2.addLayout(cd_layout)
+        seal_row2.addStretch()
+        seal_layout.addLayout(seal_row2)
+
+        self.seal_open_board_checkbox = QCheckBox("封板→开板时立即提醒（不受冷却限制）")
+        self.seal_open_board_checkbox.setChecked(True)
+        seal_layout.addWidget(self.seal_open_board_checkbox)
 
         # [FIXED] 添加到父 widget 的 layout
         container_layout = QVBoxLayout()
         container_layout.addWidget(display_group)
         container_layout.addWidget(taskbar_group)
+        container_layout.addWidget(seal_group)
         parent_widget.setLayout(container_layout)
 
         # 页内信号（字体 / 透明度实时预览）收敛进本页
@@ -246,6 +327,37 @@ class DisplaySettingsPage(SettingsPage):
         self.taskbar_show_dark_flow_checkbox.setChecked(
             settings.get("taskbar_show_dark_flow", False)
         )
+        self.taskbar_show_seal_checkbox.setChecked(
+            settings.get("taskbar_show_seal", True)
+        )
+
+        # 封单骤减预警设置：仅回填 load 中实际存在的键，保持 load/collect 往返一致
+        self._seal_keys_loaded = {
+            k
+            for k in (
+                "seal_alert_enabled",
+                "seal_alert_window",
+                "seal_alert_decay_ratio",
+                "seal_alert_min_net_outflow",
+                "seal_alert_cooldown",
+                "seal_alert_open_board",
+            )
+            if k in settings
+        }
+        self.seal_alert_enabled_checkbox.setChecked(
+            settings.get("seal_alert_enabled", True)
+        )
+        self.seal_window_spin.setValue(settings.get("seal_alert_window", 180))
+        self.seal_decay_ratio_spin.setValue(
+            settings.get("seal_alert_decay_ratio", 0.40)
+        )
+        self.seal_net_out_spin.setValue(
+            settings.get("seal_alert_min_net_outflow", 3_000_000) / 10000.0
+        )
+        self.seal_cooldown_spin.setValue(settings.get("seal_alert_cooldown", 180))
+        self.seal_open_board_checkbox.setChecked(
+            settings.get("seal_alert_open_board", True)
+        )
 
     def collect(self, settings: dict) -> None:
         """把显示设置与任务栏设置控件值写回配置字典。"""
@@ -263,6 +375,28 @@ class DisplaySettingsPage(SettingsPage):
         settings["taskbar_show_dark_flow"] = (
             self.taskbar_show_dark_flow_checkbox.isChecked()
         )
+        settings["taskbar_show_seal"] = self.taskbar_show_seal_checkbox.isChecked()
+
+        # 仅在 load() 实际拿到这些键时才写回，保持 load/collect 往返一致
+        if getattr(self, "_seal_keys_loaded", None):
+            if "seal_alert_enabled" in self._seal_keys_loaded:
+                settings["seal_alert_enabled"] = (
+                    self.seal_alert_enabled_checkbox.isChecked()
+                )
+            if "seal_alert_window" in self._seal_keys_loaded:
+                settings["seal_alert_window"] = int(self.seal_window_spin.value())
+            if "seal_alert_decay_ratio" in self._seal_keys_loaded:
+                settings["seal_alert_decay_ratio"] = self.seal_decay_ratio_spin.value()
+            if "seal_alert_min_net_outflow" in self._seal_keys_loaded:
+                settings["seal_alert_min_net_outflow"] = int(
+                    self.seal_net_out_spin.value() * 10000
+                )
+            if "seal_alert_cooldown" in self._seal_keys_loaded:
+                settings["seal_alert_cooldown"] = int(self.seal_cooldown_spin.value())
+            if "seal_alert_open_board" in self._seal_keys_loaded:
+                settings["seal_alert_open_board"] = (
+                    self.seal_open_board_checkbox.isChecked()
+                )
 
     def on_font_setting_changed(self) -> None:
         """字体设置变化时的处理函数，用于实时预览（带防抖）"""

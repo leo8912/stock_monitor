@@ -161,6 +161,7 @@ class TaskbarQuoteBar(QtWidgets.QWidget):
         self._show_price = True
         self._show_change = True
         self._show_dark_flow = False
+        self._show_seal = False
         self._carousel_enabled = True
         self._embedded = False
         self._taskbar_hwnd = 0
@@ -235,12 +236,14 @@ class TaskbarQuoteBar(QtWidgets.QWidget):
         show_price: bool = True,
         show_change: bool = True,
         show_dark_flow: bool = False,
+        show_seal: bool = False,
     ) -> None:
         """应用显示配置。"""
         self._per_page = max(1, per_page)
         self._show_price = show_price
         self._show_change = show_change
         self._show_dark_flow = show_dark_flow
+        self._show_seal = show_seal
         self._carousel_enabled = carousel_enabled
         if carousel_enabled:
             self._carousel_timer.start(max(1, carousel_interval_sec) * 1000)
@@ -468,17 +471,22 @@ class TaskbarQuoteBar(QtWidgets.QWidget):
             cols.append(stock.change_str or "")
         if self._show_dark_flow:
             cols.append(self._format_dark_flow(stock))
+        if self._show_seal:
+            cols.append(stock.seal_vol or "")
         return cols
 
     def _column_widths(self) -> list[int]:
         """各列在所有股票中的最大文本宽度（像素）。"""
         n_cols = 1 + int(self._show_price) + int(self._show_change)
-        n_cols += int(self._show_dark_flow)
+        n_cols += int(self._show_dark_flow) + int(self._show_seal)
         widths = [0] * n_cols
         metrics = QtGui.QFontMetrics(self._make_font())
         for stock in self._all_stocks:
             for i, text in enumerate(self._stock_columns(stock)):
                 widths[i] = max(widths[i], metrics.horizontalAdvance(text))
+        # 封单列即使数据为空也保留最小占位宽度，避免列宽塌缩为 0
+        if self._show_seal:
+            widths[-1] = max(widths[-1], 56)
         return widths
 
     @staticmethod
@@ -507,6 +515,15 @@ class TaskbarQuoteBar(QtWidgets.QWidget):
         elif v < 0:
             return QtGui.QColor("#145a32") if days <= -3 else QtGui.QColor("#27ae60")
         return QtGui.QColor("#888888")
+
+    @staticmethod
+    def _seal_color(stock: StockRowData) -> QtGui.QColor:
+        """封单列颜色：涨停封单红、跌停封单绿（与暗盘列同色系）。"""
+        if stock.seal_type == "up":
+            return QtGui.QColor("#e74c3f")
+        if stock.seal_type == "down":
+            return QtGui.QColor("#27ae60")
+        return QtGui.QColor(COLORS.STOCK_NEUTRAL)
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802
         """绘制行情条：底色、大盘比例条与当前页（含翻页过渡动画）。"""
@@ -614,7 +631,13 @@ class TaskbarQuoteBar(QtWidgets.QWidget):
             base_color = QtGui.QColor(stock.color_hex or COLORS.STOCK_NEUTRAL)
             y = i * row_h + y_offset
             cols = self._stock_columns(stock)
-            dark_idx = len(cols) - 1 if self._show_dark_flow else -1
+            # 暗盘列与封单列同时开启时，封单列排在最后，暗盘列要前移一位
+            dark_idx = (
+                len(cols) - 1 - (1 if self._show_seal else 0)
+                if self._show_dark_flow
+                else -1
+            )
+            seal_idx = len(cols) - 1 if self._show_seal else -1
             for j, text in enumerate(cols):
                 align = (
                     QtCore.Qt.AlignmentFlag.AlignLeft
@@ -623,6 +646,8 @@ class TaskbarQuoteBar(QtWidgets.QWidget):
                 )
                 if j == dark_idx:
                     painter.setPen(self._dark_flow_color(stock))
+                elif j == seal_idx:
+                    painter.setPen(self._seal_color(stock))
                 else:
                     painter.setPen(base_color)
                 rect = QtCore.QRectF(col_x[j], y, col_widths[j], row_h)

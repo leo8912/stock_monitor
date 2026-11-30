@@ -175,6 +175,24 @@ class SettingsViewModel(QObject):
             "taskbar_show_dark_flow": self._config_manager.get(
                 ConfigKeys.TASKBAR_SHOW_DARK_FLOW, False
             ),
+            "seal_alert_enabled": self._config_manager.get(
+                ConfigKeys.SEAL_ALERT_ENABLED, True
+            ),
+            "seal_alert_window": self._config_manager.get(
+                ConfigKeys.SEAL_ALERT_WINDOW, 180
+            ),
+            "seal_alert_decay_ratio": self._config_manager.get(
+                ConfigKeys.SEAL_ALERT_DECAY_RATIO, 0.40
+            ),
+            "seal_alert_min_net_outflow": self._config_manager.get(
+                ConfigKeys.SEAL_ALERT_MIN_NET_OUT, 3_000_000
+            ),
+            "seal_alert_cooldown": self._config_manager.get(
+                ConfigKeys.SEAL_ALERT_COOLDOWN, 180
+            ),
+            "seal_alert_open_board": self._config_manager.get(
+                ConfigKeys.SEAL_ALERT_OPEN_BOARD, True
+            ),
             "wecom_webhook": self._config_manager.get(ConfigKeys.WECOM_WEBHOOK, ""),
             "push_mode": self._config_manager.get(ConfigKeys.PUSH_MODE, "webhook"),
             "wecom_corpid": self._config_manager.get(ConfigKeys.WECOM_CORPID, ""),

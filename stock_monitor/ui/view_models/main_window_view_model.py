@@ -64,6 +64,8 @@ class MainWindowViewModel(QObject):
         # Connect Worker Signals
         self._refresh_worker.data_updated.connect(self._on_data_updated)
         self._refresh_worker.refresh_error.connect(self.refresh_error_occurred.emit)
+        # 封单骤减预警：采集线程 → 主线程弹窗
+        self._refresh_worker.seal_alert_triggered.connect(self._on_seal_alerts)
         self._market_stats_worker.stats_updated.connect(self.market_stats_updated.emit)
         # 后台复盘报告完成 → 转发给 UI
         self._quant_worker.daily_report_ready.connect(self.daily_report_ready.emit)
@@ -86,6 +88,16 @@ class MainWindowViewModel(QObject):
                 source="RefreshWorker",
             )
         self.stock_data_updated.emit(stocks, all_failed)
+
+    def _on_seal_alerts(self, events) -> None:
+        """主线程消费封单预警事件，逐个弹窗（避免多条合并丢信息）。"""
+        try:
+            from stock_monitor.services.notifier import NotifierService
+
+            for event in events or []:
+                NotifierService.show_seal_alert_popup(event)
+        except Exception as e:
+            app_logger.debug(f"处理封单预警弹窗异常: {e}")
 
     def _inject_dark_trade_data(self, stocks) -> None:
         """将暗盘资金数据注入到股票行数据中"""

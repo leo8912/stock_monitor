@@ -123,6 +123,10 @@ class StockManager:
             except Exception as e:
                 app_logger.warning(f"获取 {code} 量化数据失败: {e}")
 
+    def set_raw_quote_callback(self, callback) -> None:
+        """设置原始行情回调 ``(code, info)``（采集线程内调用，供封单预警等使用）。"""
+        self._raw_quote_callback = callback
+
     def fetch_and_process_stocks(
         self, stock_codes: list[str], wait_for_quant_data: bool = False
     ) -> tuple[list[StockRowData], int]:
@@ -165,6 +169,13 @@ class StockManager:
                 info["large_order_vol"] = large_order_vol
                 # 注入竞价数据 [NEW]
                 info["auction_data"] = auction_data
+
+                # 封单骤减预警：在采集线程内把原始行情喂入状态机
+                if getattr(self, "_raw_quote_callback", None) is not None:
+                    try:
+                        self._raw_quote_callback(code, info)
+                    except Exception as e:
+                        app_logger.debug(f"封单预警回调异常（忽略）: {e}")
 
                 # 直接传 dict，避免热路径 json.dumps→loads 往返
                 stock_item = self._process_single_stock_data_impl(code, info)

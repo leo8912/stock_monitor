@@ -233,6 +233,7 @@ class TestDisplayRoundTrip(unittest.TestCase):
             "taskbar_show_price": False,
             "taskbar_show_change": True,
             "taskbar_show_dark_flow": True,
+            "taskbar_show_seal": True,
         }
         self.page.load(source)
         out: dict = {}
@@ -252,6 +253,7 @@ class TestDisplayRoundTrip(unittest.TestCase):
         self.assertEqual(out["taskbar_show_price"], True)
         self.assertEqual(out["taskbar_show_change"], True)
         self.assertEqual(out["taskbar_show_dark_flow"], False)
+        self.assertEqual(out["taskbar_show_seal"], True)
 
 
 class TestWatchlistRoundTrip(unittest.TestCase):

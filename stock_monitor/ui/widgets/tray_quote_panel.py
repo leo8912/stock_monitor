@@ -16,6 +16,7 @@ from PyQt6 import QtCore, QtGui
 
 from stock_monitor.models.stock_data import StockRowData
 from stock_monitor.ui.constants import COLORS
+from stock_monitor.utils.helpers import resource_path
 from stock_monitor.utils.logger import app_logger
 
 
@@ -113,9 +114,20 @@ class TrayQuotePanel(QtCore.QObject):
             lines.append(f"{s.name} {s.price} {s.change_str}")
         self._tray.setToolTip("\n".join(lines))
 
-        # 图标：绘制第一只股票的名称首字，用其涨跌色
+        # 图标：统一使用 resources/icon.ico；缺失时回退为动态文字图标
         first = stocks[0]
-        self._tray.setIcon(self._make_icon(first))
+        self._tray.setIcon(self._quote_icon(first))
+
+    def _quote_icon(self, stock: StockRowData) -> QtGui.QIcon:
+        """优先返回 icon.ico 托盘图标；不存在时回退为动态文字图标。"""
+        try:
+            path = resource_path("icon.ico")
+        except Exception as e:
+            app_logger.debug(f"[TrayQuotePanel] 解析 icon.ico 路径失败: {e}")
+            path = ""
+        if path and QtCore.QFileInfo(path).isFile():
+            return QtGui.QIcon(path)
+        return self._make_icon(stock)
 
     def _make_icon(self, stock: StockRowData) -> QtGui.QIcon:
         """按股票名称首字与其涨跌色生成 32×32 托盘图标。"""

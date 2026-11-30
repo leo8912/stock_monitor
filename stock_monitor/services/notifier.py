@@ -598,3 +598,54 @@ class NotifierService:
         except Exception as e:
             app_logger.error(f"发送图片消息异常: {e}", exc_info=True)
             return False
+
+    # ====== 封单骤减本地弹窗（复用异动告警的内容风格）======
+
+    @staticmethod
+    def format_seal_alert(event) -> tuple[str, str]:
+        """把封单预警事件格式化为 ``(标题, 正文)``，供本地弹窗使用。
+
+        正文含股票名、封单量从多少降到多少、估算净撤离金额、时间。
+        与 ``dispatch_alert`` 的 emoji + 数据行风格保持一致。
+        """
+        ts = getattr(event, "ts", None)
+        time_str = ts.strftime("%H:%M:%S") if ts else ""
+        name = getattr(event, "name", "") or event.code
+        side_text = "涨停封单撤离" if getattr(event, "side", "") == "up" else (
+            "跌停封单撤离" if getattr(event, "side", "") == "down" else "封单异动"
+        )
+        if getattr(event, "is_open_board", False):
+            title = f"🚨 开板提醒: {name} ({event.code})"
+            body = (
+                f"📉 {side_text}后开板（第 {event.open_times} 次）\n"
+                f"⏰ 时间: {time_str}"
+            )
+            return title, body
+
+        title = f"🚨 {side_text}: {name} ({event.code})"
+        peak = getattr(event, "seal_peak", 0.0) or 0.0
+        now = getattr(event, "seal_now", 0.0) or 0.0
+        net_wan = (getattr(event, "net_outflow_amt", 0.0) or 0.0) / 10000.0
+        body = (
+            f"📊 封单量: {peak:.0f} → {now:.0f} 股\n"
+            f"📉 缩水: {getattr(event, 'decay_ratio', 0.0):.0%}\n"
+            f"💰 估算净撤离: {net_wan:.0f} 万元\n"
+            f"⏰ 时间: {time_str}"
+        )
+        return title, body
+
+    @staticmethod
+    def show_seal_alert_popup(event, parent=None) -> bool:
+        """在主线程弹出封单骤减提醒（PyQt6 QMessageBox，惰性导入避免 worker 依赖 Qt）。"""
+        try:
+            from PyQt6.QtWidgets import QMessageBox
+
+            title, body = NotifierService.format_seal_alert(event)
+            QMessageBox.information(
+                parent, title, body, QMessageBox.StandardButton.Ok
+            )
+            app_logger.info_ctx("封单骤减弹窗预警已显示", code=getattr(event, "code", ""))
+            return True
+        except Exception as e:
+            app_logger.error(f"显示封单预警弹窗失败: {e}")
+            return False

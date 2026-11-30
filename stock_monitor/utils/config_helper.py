@@ -46,3 +46,15 @@ class ConfigKeys:
     TASKBAR_SHOW_PRICE = "taskbar_show_price"  # 是否显示价格
     TASKBAR_SHOW_CHANGE = "taskbar_show_change"  # 是否显示涨跌幅
     TASKBAR_SHOW_DARK_FLOW = "taskbar_show_dark_flow"  # 是否显示暗盘净流入
+    TASKBAR_SHOW_SEAL = "taskbar_show_seal"  # 是否显示封单
+
+    # 封单骤减预警
+    SEAL_ALERT_ENABLED = "seal_alert_enabled"  # 是否启用封单骤减弹窗预警
+    SEAL_ALERT_WINDOW = "seal_alert_window"  # 评估窗口(秒)
+    SEAL_ALERT_DECAY_RATIO = "seal_alert_decay_ratio"  # 缩水比阈值 R
+    SEAL_ALERT_MIN_SEAL_AMOUNT = "seal_alert_min_seal_amount"  # 最小封单额(元)
+    SEAL_ALERT_MIN_NET_OUT = "seal_alert_min_net_outflow"  # 最小净撤离额(元)
+    SEAL_ALERT_COOLDOWN = "seal_alert_cooldown"  # 同股冷却(秒)
+    SEAL_ALERT_OPEN_BOARD = "seal_alert_open_board"  # 开板是否立即提醒
+    SEAL_ALERT_MIN_DURATION = "seal_alert_min_seal_duration"  # 封板持续时间门槛(秒)
+    SEAL_ALERT_SAMPLE_INTERVAL = "seal_alert_sample_interval"  # 采样间隔(秒)

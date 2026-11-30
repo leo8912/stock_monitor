@@ -278,6 +278,17 @@ class ConfigManager:
             "taskbar_show_price": True,
             "taskbar_show_change": True,
             "taskbar_show_dark_flow": False,
+            "taskbar_show_seal": True,
+            # 封单骤减弹窗预警（默认中性方案，全部可配置）
+            "seal_alert_enabled": True,
+            "seal_alert_window": 180,  # 评估窗口（秒）
+            "seal_alert_decay_ratio": 0.40,  # 缩水比 R 阈值
+            "seal_alert_min_seal_amount": 10000000,  # 最小封单额（元）
+            "seal_alert_min_net_outflow": 3000000,  # 最小净撤离额（元）
+            "seal_alert_cooldown": 180,  # 同股冷却（秒）
+            "seal_alert_open_board": True,  # 开板立即提醒
+            "seal_alert_min_seal_duration": 180,  # 封板持续时间门槛（秒）
+            "seal_alert_sample_interval": 5,  # 采样间隔（秒）
             # 量化推送防抖动配置
             "quant_alert_cooldown": 1800,  # 基础冷却时间（秒），默认30分钟
             "quant_alert_score_threshold": 2,  # 评分变化阈值，超过此值才重新推送

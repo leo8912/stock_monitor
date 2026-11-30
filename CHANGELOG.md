@@ -1,5 +1,21 @@
 # 更新日志 (CHANGELOG)
 
+## [v4.11.0] - 2026-11-30
+
+> 任务栏行情条支持封单列；新增封单骤减弹窗预警；图标统一为 icon.ico；行情底座 Rust 化阶段 1（可选开关）。
+
+### ✨ 新增 (Features)
+- **任务栏封单列**：任务栏行情条新增「封单」列（涨停红/跌停绿），设置页「任务栏行情条」新增「显示封单」开关（默认开启，`taskbar_show_seal`）
+- **封单骤减弹窗预警**：封板期间按滑动窗口评估封单缩水比与净撤离额（净撤离 ≈ 封单减少量 − 窗口成交量增量），默认 3 分钟窗口、缩水 ≥40% 且净撤离 ≥300 万元触发弹窗；封单额门槛/同股冷却/集合竞价排除/开板立即提醒，全部 `seal_alert_*` 可配置（设置页「封单骤减预警」区）
+- **行情底座开关**：`STOCK_QUOTATION_BACKEND=rust/auto` 可启用 pyeasyquotation Rust 桥（默认纯 Python）；Rust 桥连接池线程安全，跳过 Session 线程本地化
+
+### 🐛 修复 (Fixes)
+- **图标**：托盘降级面板改用 `resources/icon.ico`（缺失时才回退动态文字图标）；主程序启动设置 AppUserModelID，任务栏按钮不再显示默认 Python 图标
+
+### 🧪 测试 (Tests)
+- 773 passed / 3 skipped；新增 `test_taskbar_seal_column.py`（封单列文本/颜色/宽度/开关）与 `test_seal_alert.py`（状态机/阈值/冷却/集合竞价/开板）
+# 更新日志 (CHANGELOG)
+
 ## [v4.10.10] - 2026-10-13
 
 > 更新镜像改为用户可配置（不内置）；GitHub API 直连失败时可回退镜像。
