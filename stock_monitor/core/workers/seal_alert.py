@@ -16,8 +16,9 @@ from __future__ import annotations
 import datetime
 import math
 from collections import deque
-from dataclasses import dataclass, field
-from typing import Any, Callable
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
 
 # 集合竞价排除时段（含端点判断在 is_in_call_auction 内）
 _MORNING_AUCTION_START = datetime.time(9, 15)
@@ -112,7 +113,7 @@ class SealAlertConfig:
     sample_interval: int = 5  # 采样间隔（秒），用于窗口缓冲容量
 
     @classmethod
-    def from_dict(cls, config: dict[str, Any] | None) -> "SealAlertConfig":
+    def from_dict(cls, config: dict[str, Any] | None) -> SealAlertConfig:
         """从配置字典读取；缺失键使用默认值。"""
         c = config or {}
 

@@ -44,17 +44,17 @@ def _info(seal_vol, price=10.0, cum_vol=0.0, sealed=True, *, key="bid1_volume"):
 
 
 def _cfg(**overrides):
-    defaults = dict(
-        enabled=True,
-        window=180,
-        decay_ratio=0.40,
-        min_seal_amount=10_000_000.0,
-        min_net_outflow=3_000_000.0,
-        cooldown=180,
-        open_board=True,
-        min_seal_duration=0,  # 测试默认关闭持续时间门槛，单独用例再验证
-        sample_interval=5,
-    )
+    defaults = {
+        "enabled": True,
+        "window": 180,
+        "decay_ratio": 0.40,
+        "min_seal_amount": 10_000_000.0,
+        "min_net_outflow": 3_000_000.0,
+        "cooldown": 180,
+        "open_board": True,
+        "min_seal_duration": 0,  # 测试默认关闭持续时间门槛，单独用例再验证
+        "sample_interval": 5,
+    }
     defaults.update(overrides)
     return SealAlertConfig(**defaults)
 
