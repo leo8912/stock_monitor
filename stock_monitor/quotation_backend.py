@@ -99,7 +99,11 @@ def activate(*, force: str | None = None) -> str:
         return _backend
     _activated = True
 
-    want = (force if force is not None else os.environ.get(ENV_VAR, "python")).strip().lower()
+    want = (
+        (force if force is not None else os.environ.get(ENV_VAR, "python"))
+        .strip()
+        .lower()
+    )
     if want in _PY_VALUES:
         return _backend
 

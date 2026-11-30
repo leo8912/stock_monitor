@@ -136,9 +136,7 @@ class RefreshWorker(QtCore.QThread):
     def _on_raw_quote(self, code: str, info: dict) -> None:
         """采集线程回调：把单只股票原始行情喂入封单预警状态机。"""
         try:
-            alerts = self._seal_tracker.update(
-                code, info, name=info.get("name", "")
-            )
+            alerts = self._seal_tracker.update(code, info, name=info.get("name", ""))
             self._seal_alerts.extend(alerts)
         except Exception as e:
             app_logger.debug(f"封单预警状态更新异常（忽略）: {e}")

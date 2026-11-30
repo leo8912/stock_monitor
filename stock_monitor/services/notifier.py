@@ -611,14 +611,17 @@ class NotifierService:
         ts = getattr(event, "ts", None)
         time_str = ts.strftime("%H:%M:%S") if ts else ""
         name = getattr(event, "name", "") or event.code
-        side_text = "涨停封单撤离" if getattr(event, "side", "") == "up" else (
-            "跌停封单撤离" if getattr(event, "side", "") == "down" else "封单异动"
+        side_text = (
+            "涨停封单撤离"
+            if getattr(event, "side", "") == "up"
+            else (
+                "跌停封单撤离" if getattr(event, "side", "") == "down" else "封单异动"
+            )
         )
         if getattr(event, "is_open_board", False):
             title = f"🚨 开板提醒: {name} ({event.code})"
             body = (
-                f"📉 {side_text}后开板（第 {event.open_times} 次）\n"
-                f"⏰ 时间: {time_str}"
+                f"📉 {side_text}后开板（第 {event.open_times} 次）\n⏰ 时间: {time_str}"
             )
             return title, body
 
@@ -641,10 +644,10 @@ class NotifierService:
             from PyQt6.QtWidgets import QMessageBox
 
             title, body = NotifierService.format_seal_alert(event)
-            QMessageBox.information(
-                parent, title, body, QMessageBox.StandardButton.Ok
+            QMessageBox.information(parent, title, body, QMessageBox.StandardButton.Ok)
+            app_logger.info_ctx(
+                "封单骤减弹窗预警已显示", code=getattr(event, "code", "")
             )
-            app_logger.info_ctx("封单骤减弹窗预警已显示", code=getattr(event, "code", ""))
             return True
         except Exception as e:
             app_logger.error(f"显示封单预警弹窗失败: {e}")

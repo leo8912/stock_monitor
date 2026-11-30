@@ -144,9 +144,7 @@ def test_no_trigger_net_outflow_below_threshold():
         vol = 2 * M if i < 36 else 1.2 * M
         cum = 0 if i < 36 else 1 * M
         ts = BASE + datetime.timedelta(seconds=i * 5)
-        events.extend(
-            tracker.update("sh600012", _info(vol, cum_vol=cum), ts=ts)
-        )
+        events.extend(tracker.update("sh600012", _info(vol, cum_vol=cum), ts=ts))
     assert events == []
 
 
@@ -188,9 +186,7 @@ def test_call_auction_exclusion():
     # 早盘集合竞价 9:20：满足阈值也不报警
     tracker = SealAlertTracker(_cfg())
     auction_base = datetime.datetime(2026, 11, 30, 9, 20, 0)
-    events = _feed(
-        tracker, "sh600030", [2 * M] * 36 + [1 * M], start=auction_base
-    )
+    events = _feed(tracker, "sh600030", [2 * M] * 36 + [1 * M], start=auction_base)
     assert events == []
     # 尾盘集合竞价 14:57–15:00（用 4 秒间隔确保 37 点都落在窗口内）
     tracker2 = SealAlertTracker(_cfg())
