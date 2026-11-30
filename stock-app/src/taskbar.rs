@@ -1052,7 +1052,8 @@ unsafe extern "system" fn tray_wndproc(
 }
 
 /// 从 exe 同目录 `resources/app_icon.ico` 加载自定义托盘图标。
-/// 缺失 / 损坏时返回 None，调用方回退系统默认图标（headless 亦安全）。
+/// 缺失 / 损坏时回退到编译期嵌入的 `assets/app_icon.ico`（`CreateIconFromResourceEx`
+/// 从内存创建，双击 exe 直接运行也能显示），再不行返回 None 交给调用方回退系统默认。
 fn load_tray_icon() -> Option<isize> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -1068,7 +1069,48 @@ fn load_tray_icon() -> Option<isize> {
             return Some(h);
         }
     }
-    None
+    hicon_from_embedded_ico()
+}
+
+/// 编译期嵌入的托盘图标（与 assets/app_icon.ico、主窗口图标同源）。
+const EMBEDDED_TRAY_ICO: &[u8] = include_bytes!("../../assets/app_icon.ico");
+
+/// 解析内存中的 .ico（ICONDIR + 目录项），取最大帧用 CreateIconFromResourceEx 建 HICON。
+/// 纯静态数据解析，无分配、无文件 IO；失败返回 None（headless 亦安全）。
+fn hicon_from_embedded_ico() -> Option<isize> {
+    if EMBEDDED_TRAY_ICO.len() < 6 {
+        return None;
+    }
+    // ICONDIR: reserved(2) type(2, 必须 1=icon) count(2)
+    let count = u16::from_le_bytes([EMBEDDED_TRAY_ICO[4], EMBEDDED_TRAY_ICO[5]]) as usize;
+    let mut best: Option<(usize, usize, usize)> = None; // (宽度, 数据偏移, 数据长度)
+    for i in 0..count {
+        let e = 6 + i * 16;
+        if e + 16 > EMBEDDED_TRAY_ICO.len() {
+            return None;
+        }
+        let entry = &EMBEDDED_TRAY_ICO[e..e + 16];
+        let width = if entry[0] == 0 {
+            256usize
+        } else {
+            entry[0] as usize
+        };
+        let bytes = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+        let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+        if offset.saturating_add(bytes) > EMBEDDED_TRAY_ICO.len() {
+            return None;
+        }
+        if best.is_none() || width > best.unwrap().0 {
+            best = Some((width, offset, bytes));
+        }
+    }
+    let (_, offset, bytes) = best?;
+    let frame = &EMBEDDED_TRAY_ICO[offset..offset + bytes];
+    // LR_DEFAULTSIZE=0x40：cx/cy 传 0 用系统默认托盘尺寸。
+    let h = unsafe {
+        CreateIconFromResourceEx(frame.as_ptr(), bytes as u32, 1, 0x0003_0000, 0, 0, 0x40)
+    };
+    (h != 0).then_some(h)
 }
 
 /// 在协调线程上安装托盘图标与全局热键。失败静默降级（headless / 老系统）。

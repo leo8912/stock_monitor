@@ -238,6 +238,17 @@ unsafe extern "system" {
         load: u32,
     ) -> isize;
     pub(crate) fn GetModuleHandleW(module: *const u16) -> isize;
+    /// 从内存中的单帧图标资源（RT_ICON 数据，含 BITMAPINFOHEADER）创建 HICON。
+    /// f_icon=1 表示图标；dw_ver=0x00030000；flags 用 LR_DEFAULTSIZE=0x40。
+    pub(crate) fn CreateIconFromResourceEx(
+        presbits: *const u8,
+        dwresbitssize: u32,
+        ficon: i32,
+        dwver: u32,
+        cxdesired: i32,
+        cydesired: i32,
+        flags: u32,
+    ) -> isize;
     pub(crate) fn RegisterClassExW(class: *const WndClassExW) -> u16;
     /// 用于 WM_RBUTTONUP 弹菜单时的光标定位。
     pub(crate) fn GetCursorPos(point: *mut Point) -> i32;
