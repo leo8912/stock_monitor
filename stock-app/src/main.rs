@@ -185,7 +185,6 @@ fn resolve_codes(cli: &CliArgs) -> Vec<String> {
 /// 后样式可能丢失，此处只保证常规启动路径生效。
 #[cfg(windows)]
 fn spawn_hide_taskbar_button() {
-    use std::os::windows::ffi::OsStrExt;
     const TITLE: &str = "A股行情监控";
     const GWL_EXSTYLE: i32 = -20;
     const WS_EX_TOOLWINDOW: isize = 0x0080;
@@ -197,14 +196,22 @@ fn spawn_hide_taskbar_button() {
     const SW_HIDE: i32 = 0;
     const SW_SHOW: i32 = 5;
     std::thread::spawn(move || {
+        use std::os::windows::ffi::OsStrExt;
         let title: Vec<u16> = std::ffi::OsStr::new(TITLE)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
         let my_pid = std::process::id();
-        // eframe 建窗需要一点时间；最多等 15 秒。
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+        // winit 会在焦点变化等时机按自己的缓存重写窗口扩展样式，把任务栏按钮加回来；
+        // 所以这里常驻轮询：发现 APPWINDOW 回来就再压掉。首次命中后隐藏/显示一次，
+        // 强制任务栏立刻撤掉按钮。
+        let mut first_apply_done = false;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(if first_apply_done {
+                500
+            } else {
+                300
+            }));
             let hwnd = unsafe { win32::FindWindowW(std::ptr::null(), title.as_ptr()) };
             if hwnd == 0 {
                 continue;
@@ -216,16 +223,17 @@ fn spawn_hide_taskbar_button() {
             }
             unsafe {
                 let style = win32::GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                win32::SetWindowLongPtrW(
-                    hwnd,
-                    GWL_EXSTYLE,
-                    (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW,
-                );
-                win32::SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS);
-                win32::ShowWindow(hwnd, SW_HIDE);
-                win32::ShowWindow(hwnd, SW_SHOW);
+                let wanted = (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+                if style != wanted || !first_apply_done {
+                    win32::SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
+                    win32::SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS);
+                    if !first_apply_done {
+                        win32::ShowWindow(hwnd, SW_HIDE);
+                        win32::ShowWindow(hwnd, SW_SHOW);
+                        first_apply_done = true;
+                    }
+                }
             }
-            return;
         }
     });
 }
