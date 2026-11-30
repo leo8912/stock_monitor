@@ -124,10 +124,10 @@ ON CONFLICT(code) DO UPDATE SET
     market_type = excluded.market_type,
     updated_at = CURRENT_TIMESTAMP
 WHERE
-    stocks.name != excluded.name OR
-    stocks.pinyin != excluded.pinyin OR
-    stocks.abbr != excluded.abbr OR
-    stocks.market_type != excluded.market_type
+    stocks.name IS NOT excluded.name OR
+    stocks.pinyin IS NOT excluded.pinyin OR
+    stocks.abbr IS NOT excluded.abbr OR
+    stocks.market_type IS NOT excluded.market_type
 "#;
 
 const SELECT_COLS: &str = "SELECT code, name, pinyin, abbr, market_type FROM stocks";
@@ -407,6 +407,79 @@ mod tests {
         assert_eq!(market_type_for("sz399001"), "INDEX");
         assert_eq!(market_type_for("hk00700"), "HK");
         assert_eq!(market_type_for("sz000001"), "A");
+    }
+
+    #[test]
+    fn upsert_null_safe_comparison() {
+        let db = StockStore::open_in_memory().unwrap();
+        let old = StockRecord {
+            code: "sh600000".into(),
+            name: "浦发银行".into(),
+            pinyin: None,
+            abbr: None,
+            market_type: Some("A".into()),
+        };
+        db.upsert_stocks(&[old]).unwrap();
+        let freeze = || {
+            db.connection()
+                .execute(
+                    "UPDATE stocks SET updated_at = '2000-01-01 00:00:00' WHERE code = 'sh600000'",
+                    [],
+                )
+                .unwrap();
+        };
+        let updated_at = || -> String {
+            db.connection()
+                .query_row(
+                    "SELECT updated_at FROM stocks WHERE code = 'sh600000'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+
+        // NULL → 值：旧 pinyin/abbr 为 NULL 时 != 得 NULL（假），IS NOT 必须命中。
+        freeze();
+        let to_value = StockRecord {
+            pinyin: Some("pufayinhang".into()),
+            abbr: Some("pfyh".into()),
+            ..StockRecord::new("sh600000", "浦发银行")
+        };
+        db.upsert_stocks(&[to_value]).unwrap();
+        let rec = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec.pinyin.as_deref(), Some("pufayinhang"));
+        assert_eq!(rec.abbr.as_deref(), Some("pfyh"));
+        assert_ne!(updated_at(), "2000-01-01 00:00:00");
+
+        // 值 → NULL：同样必须命中并落库为 NULL。
+        freeze();
+        let to_null = StockRecord {
+            pinyin: None,
+            abbr: None,
+            ..rec.clone()
+        };
+        db.upsert_stocks(&[to_null]).unwrap();
+        let rec = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec.pinyin, None);
+        assert_eq!(rec.abbr, None);
+        assert_ne!(updated_at(), "2000-01-01 00:00:00");
+
+        // NULL → NULL（其余列未变）：IS NOT 对 NULL↔NULL 为假，不应触发更新。
+        freeze();
+        db.upsert_stocks(std::slice::from_ref(&rec)).unwrap();
+        let rec2 = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec2.pinyin, None);
+        assert_eq!(rec2.abbr, None);
+        assert_eq!(updated_at(), "2000-01-01 00:00:00");
+
+        // 可空列 market_type：值 → NULL 也必须命中。
+        freeze();
+        let mut to_mt_null = rec2.clone();
+        to_mt_null.market_type = None;
+        db.upsert_stocks(&[to_mt_null]).unwrap();
+        let rec3 = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec3.market_type, None);
+        assert_ne!(updated_at(), "2000-01-01 00:00:00");
     }
 
     #[test]

@@ -1399,8 +1399,8 @@ fn run_in_memory_assertions_updater() {
     assert_eq!(updater::normalize_tag_name(Some("v1.2.3")), "1.2.3");
     assert_eq!(
         updater::normalize_tag_name(Some("1.0.dev1")),
-        "1.0.de1",
-        "真源全局 replace('v','') 缺陷须保留"
+        "1.0.dev1",
+        "仅剥离首个前导 v，dev 段必须保留"
     );
     assert!(updater::is_official_url("https://github.com/a/b.zip"));
     assert!(!updater::is_official_url("http://github.com/a/b.zip"));

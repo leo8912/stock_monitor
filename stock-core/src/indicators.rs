@@ -64,20 +64,22 @@ pub fn rolling_mean(values: &[f64], window: usize) -> Vec<Option<f64>> {
     if window == 0 {
         return vec![None; values.len()];
     }
-    let mut out: Vec<Option<f64>> = Vec::with_capacity(values.len());
-    let mut sum = 0.0f64;
-    for (i, &v) in values.iter().enumerate() {
-        sum += v;
-        if i >= window {
-            sum -= values[i - window];
-        }
-        if i + 1 >= window {
-            out.push(Some(sum / window as f64));
-        } else {
-            out.push(None);
-        }
-    }
-    out
+    // 逐窗口直接求和：增量 sum += v; sum -= old 在极端量级下会因浮点消减
+    // 残留误差（如窗口 2 / [1e16,1,1,1] 得 [5e15,0,0]）。窗口求和复杂度
+    // O(n*window)，对本项目的 MA(5/10/20/60) 足够。
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, _)| {
+            if i + 1 < window {
+                None
+            } else {
+                let start = i + 1 - window;
+                let sum: f64 = values[start..=i].iter().sum();
+                Some(sum / window as f64)
+            }
+        })
+        .collect()
 }
 
 /// `rolling_mean` 的语义别名，供 MA 调用点提升可读性。
@@ -185,7 +187,7 @@ pub struct OverviewRow {
 }
 
 /// 概览行派生：最新价 = 最新行 `close`；今日涨跌幅 = `(close - prev_close)/prev_close`；
-/// 成交量(手) = `volume/100`；成交额(万) = `amount/10000`
+/// 成交量(手) = `volume`（`KlineBar.volume` 单位本就是手）；成交额(万) = `amount/10000`
 /// （对齐 `export_to_excel.py:330-379`）。空行序列返回 `None`。
 ///
 /// 内部自行按日期降序挑选最新 / 次新行，不依赖调用方是否已排序。
@@ -205,7 +207,7 @@ pub fn build_overview_row(code: &str, name: &str, rows: &[IndicatorRow]) -> Opti
         latest_date: latest.date.clone(),
         latest_price: latest.close,
         pct_change,
-        volume_lots: latest.volume / 100.0,
+        volume_lots: latest.volume,
         amount_wan: latest.amount / 10000.0,
     })
 }
@@ -259,6 +261,30 @@ mod tests {
         // 不复刻真源 `if len(df) < 20: return df`：短样本仍产出
         let short = rolling_mean(&[1.0, 2.0, 3.0], 2);
         assert_eq!(short, vec![None, Some(1.5), Some(2.5)]);
+    }
+
+    #[test]
+    fn rolling_mean_avoids_cancellation_error() {
+        // 最小复现：窗口 2 / [1e16, 1, 1, 1]，增量滑窗会得到 [5e15, 0, 0]。
+        let values = [1e16, 1.0, 1.0, 1.0];
+        let m = rolling_mean(&values, 2);
+        assert_eq!(m, vec![None, Some(5e15), Some(1.0), Some(1.0)]);
+        assert!((m[2].unwrap() - (values[1] + values[2]) / 2.0).abs() < 1e-9);
+        assert!((m[3].unwrap() - (values[2] + values[3]) / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rolling_mean_long_stream_matches_window_sum() {
+        // 长期滚动：极端值滑出窗口后不得残留消减误差；抽样与直接窗口求和一致。
+        let mut values = vec![1e16];
+        values.extend(std::iter::repeat_n(1.0, 10_000));
+        let m = rolling_mean(&values, 4);
+        assert_eq!(m.len(), values.len());
+        assert!((m.last().unwrap().unwrap() - 1.0).abs() < 1e-9);
+        for i in [4usize, 100, 5000, 10_000] {
+            let direct: f64 = values[i - 3..=i].iter().sum::<f64>() / 4.0;
+            assert!((m[i].unwrap() - direct).abs() < 1e-9, "i={i}");
+        }
     }
 
     #[test]
@@ -353,7 +379,9 @@ mod tests {
         assert_eq!(o.latest_date, "2026-10-27");
         assert!((o.latest_price - 11.0).abs() < 1e-9);
         assert!((o.pct_change - 0.1).abs() < 1e-9);
-        assert!((o.volume_lots - 2.0).abs() < 1e-9);
+        // KlineBar.volume 单位已是“手”，概览成交量直接取原始 K 线值，不再缩小 100 倍。
+        assert!((o.volume_lots - 200.0).abs() < 1e-9);
+        assert!((o.volume_lots - bars[1].volume).abs() < 1e-9);
         // amount = 200 * 11 * 100 = 220000 元 → /10000 = 22 万
         assert!((o.amount_wan - 22.0).abs() < 1e-9);
         assert!(build_overview_row("600519", "贵州茅台", &[]).is_none());

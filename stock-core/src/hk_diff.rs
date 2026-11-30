@@ -9,7 +9,8 @@
 //! 本模块一律不实现。
 //!
 //! [`upsert_sql_preview`] 只返回 SQL 文本（B08 dry-run），**不执行、不写库、不回写 conf**；
-//! SQL 文本与 `stock_db.py:481-495` 逐字符一致（含前导换行、20 / 24 空格缩进、末尾 16 空格）。
+//! SQL 文本保留真源前导换行、20 / 24 空格缩进、末尾 16 空格；WHERE 已改为 IS NOT
+//! null-safe 比较（修正真源 != 遇 NULL 丢弃变更的缺陷）。
 //!
 //! 本模块零网络、零文件 IO、零真实时钟、零第三方 crate，只依赖 `std` 与 M10 的类型。
 
@@ -31,10 +32,10 @@ const UPSERT_SQL: &str = r#"
                         market_type = excluded.market_type,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE
-                        stocks.name != excluded.name OR
-                        stocks.pinyin != excluded.pinyin OR
-                        stocks.abbr != excluded.abbr OR
-                        stocks.market_type != excluded.market_type
+                        stocks.name IS NOT excluded.name OR
+                        stocks.pinyin IS NOT excluded.pinyin OR
+                        stocks.abbr IS NOT excluded.abbr OR
+                        stocks.market_type IS NOT excluded.market_type
                 "#;
 
 /// S-170 代码表差异结果：新股 / 退市候选 / 名称变更，均为代码集合。
@@ -81,7 +82,8 @@ pub fn diff_stock_codes(baseline: &[StockCode], incoming: &[StockCode]) -> Stock
 
 /// S-172 B08 dry-run：返回 UPSERT SQL 预览文本，**不执行、不写库**。
 ///
-/// 逐字符复刻 `stock_db.py:481-495` 的 `sql` 字面量：`?` 占位符原样保留，不绑定参数、
+/// `WHERE` 用 `IS NOT` 做 null-safe 比较（真源 `!=` 遇 NULL 得 NULL 会丢弃变更，属有意修正）。
+/// 其余逐字符复刻 `stock_db.py:481-495` 的 `sql` 字面量：`?` 占位符原样保留，不绑定参数、
 /// 不插值、不改写大小写 / 空白 / 换行。返回 `Vec` 长度等于 `stocks.len()`，每条记录对应
 /// 真源 `cursor.executemany(sql, data_to_insert)` 的一次执行；空输入返回空 `Vec`。
 ///

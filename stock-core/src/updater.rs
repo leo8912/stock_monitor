@@ -254,16 +254,17 @@ pub fn resolve_version(pyproject: Option<&str>, installed_metadata: Option<&str>
 
 // ── A13 Release 比较（S-126 ~ S-129）─────────────────────────────────────
 
-/// S-126 逐字复刻真源 `checker.py:39-40`：
-/// `tag_name.replace("stock_monitor_", "").replace("v", "")`。
+/// S-126 归一化 release tag：去掉 `stock_monitor_` 前缀后，仅剥离首个前导 `v`
+/// （`"v1.2.3"` → `"1.2.3"`），保留版本号内部的 `v`（`"1.0.dev1"` 不变）。
 ///
-/// **真源缺陷登记（契约第十七节 17-05）**：第二个 `.replace("v","")` 是**全局替换**，
-/// 会把版本号内部的字母 `v` 一并删除（`"1.0.dev1"` → `"1.0.de1"`）。本函数
-/// 故意逐字复刻，不做修正。`None` / 空值按真源 `or ""` 兜底为 `""`。
+/// 有意修正真源缺陷（契约第十七节 17-05 登记的 `.replace("v","")` 全局替换会把
+/// `"1.0.dev1"` 破坏成 `"1.0.de1"`）。`None` / 空值按真源 `or ""` 兜底为 `""`。
 pub fn normalize_tag_name(tag: Option<&str>) -> String {
-    tag.unwrap_or("")
-        .replace("stock_monitor_", "")
-        .replace('v', "")
+    let stripped = tag.unwrap_or("").replace("stock_monitor_", "");
+    match stripped.strip_prefix('v') {
+        Some(rest) => rest.to_string(),
+        None => stripped,
+    }
 }
 
 /// S-127 解析 PEP 440 版本串子集（epoch / release / pre / post / dev / local）。

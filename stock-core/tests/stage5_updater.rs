@@ -216,17 +216,17 @@ fn normalize_tag_prefix_and_none() {
 }
 
 #[test]
-fn normalize_tag_global_v_replace_defect() {
-    // 真源缺陷（契约第十七节 17-05）：.replace("v","") 是全局替换，逐字锁定。
-    assert_eq!(normalize_tag_name(Some("1.0.dev1")), "1.0.de1");
+fn normalize_tag_preserves_inner_v() {
+    // 修正真源缺陷（契约第十七节 17-05）：只去掉首个前导 v，dev 段必须保留。
+    assert_eq!(normalize_tag_name(Some("1.0.dev1")), "1.0.dev1");
     assert_eq!(
         normalize_tag_name(Some("stock_monitor_v1.0.dev1")),
-        "1.0.de1"
+        "1.0.dev1"
     );
-    assert_eq!(normalize_tag_name(Some("v1.0.dev1")), "1.0.de1");
-    assert_eq!(normalize_tag_name(Some("vdev")), "de");
-    // 缺陷导致 1.0.dev1 不再是合法 PEP 440 串 → 更新检查返回 None。
-    assert_eq!(parse_pep440(&normalize_tag_name(Some("1.0.dev1"))), None);
+    assert_eq!(normalize_tag_name(Some("v1.0.dev1")), "1.0.dev1");
+    assert_eq!(normalize_tag_name(Some("vdev")), "dev");
+    // 修正后 1.0.dev1 是合法 PEP 440 串。
+    assert!(parse_pep440(&normalize_tag_name(Some("1.0.dev1"))).is_some());
 }
 
 #[test]
@@ -327,9 +327,10 @@ fn check_update_available_all_branches() {
         check_update_available(Some(&release_with_tag("v4.10.9")), "4.10.10"),
         Some(false)
     );
+    // 修正前 dev 被破坏成 1.0.de1 导致 None；保留 dev 后可正常比较（1.0.dev1 < 4.10.10）。
     assert_eq!(
         check_update_available(Some(&release_with_tag("v1.0.dev1")), "4.10.10"),
-        None
+        Some(false)
     );
 }
 

@@ -17,7 +17,7 @@ use stock_core::hk_codes::{
 use stock_core::hk_diff::{diff_stock_codes, upsert_sql_preview, StockDiff};
 use stock_core::{fallback_pinyin, market_type_for};
 
-/// `stock_db.py:481-495` 的 UPSERT SQL 字面量，独立逐字转录，作为 B08 文本 golden。
+/// B08 文本 golden：WHERE 用 `IS NOT` 做 null-safe 比较（修正真源 `!=` 遇 NULL 丢弃变更的缺陷）。
 const EXPECTED_UPSERT_SQL: &str = r#"
                     INSERT INTO stocks (code, name, pinyin, abbr, market_type, updated_at)
                     VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -28,10 +28,10 @@ const EXPECTED_UPSERT_SQL: &str = r#"
                         market_type = excluded.market_type,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE
-                        stocks.name != excluded.name OR
-                        stocks.pinyin != excluded.pinyin OR
-                        stocks.abbr != excluded.abbr OR
-                        stocks.market_type != excluded.market_type
+                        stocks.name IS NOT excluded.name OR
+                        stocks.pinyin IS NOT excluded.pinyin OR
+                        stocks.abbr IS NOT excluded.abbr OR
+                        stocks.market_type IS NOT excluded.market_type
                 "#;
 
 fn row(code: HkCell, name: HkCell) -> HkRow {
@@ -361,7 +361,7 @@ fn upsert_sql_preview_no_execution() {
     let preview = upsert_sql_preview(&stocks);
     assert_eq!(preview.len(), stocks.len());
     for sql in &preview {
-        assert_eq!(sql, EXPECTED_UPSERT_SQL); // 与 stock_db.py:481-495 逐字符
+        assert_eq!(sql, EXPECTED_UPSERT_SQL); // 与修正后的 B08 口径逐字符
         assert!(sql.contains("ON CONFLICT(code) DO UPDATE SET"));
         assert!(sql.contains("CURRENT_TIMESTAMP"));
         assert!(sql.contains("?, ?, ?, ?, ?"));

@@ -133,6 +133,22 @@ pub struct HolidayCalendar {
     dates: HashSet<String>,
 }
 
+/// `from_json_checked` 的结构化诊断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CalendarJsonError {
+    /// 整体 JSON 无法解析为字符串数组（含非数组 / 非字符串项）。
+    InvalidJson(String),
+    /// 第 `index` 项不是合法 "YYYY-MM-DD"。
+    InvalidDate { index: usize, value: String },
+}
+
+/// `from_json_checked` 的返回值：日历本体 + 按顺序收集的诊断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HolidayCalendarParse {
+    pub calendar: HolidayCalendar,
+    pub issues: Vec<CalendarJsonError>,
+}
+
 impl HolidayCalendar {
     pub fn empty() -> Self {
         Self {
@@ -150,10 +166,36 @@ impl HolidayCalendar {
     }
 
     /// 解析 JSON 字符串数组；非法 JSON / 非数组 / 非字符串项 / 非法日期 / 空文本 → 空集。
+    /// 保留原签名以向后兼容；需要诊断时改用 [`Self::from_json_checked`]。
     pub fn from_json(text: &str) -> Self {
+        Self::from_json_checked(text).calendar
+    }
+
+    /// 带诊断的解析：非法 JSON / 非数组 / 非字符串项给出 `InvalidJson`；
+    /// 每一项非法日期给出 `InvalidDate { index, value }`，合法项照常收集。
+    /// 损坏配置不再被静默吞掉，调用方可据此提示或拒绝启动。
+    pub fn from_json_checked(text: &str) -> HolidayCalendarParse {
         match serde_json::from_str::<Vec<String>>(text) {
-            Ok(items) => Self::from_dates(items),
-            Err(_) => Self::empty(),
+            Ok(items) => {
+                let mut dates = HashSet::new();
+                let mut issues = Vec::new();
+                for (index, value) in items.into_iter().enumerate() {
+                    match normalize_date(&value) {
+                        Some(date) => {
+                            dates.insert(date);
+                        }
+                        None => issues.push(CalendarJsonError::InvalidDate { index, value }),
+                    }
+                }
+                HolidayCalendarParse {
+                    calendar: HolidayCalendar { dates },
+                    issues,
+                }
+            }
+            Err(err) => HolidayCalendarParse {
+                calendar: HolidayCalendar::empty(),
+                issues: vec![CalendarJsonError::InvalidJson(err.to_string())],
+            },
         }
     }
 
@@ -303,6 +345,54 @@ mod tests {
         assert_eq!(cal.len(), 1);
         assert!(cal.contains_date(d("2026-01-01")));
         assert!(HolidayCalendar::from_json(r#"["2026-02-30"]"#).is_empty());
+    }
+
+    #[test]
+    fn from_json_checked_reports_malformed_json() {
+        for text in ["", "not json", "{}", "null", "[1, 2]", "[true]"] {
+            let parsed = HolidayCalendar::from_json_checked(text);
+            assert!(parsed.calendar.is_empty(), "{text:?}");
+            assert!(
+                matches!(
+                    parsed.issues.first(),
+                    Some(CalendarJsonError::InvalidJson(_))
+                ),
+                "{text:?} 应给出 InvalidJson 诊断: {:?}",
+                parsed.issues
+            );
+            // 兼容入口仍返回同样的空日历
+            assert_eq!(HolidayCalendar::from_json(text), parsed.calendar);
+        }
+    }
+
+    #[test]
+    fn from_json_checked_reports_invalid_date_indices() {
+        let text = r#"["2026-01-01","bad","2026-13-01","2026-02-30","2026-10-01"]"#;
+        let parsed = HolidayCalendar::from_json_checked(text);
+        assert_eq!(parsed.calendar.len(), 2);
+        assert!(parsed.calendar.contains_date(d("2026-01-01")));
+        assert!(parsed.calendar.contains_date(d("2026-10-01")));
+        assert_eq!(
+            parsed.issues,
+            vec![
+                CalendarJsonError::InvalidDate {
+                    index: 1,
+                    value: "bad".into()
+                },
+                CalendarJsonError::InvalidDate {
+                    index: 2,
+                    value: "2026-13-01".into()
+                },
+                CalendarJsonError::InvalidDate {
+                    index: 3,
+                    value: "2026-02-30".into()
+                },
+            ]
+        );
+        // 合法 JSON 无诊断
+        let ok = HolidayCalendar::from_json_checked(r#"["2026-01-01"]"#);
+        assert!(ok.issues.is_empty());
+        assert_eq!(ok.calendar.len(), 1);
     }
 
     #[test]

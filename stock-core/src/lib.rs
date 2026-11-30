@@ -32,6 +32,7 @@ pub mod store;
 // 阶段 2 新增模块（只追加；既有 4 个 `pub mod` 一行不改）
 pub mod calendar;
 pub mod pinyin;
+pub mod seal_alert;
 pub mod session;
 
 pub use calc::{
@@ -52,10 +53,14 @@ pub use store::{escape_like_pattern, market_type_for, StockRecord, StockStore};
 pub use calendar::{
     current_year_cn, default_holiday_calendar, holidays_for, market_session, market_session_now,
     market_session_now_default, now_cn_datetime_string, now_epoch_seconds,
-    set_default_holiday_calendar, HolidayCalendar, MarketSession,
+    set_default_holiday_calendar, CalendarJsonError, HolidayCalendar, HolidayCalendarParse,
+    MarketSession,
 };
 pub use dark::recent_trade_dates_from_calendar;
 pub use pinyin::{apply_pinyin, fallback_pinyin, import_pinyin_from, PinyinMap};
+pub use seal_alert::{
+    is_in_call_auction, now_naive, SealAlertConfig, SealAlertEvent, SealAlertKind, SealAlertTracker,
+};
 pub use session::{pre_market_sleep_secs, RefreshAction, RefreshDecision, RefreshState};
 
 // ── 阶段 3 新增模块（T01 一次成型；既有 6 个 mod / 5 组 pub use 一行不改）──

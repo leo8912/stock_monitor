@@ -34,8 +34,10 @@ pub struct RefreshDecision {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RefreshState {
     last_market_open: Option<bool>,
-    /// Some(d) 表示「d 日的收盘数据已决定取过」；跨日自然失效，等价于 Python 每日重置。
+    /// Some(d) 表示「d 日的收盘数据已成功取过」；跨日自然失效，等价于 Python 每日重置。
     closing_fetched_date: Option<NaiveDate>,
+    /// Some(d) 表示已决策取 d 日收盘但结果尚未确认；成功/失败标记负责清除。
+    closing_fetch_pending: Option<NaiveDate>,
     first_fetch_done: bool,
 }
 
@@ -66,6 +68,7 @@ impl RefreshState {
 
         if self.last_market_open == Some(true) && !market_open {
             self.closing_fetched_date = None;
+            self.closing_fetch_pending = None;
         }
         self.last_market_open = Some(market_open);
 
@@ -80,9 +83,13 @@ impl RefreshState {
             }
         } else {
             let sleep_secs = pre_market_sleep_secs(now, date, holidays);
-            let already_fetched = self.closing_fetched_date == Some(date);
+            // 决策与成功标记分离：此处只登记“待确认”，真正“已取”由成功标记置位。
+            // 待确认期间后续周期仍返回 Idle（保持“只取一次”的兼容语义）；
+            // 取数失败时调用 mark_closing_fetch_failed()，下一周期即可重新触发。
+            let already_fetched =
+                self.closing_fetched_date == Some(date) || self.closing_fetch_pending == Some(date);
             if !already_fetched {
-                self.closing_fetched_date = Some(date);
+                self.closing_fetch_pending = Some(date);
             }
             RefreshDecision {
                 session,
@@ -101,6 +108,19 @@ impl RefreshState {
     /// 本轮刷新循环不接线，故该方法为预留 API（library crate 的 pub 项不触发 dead_code）。
     pub fn mark_quotes_fetched(&mut self) {
         self.first_fetch_done = true;
+    }
+
+    /// 调用方在**成功取到收盘数据后**调用：把待确认标记升级为当日已取。
+    pub fn mark_closing_fetch_succeeded(&mut self, date: NaiveDate) {
+        if self.closing_fetch_pending == Some(date) {
+            self.closing_fetch_pending = None;
+            self.closing_fetched_date = Some(date);
+        }
+    }
+
+    /// 调用方在**收盘取数失败后**调用：清除待确认标记，使下一周期可再次触发 FetchClosingOnce。
+    pub fn mark_closing_fetch_failed(&mut self) {
+        self.closing_fetch_pending = None;
     }
 }
 
@@ -223,6 +243,29 @@ mod tests {
         let c = state.decide(dt(date, 15, 1, 0), date, &holidays, 5, false);
         assert_eq!(c.session, MarketSession::Closed);
         assert_eq!(c.action, RefreshAction::FetchClosingOnce);
+    }
+
+    #[test]
+    fn failed_closing_fetch_retries_next_cycle() {
+        let mut state = RefreshState::new();
+        state.mark_quotes_fetched();
+        let holidays: HashSet<String> = HashSet::new();
+        let date = monday();
+
+        let a = state.decide(dt(date, 20, 0, 0), date, &holidays, 5, false);
+        assert_eq!(a.action, RefreshAction::FetchClosingOnce);
+        assert!(a.closing_fetched);
+
+        // 取数失败：不置成功标记，下一周期必须再次触发。
+        state.mark_closing_fetch_failed();
+        let b = state.decide(dt(date, 20, 1, 0), date, &holidays, 5, false);
+        assert_eq!(b.action, RefreshAction::FetchClosingOnce);
+
+        // 仅在成功后落“已取”标记：再下一周期回到 Idle。
+        state.mark_closing_fetch_succeeded(date);
+        let c = state.decide(dt(date, 20, 2, 0), date, &holidays, 5, false);
+        assert_eq!(c.action, RefreshAction::Idle);
+        assert!(c.closing_fetched);
     }
 
     #[test]
