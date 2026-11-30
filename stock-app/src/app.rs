@@ -37,6 +37,7 @@
 //! 可测逻辑集中在 [`settings_logic`] 纯函数模块，离线单测见文件末 `settings_tests`。
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -46,18 +47,19 @@ use egui::{
     Align, Align2, Color32, CornerRadius, FontFamily, Frame, Layout, Margin, Pos2, Rect, RichText,
     Sense, Stroke, Vec2,
 };
-use stock_core::{StockRecord, StockStore};
+use stock_core::{SealAlertEvent, SealAlertTracker, StockRecord, StockStore};
 
 use crate::config::{self, AppConfig};
 use crate::export_jobs;
 use crate::model::{
-    columns, fetch, fetch_breadth, fetch_dark_index_for_display, window_size, Breadth, DarkIndex,
-    Row, Snapshot, ROW_HEIGHT, STATUS_BAR_HEIGHT,
+    columns_for_font, fetch, fetch_breadth, fetch_dark_index_for_display, window_size_capped,
+    Breadth, DarkIndex, Row, Snapshot, ROW_HEIGHT, STATUS_BAR_HEIGHT,
 };
 use crate::quant_jobs;
 use crate::render::{bg_color, hex, now_hhmm, row_font};
 #[cfg(windows)]
 use crate::taskbar;
+use crate::window::encode_window_pos;
 
 // ── 设置界面视觉令牌（第十四轮：交易终端 · 单色仪表）────────────────────
 // 设计审核结论：旧版 17 个令牌里蓝 / 绿 / 黄 / 红四种彩色徽章同时出现，
@@ -87,15 +89,16 @@ pub(crate) const UI_DOWN: Color32 = Color32::from_rgb(53, 178, 122);
 
 // ── 主界面收起 / 恢复（第十九轮）──────────────────────────────────────
 
-/// 恢复主界面的动作顺序。egui 文档明确 `Focus` 对最小化窗口无效，
-/// 必须先 `Minimized(false)` 再 `Focus`，反过来会静默失效。
+/// 恢复主界面的动作顺序。主窗收起时是 `Visible(false)`（隐藏、不占任务栏
+/// 按钮，只留右下角托盘），恢复必须先 `Visible(true)` 再 `Focus`；
+/// `Focus` 对隐藏窗口无效，顺序反了会静默失效。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RestoreStep {
-    Unminimize,
+    Show,
     Focus,
 }
 
-const RESTORE_STEPS: [RestoreStep; 2] = [RestoreStep::Unminimize, RestoreStep::Focus];
+const RESTORE_STEPS: [RestoreStep; 2] = [RestoreStep::Show, RestoreStep::Focus];
 
 fn restore_steps() -> &'static [RestoreStep] {
     &RESTORE_STEPS
@@ -105,6 +108,11 @@ fn restore_steps() -> &'static [RestoreStep] {
 /// 后者依赖 egui `InputState` 里的 `last_click_time`，而窗口最小化 / 恢复时
 /// winit 的 Focused 事件会清空 InputState，导致恢复后第一次双击被吞掉。
 const DOUBLE_CLICK_SECS: f64 = 0.35;
+
+/// 暗盘取数总超时（秒）。东财每日最多 60 页、单请求 30s 且重试 3 次，
+/// 旧版在主 worker 内同步 block_on 会冻结全部行情刷新；独立线程再套总超时，
+/// 保证最坏 25s 内一定把刷新权交还主循环。
+const DARK_FETCH_TIMEOUT_SECS: u64 = 25;
 
 fn is_double_click(now: f64, last: Option<f64>, window_secs: f64) -> bool {
     last.is_some_and(|t| now >= t && now - t <= window_secs)
@@ -212,6 +220,17 @@ impl QuantScanDriver {
     }
 }
 
+/// 把封单骤减预警事件投递到桌面通知（托盘气球）。纯展示，零行情线程阻塞。
+fn emit_seal_alerts(events: &[SealAlertEvent]) {
+    for event in events {
+        let (title, body) = event.format_popup();
+        #[cfg(windows)]
+        taskbar::show_seal_alert(&title, &body);
+        #[cfg(not(windows))]
+        eprintln!("[封单预警] {title} — {}", body.replace('\n', " | "));
+    }
+}
+
 fn spawn_worker(
     cfg: Arc<SharedCfg>,
     ctx: egui::Context,
@@ -231,10 +250,73 @@ fn spawn_worker(
             }
         };
 
-        let mut dark: DarkIndex = HashMap::new();
-        let mut dark_at: Option<Instant> = None;
-        // 取数失败时把重试间隔压到 60s；成功则回到配置的 dark_secs。
-        let mut dark_retry = Duration::from_secs(app_cfg.dark_secs);
+        // 暗盘取数独立成线程：主循环只读取快照，不再 block_on 慢接口。
+        // 快照用 Mutex 共享，旧值在超时 / 失败时保留，行情列不会因超时而清空。
+        let dark_shared = Arc::new(Mutex::new(DarkIndex::new()));
+        {
+            let dark_shared = Arc::clone(&dark_shared);
+            let dark_cfg = Arc::clone(&cfg);
+            let dark_ctx = ctx.clone();
+            let dark_tx = tx.clone();
+            let dark_app_cfg = app_cfg.clone();
+            std::thread::spawn(move || {
+                let dark_rt = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = dark_tx.send(WorkerMsg::Dark(DarkStatus {
+                            date: None,
+                            count: 0,
+                            note: Some(format!("暗盘运行时创建失败: {e}")),
+                        }));
+                        return;
+                    }
+                };
+                let mut dark_at: Option<Instant> = None;
+                let mut dark_retry = Duration::from_secs(dark_app_cfg.dark_secs);
+                loop {
+                    let due = dark_at.is_none_or(|t| t.elapsed() >= dark_retry);
+                    if due {
+                        let outcome = dark_rt.block_on(async {
+                            tokio::time::timeout(
+                                Duration::from_secs(DARK_FETCH_TIMEOUT_SECS),
+                                fetch_dark_index_for_display(),
+                            )
+                            .await
+                        });
+                        let (index, date, note) = match outcome {
+                            Ok(v) => v,
+                            Err(_) => (
+                                DarkIndex::new(),
+                                None,
+                                Some(format!(
+                                    "暗盘取数超时（{}s），本轮跳过",
+                                    DARK_FETCH_TIMEOUT_SECS
+                                )),
+                            ),
+                        };
+                        let count = index.len();
+                        if let Ok(mut g) = dark_shared.lock() {
+                            *g = index;
+                        }
+                        dark_at = Some(Instant::now());
+                        dark_retry = if count == 0 {
+                            Duration::from_secs(60)
+                        } else {
+                            Duration::from_secs(dark_app_cfg.dark_secs)
+                        };
+                        let _ = dark_tx.send(WorkerMsg::Dark(DarkStatus { date, count, note }));
+                        // 新暗盘到位后立刻重取行情；只置位，不在此处做网络 IO。
+                        dark_cfg.force.store(true, Ordering::Relaxed);
+                        dark_ctx.request_repaint();
+                    }
+                    std::thread::sleep(Duration::from_millis(120));
+                }
+            });
+        }
+
         let mut breadth_at: Option<Instant> = None;
         let mut quotes_at: Option<Instant> = None;
         // P0-1：收盘导出状态机（进程内单例，随 worker 生命周期存活）。
@@ -254,7 +336,8 @@ fn spawn_worker(
             let quotes_due = forced || quotes_at.is_none_or(|t| t.elapsed() >= interval);
             if quotes_due {
                 let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
-                let mut snapshot = rt.block_on(fetch(&codes, &dark));
+                let dark_snapshot = dark_shared.lock().map(|g| g.clone()).unwrap_or_default();
+                let mut snapshot = rt.block_on(fetch(&codes, &dark_snapshot));
                 let breadth_due =
                     rt.block_on(fetch_breadth_if_due(&mut breadth_at, app_cfg.breadth_secs));
                 if let Some((b, records)) = breadth_due {
@@ -290,24 +373,8 @@ fn spawn_worker(
                 ctx.request_repaint();
             }
 
-            // 暗盘（较慢，单独节流）。第十二轮改用容错版：3 天不必全齐，
-            // 取最新可用交易日；失败 60s 后重试，不再等满 dark_secs。
-            let dark_due = dark_at.is_none_or(|t| t.elapsed() >= dark_retry);
-            if dark_due {
-                let (index, date, note) = rt.block_on(fetch_dark_index_for_display());
-                let count = index.len();
-                dark = index;
-                dark_at = Some(Instant::now());
-                dark_retry = if count == 0 {
-                    Duration::from_secs(60)
-                } else {
-                    Duration::from_secs(app_cfg.dark_secs)
-                };
-                let _ = tx.send(WorkerMsg::Dark(DarkStatus { date, count, note }));
-                // 下一轮立刻重取行情，让新暗盘数据不必等满一个刷新间隔。
-                cfg.force.store(true, Ordering::Relaxed);
-                ctx.request_repaint();
-            }
+            // 暗盘已拆到独立线程 + 25s 总超时；主循环只消费共享快照，
+            // 慢接口 / 重试不再阻塞行情、宽度统计、导出与量化扫描。
 
             std::thread::sleep(Duration::from_millis(120));
         }
@@ -393,6 +460,8 @@ pub(crate) struct WatchlistHit {
     pub code: String,
     pub name: String,
     pub market: &'static str,
+    /// 已在草稿自选列表：仍显示命中，但不可重复添加（UI 显示「已在自选」）。
+    pub added: bool,
 }
 
 /// 市场徽标：纯前缀判断，目录缺失时也能显示，零依赖且可离线断言。
@@ -445,17 +514,17 @@ fn build_watchlist_view(
 
     if let Some(rows) = store.and_then(|s| s.search(query, 5).ok()) {
         for r in rows {
-            if d.watchlist.contains(&r.code) {
-                continue;
-            }
             if view.direct.as_ref().map(|x| x.code.as_str()) == Some(r.code.as_str()) {
                 continue;
             }
             if view.results.iter().any(|h| h.code == r.code) {
                 continue;
             }
+            // 已在自选的命中也保留：显示「已在自选」而非静默过滤，
+            // 否则用户搜一只已存在的股票会得到「没找到」的错觉。
             view.results.push(WatchlistHit {
                 market: market_badge(&r.code),
+                added: d.watchlist.contains(&r.code),
                 code: r.code,
                 name: r.name,
             });
@@ -487,6 +556,8 @@ pub struct StockApp {
 
     rows: Vec<Row>,
     has_seal: bool,
+    /// 封单骤减预警状态机（UI 线程持有，快照到达时喂入并弹窗）
+    seal_tracker: SealAlertTracker,
     breadth: Breadth,
     dark_date: Option<String>,
     dark_count: usize,
@@ -511,6 +582,10 @@ pub struct StockApp {
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
     last_resize: Option<Instant>,
+    /// 主窗高度上限：取屏幕工作区高度的 80%（CreationContext 注入，纯字段）。
+    max_window_height: f32,
+    /// 窗口位置防抖保存时间（1s），避免拖动时每帧写盘。
+    last_pos_save: Option<Instant>,
     /// 任务栏行情条状态（仅 Windows）
     #[cfg(windows)]
     bar: taskbar::BarState,
@@ -528,6 +603,8 @@ impl StockApp {
             s.spacing.item_spacing = Vec2::new(8.0, 6.0);
         });
         app_cfg.sanitize();
+        let max_window_height = (cc.egui_ctx.viewport_rect().height() * 0.8)
+            .max(ROW_HEIGHT * 3.0 + STATUS_BAR_HEIGHT + 10.0);
 
         // 6 个 taskbar_* 配置位进程级下发。注意：这不改变 taskbar::enabled()
         // 的视口开关语义（STOCK_APP_TASKBAR=0 关闭、未设置时默认开启视口）。
@@ -578,6 +655,7 @@ impl StockApp {
             catalog_names,
             rows: Vec::new(),
             has_seal: false,
+            seal_tracker: SealAlertTracker::new(app_cfg.seal_alert_config()),
             breadth: Breadth::default(),
             dark_date: None,
             dark_count: 0,
@@ -596,22 +674,27 @@ impl StockApp {
             settings_z_lowered: false,
             last_size: Vec2::ZERO,
             last_resize: None,
+            max_window_height,
+            // 启动后先等 1s 再允许保存位置：避开 winit 尚未应用 with_position 的过渡帧。
+            last_pos_save: Some(Instant::now()),
             #[cfg(windows)]
             bar: taskbar::BarState::new(),
         }
     }
 
-    /// 双击主界面 / 右键「收起主界面」：最小化到任务栏。
-    /// 幂等且无状态：用户从任务栏按钮恢复后再次双击照样生效。
+    /// 双击主界面 / 右键「收起主界面」：隐藏主窗到右下角系统托盘。
+    /// 用 `Visible(false)` 而非 `Minimized(true)`：后者会在任务栏留下按钮、
+    /// 缩到任务栏中间；隐藏则完全不占任务栏，只留托盘图标（原生菜单 + 热键
+    /// + 行情条右键三条恢复入口均可唤起）。幂等无状态。
     fn minimize_main(&self, ctx: &egui::Context) {
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
     /// 行情条右键「显示主界面」→ 取消最小化并聚焦（顺序见 [`restore_steps`]）。
     fn restore_main(&self, ctx: &egui::Context) {
         for step in restore_steps() {
             let cmd = match step {
-                RestoreStep::Unminimize => egui::ViewportCommand::Minimized(false),
+                RestoreStep::Show => egui::ViewportCommand::Visible(true),
                 RestoreStep::Focus => egui::ViewportCommand::Focus,
             };
             ctx.send_viewport_cmd(cmd);
@@ -632,6 +715,27 @@ impl StockApp {
                         self.breadth = s.breadth;
                     }
                     self.last_update = Some(now_hhmm());
+                    // 封单骤减预警：UI 线程把快照喂入状态机（纯计算 O(窗口)，不阻塞取数线程）
+                    let mut alerts = s.seal_alerts;
+                    if self.app_cfg.seal_alert_enabled {
+                        let ts = stock_core::now_naive();
+                        for row in &self.rows {
+                            // 无封板（seal_volume==0 且 seal_kind 为 None）的行也会被喂入，
+                            // 状态机据此检测「封板→开板」事件。
+                            alerts.extend(self.seal_tracker.update(
+                                &row.code,
+                                &row.name_text,
+                                row.seal_kind,
+                                row.seal_volume,
+                                row.now,
+                                row.cum_vol,
+                                ts,
+                            ));
+                        }
+                    }
+                    if !alerts.is_empty() {
+                        emit_seal_alerts(&alerts);
+                    }
                 }
                 WorkerMsg::Breadth(b) => self.breadth = b,
                 WorkerMsg::Catalog(mut records) => {
@@ -662,11 +766,11 @@ impl StockApp {
         }
     }
 
+    /// 只把已成功落盘的 watchlist 下发到后台线程；写盘由 persist_settings 负责。
     fn commit_watchlist(&mut self) {
         if let Ok(mut g) = self.cfg.codes.lock() {
             *g = self.watchlist.clone();
         }
-        let _ = save_watchlist(&self.watchlist);
         self.cfg.force.store(true, Ordering::Relaxed);
     }
 
@@ -678,10 +782,10 @@ impl StockApp {
     /// `effective_row_height == ROW_HEIGHT`，补值为 0，既有 309×218 布局零变化。
     fn sync_window_size(&mut self, ctx: &egui::Context) {
         let n = self.rows.len().max(1);
-        let (w, h) = window_size(n, self.has_seal);
+        let (w, h) = window_size_capped(n, self.has_seal, self.max_window_height);
         let extra =
             (settings_logic::effective_row_height(self.app_cfg.font_size) - ROW_HEIGHT) * n as f32;
-        let want = Vec2::new(w, h + extra.max(0.0));
+        let want = Vec2::new(w, (h + extra.max(0.0)).min(self.max_window_height));
 
         let current = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
         let needs = match current {
@@ -707,6 +811,28 @@ impl StockApp {
         self.last_resize = Some(Instant::now());
         self.last_size = want;
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
+    }
+
+    /// 主窗移动 / 释放后防抖保存窗口位置（1s）。位置取 eframe 注入的
+    /// viewport outer_rect 左上角（逻辑坐标），负坐标保留（副屏合法）。
+    fn maybe_save_window_pos(&mut self, ctx: &egui::Context) {
+        let Some(rect) = ctx.input(|i| i.viewport().outer_rect) else {
+            return;
+        };
+        let encoded = window_pos_from_rect(rect);
+        if self.app_cfg.window_pos == encoded {
+            return;
+        }
+        if self
+            .last_pos_save
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        self.app_cfg.window_pos = encoded;
+        self.last_pos_save = Some(Instant::now());
+        // config::save 走同目录临时文件 + 原子 rename，失败静默（不影响行情）。
+        let _ = config::save(&self.app_cfg);
     }
 
     /// 关闭设置窗口并丢弃草稿（取消 / 右上角 ✕）。零写盘、零 commit、零回滚需求：
@@ -736,10 +862,13 @@ impl StockApp {
                 // 校验失败：保持窗口打开，不写盘、不改 app_cfg / watchlist
             }
             Ok((cfg, watchlist)) => {
-                // 先落盘，失败则不改任何生效状态（对齐「确定前不产生副作用」）。
-                if let Err(e) = config::save(&cfg) {
+                // 事务语义：config + watchlist 都成功落盘后才改生效状态 / 关窗口。
+                // 第二步失败时 persist_settings 会回滚 config，草稿保留错误红字。
+                let cfg_path = config::config_path();
+                let wl_path = watchlist_path();
+                if let Err(e) = persist_settings(&cfg_path, &wl_path, &cfg, &watchlist) {
                     if let Some(d) = self.settings_draft.as_mut() {
-                        d.error = Some(format!("配置保存失败: {e}"));
+                        d.error = Some(format!("保存失败（已回滚）: {e}"));
                     }
                     return;
                 }
@@ -748,6 +877,9 @@ impl StockApp {
                 self.cfg
                     .interval
                     .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
+                // 封单骤减预警：配置变更后热更新状态机参数
+                self.seal_tracker
+                    .configure(self.app_cfg.seal_alert_config());
                 // 真生效项 ②：任务栏 6 项下发（仅 Windows）
                 #[cfg(windows)]
                 taskbar::configure(&self.app_cfg);
@@ -966,6 +1098,11 @@ impl StockApp {
 }
 
 /// 设置窗口的独立视口 id（与主窗口 ROOT、任务栏视口互不相同）。
+/// 从 eframe 注入的 viewport 矩形提取窗口位置（逻辑坐标，四舍五入）。
+fn window_pos_from_rect(rect: egui::Rect) -> Vec<i64> {
+    encode_window_pos((rect.min.x.round() as i32, rect.min.y.round() as i32))
+}
+
 fn settings_viewport_id() -> egui::ViewportId {
     egui::ViewportId::from_hash_of("stock-app-settings")
 }
@@ -1059,6 +1196,7 @@ impl eframe::App for StockApp {
             self.restore_main(&ctx);
         }
         self.sync_window_size(&ctx);
+        self.maybe_save_window_pos(&ctx);
 
         // 设置窗口（第十九轮起为普通层级）打开期间，把 always_on_top 的主行情窗
         // 临时降为 Normal，否则 309×218 的置顶浮窗会盖在设置窗上；
@@ -1092,10 +1230,10 @@ impl eframe::App for StockApp {
 
         // 行：字号 / 行高按当前生效配置构造（默认 13px 与旧版逐值一致）；
         // 字体族恒为 cjk_bold（C-06：font_family 仅配置位、不参与渲染）
-        let cols = columns(self.has_seal);
+        let cols = columns_for_font(self.has_seal, self.app_cfg.font_size);
         let font = row_font(&self.app_cfg);
         let row_h = settings_logic::effective_row_height(self.app_cfg.font_size);
-        let top = rect.top() + STATUS_BAR_HEIGHT;
+        let content_h = (row_h * self.rows.len() as f32).max(row_h);
         let mut right_edge = rect.left();
         let mut col_rights = Vec::with_capacity(cols.len());
         for w in &cols {
@@ -1103,61 +1241,74 @@ impl eframe::App for StockApp {
             col_rights.push(right_edge);
         }
 
-        for (i, row) in self.rows.iter().enumerate() {
-            let y = top + i as f32 * row_h;
-            let row_rect =
-                Rect::from_min_size(Pos2::new(rect.left(), y), Vec2::new(rect.width(), row_h));
-            if let Some(bg) = row.bg_hex() {
-                painter.rect_filled(row_rect, 0.0, hex(bg));
-            }
-            let cy = y + row_h / 2.0;
+        // 主窗高度封顶（屏幕工作区 80%）：超出的行放滚动区，不再无限长高。
+        // 绘制仍在 egui 的裁剪矩形内，滚动时 painter 自动跟随 content rect。
+        egui::ScrollArea::vertical()
+            .max_height((self.max_window_height - STATUS_BAR_HEIGHT - 10.0).max(row_h))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.set_min_width(rect.width());
+                let top = ui.cursor().top() + STATUS_BAR_HEIGHT;
+                ui.allocate_exact_size(Vec2::new(rect.width(), content_h), egui::Sense::hover());
+                let rows_painter = ui.painter().clone();
+                for (i, row) in self.rows.iter().enumerate() {
+                    let y = top + i as f32 * row_h;
+                    let row_rect = Rect::from_min_size(
+                        Pos2::new(rect.left(), y),
+                        Vec2::new(rect.width(), row_h),
+                    );
+                    if let Some(bg) = row.bg_hex() {
+                        rows_painter.rect_filled(row_rect, 0.0, hex(bg));
+                    }
+                    let cy = y + row_h / 2.0;
 
-            painter.text(
-                Pos2::new(rect.left() + 4.0, cy),
-                Align2::LEFT_CENTER,
-                &row.name_text,
-                font.clone(),
-                hex(row.color_hex),
-            );
-            let price_color = hex(row.color_hex);
-            painter.text(
-                Pos2::new(col_rights[1] - 4.0, cy),
-                Align2::RIGHT_CENTER,
-                &row.price_text,
-                font.clone(),
-                price_color,
-            );
-            painter.text(
-                Pos2::new(col_rights[2] - 4.0, cy),
-                Align2::RIGHT_CENTER,
-                &row.change_text,
-                font.clone(),
-                price_color,
-            );
+                    rows_painter.text(
+                        Pos2::new(rect.left() + 4.0, cy),
+                        Align2::LEFT_CENTER,
+                        &row.name_text,
+                        font.clone(),
+                        hex(row.color_hex),
+                    );
+                    let price_color = hex(row.color_hex);
+                    rows_painter.text(
+                        Pos2::new(col_rights[1] - 4.0, cy),
+                        Align2::RIGHT_CENTER,
+                        &row.price_text,
+                        font.clone(),
+                        price_color,
+                    );
+                    rows_painter.text(
+                        Pos2::new(col_rights[2] - 4.0, cy),
+                        Align2::RIGHT_CENTER,
+                        &row.change_text,
+                        font.clone(),
+                        price_color,
+                    );
 
-            let dark_right = col_rights[col_rights.len() - 1] - 4.0;
-            if self.has_seal {
-                let seal_color = match row.seal_kind {
-                    Some(stock_core::SealKind::Up) => hex(row.color_hex),
-                    Some(stock_core::SealKind::Down) => hex("#27ae60"),
-                    None => hex("#888888"),
-                };
-                painter.text(
-                    Pos2::new(col_rights[3] - 4.0, cy),
-                    Align2::RIGHT_CENTER,
-                    &row.seal_text,
-                    font.clone(),
-                    seal_color,
-                );
-            }
-            painter.text(
-                Pos2::new(dark_right, cy),
-                Align2::RIGHT_CENTER,
-                &row.dark_text,
-                font.clone(),
-                hex(row.dark_color),
-            );
-        }
+                    let dark_right = col_rights[col_rights.len() - 1] - 4.0;
+                    if self.has_seal {
+                        let seal_color = match row.seal_kind {
+                            Some(stock_core::SealKind::Up) => hex(row.color_hex),
+                            Some(stock_core::SealKind::Down) => hex("#27ae60"),
+                            None => hex("#888888"),
+                        };
+                        rows_painter.text(
+                            Pos2::new(col_rights[3] - 4.0, cy),
+                            Align2::RIGHT_CENTER,
+                            &row.seal_text,
+                            font.clone(),
+                            seal_color,
+                        );
+                    }
+                    rows_painter.text(
+                        Pos2::new(dark_right, cy),
+                        Align2::RIGHT_CENTER,
+                        &row.dark_text,
+                        font.clone(),
+                        hex(row.dark_color),
+                    );
+                }
+            });
 
         // 交互：拖拽移动窗口 + 双击收起 + 右键菜单
         let resp = ui.interact(
@@ -1325,21 +1476,53 @@ fn watchlist_path() -> std::path::PathBuf {
 }
 
 pub fn load_watchlist() -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(watchlist_path()) else {
-        return default_watchlist();
-    };
-    match serde_json::from_str::<Vec<String>>(&text) {
-        Ok(v) if !v.is_empty() => v,
-        _ => default_watchlist(),
-    }
+    load_watchlist_from(&watchlist_path())
 }
 
+/// 空列表是合法的用户选择：只有**读取失败 / 解析失败**才回落默认自选。
+fn load_watchlist_from(path: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return default_watchlist();
+    };
+    serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|_| default_watchlist())
+}
+
+// 保留旧公共入口，供外部脚本 / 旧文档引用；生产路径由 persist_settings 事务落盘。
+#[allow(dead_code)]
 pub fn save_watchlist(codes: &[String]) -> std::io::Result<()> {
-    let path = watchlist_path();
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    save_watchlist_to(&watchlist_path(), codes)
+}
+
+fn save_watchlist_to(path: &Path, codes: &[String]) -> std::io::Result<()> {
+    let text = serde_json::to_string_pretty(codes)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    config::atomic_write(path, text.as_bytes())
+}
+
+/// 设置「确定」的事务落盘：先 config，再 watchlist；后者失败时回滚 config。
+/// 全部成功才返回 Ok，调用方据此决定是否关窗口 / 改生效状态。
+fn persist_settings(
+    cfg_path: &Path,
+    wl_path: &Path,
+    cfg: &AppConfig,
+    watchlist: &[String],
+) -> std::io::Result<()> {
+    let cfg_text = serde_json::to_string_pretty(cfg)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let previous_config = std::fs::read(cfg_path).ok();
+    config::atomic_write(cfg_path, cfg_text.as_bytes())?;
+    if let Err(e) = save_watchlist_to(wl_path, watchlist) {
+        match previous_config {
+            Some(bytes) => {
+                let _ = config::atomic_write(cfg_path, &bytes);
+            }
+            None => {
+                let _ = std::fs::remove_file(cfg_path);
+            }
+        }
+        return Err(e);
     }
-    std::fs::write(path, serde_json::to_string_pretty(codes)?)
+    Ok(())
 }
 
 /// 默认自选（取自 stock_monitor 现有配置，便于与原界面逐行对照）
@@ -1362,6 +1545,77 @@ mod settings_tests {
 
     fn sample_watchlist() -> Vec<String> {
         vec!["sz000559".to_string(), "sh600879".to_string()]
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("stock_app_watchlist_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn empty_watchlist_roundtrips_and_is_not_replaced_by_default() {
+        let dir = temp_dir("empty");
+        let p = dir.join("watchlist.json");
+        save_watchlist_to(&p, &[]).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "[]");
+        assert!(load_watchlist_from(&p).is_empty());
+        // 损坏文件仍回落默认
+        std::fs::write(&p, "not json").unwrap();
+        assert_eq!(load_watchlist_from(&p), default_watchlist());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_settings_rolls_back_config_when_watchlist_write_fails() {
+        let dir = temp_dir("rollback");
+        let cfg_path = dir.join("config.json");
+        let wl_path = dir.join("watchlist.json");
+        // 让 watchlist 目标成为目录，强制第二步写失败
+        std::fs::create_dir_all(&wl_path).unwrap();
+        let original = AppConfig {
+            refresh_secs: 7,
+            ..AppConfig::default()
+        };
+        config::atomic_write(
+            &cfg_path,
+            serde_json::to_string(&original).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let updated = AppConfig {
+            refresh_secs: 30,
+            ..AppConfig::default()
+        };
+        assert!(persist_settings(&cfg_path, &wl_path, &updated, &[]).is_err());
+        let restored: AppConfig =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(restored.refresh_secs, 7, "第二步失败必须回滚 config");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_pos_from_rect_rounds_and_keeps_negative() {
+        let r = Rect::from_min_size(Pos2::new(100.4, -20.6), Vec2::new(300.0, 200.0));
+        assert_eq!(window_pos_from_rect(r), vec![100, -21]);
+    }
+
+    #[test]
+    fn dark_fetch_timeout_is_bounded() {
+        // 总超时必须 >=20s（给正常分页留余量）且 <=30s（慢接口不冻结刷新）。
+        assert!((20..=30).contains(&DARK_FETCH_TIMEOUT_SECS));
+    }
+
+    #[tokio::test]
+    async fn timeout_cancels_pending_dark_fetch() {
+        // 与独立暗盘线程同一原语：永不完成的 future 也必须被超时打断。
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_millis(20),
+            std::future::pending::<()>(),
+        )
+        .await;
+        assert!(outcome.is_err());
     }
 
     #[test]
@@ -1876,13 +2130,10 @@ mod settings_tests {
     // ── 第十九轮：主界面收起 / 恢复 ──
 
     #[test]
-    fn t24_restore_steps_unminimize_before_focus() {
-        // egui 文档：Focus 对 minimized / invisible 窗口无效，必须先取消
-        // 最小化；顺序反了「显示主界面」会静默失败。
-        assert_eq!(
-            restore_steps(),
-            &[RestoreStep::Unminimize, RestoreStep::Focus]
-        );
+    fn t24_restore_steps_show_before_focus() {
+        // egui 文档：Focus 对隐藏窗口无效，必须先 Visible(true) 再 Focus；
+        // 顺序反了「显示主界面」会静默失败。
+        assert_eq!(restore_steps(), &[RestoreStep::Show, RestoreStep::Focus]);
     }
 
     #[test]

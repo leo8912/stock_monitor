@@ -4,7 +4,7 @@
 //! 是**阶段 2 时点口径**，后续轮次已把字号 / 透明度 / 刷新频率 / 任务栏 6 项
 //! 真正接线到渲染（`app.rs` / `taskbar.rs`）。当前生效范围以
 //! `docs/DECISIONS_2026-11-11.md` §2 / §7 与设置界面标注为准：字体族、
-//! 开机启动、量化后台扫描、真实推送、系统托盘仍为「仅配置位」。
+//! 开机启动、量化后台扫描、真实推送仍为「仅配置位」；系统托盘（菜单 + Ctrl+Shift+S 热键）已实装，窗口位置恢复仍未交付。
 //!
 //! 配置文件位置：`%LOCALAPPDATA%/stock-app/config.json`，与 `watchlist.json`
 //! 同目录。文件缺失或损坏时静默回退默认值，不覆盖用户文件。
@@ -25,13 +25,17 @@
 //! | `taskbar_show_price` | `taskbar_show_price` | |
 //! | `taskbar_show_change` | `taskbar_show_change` | |
 //! | `taskbar_show_dark_flow` | `taskbar_show_dark_flow` | |
+//! | `taskbar_show_seal` | `taskbar_show_seal` | Rust 扩展，默认 true，控制任务栏封单列 |
 //! | —（Rust 扩展） | `breadth_secs` / `dark_secs` / `pinyin_db_path` | Python 真源无对应键 |
 //!
 //! `drag_sensitivity` 等 Python 其余键本轮**不迁移**。
 //! **目录差异**：Python `%LOCALAPPDATA%\stock_monitor`，Rust `%LOCALAPPDATA%\stock-app`
 //! （按裁决 Q5 不改路径）。
 
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -71,8 +75,9 @@ fn first_existing_pinyin_db(candidates: &[PathBuf]) -> PathBuf {
 /// 与 `ConfigManager._get_default_config()` 对应的默认值子集（阶段 2 扩展）。
 ///
 /// 注：设计 §4.5 的注释文字写「新增 12 字段」，但该节代码块与字段表**实际逐项列出
-/// 的只有 11 个**（4 既有 + 11 新增 = 15 个字段）。此处以明确的字段清单为准实现，
-/// `Default` 覆盖结构体全部 15 个字段、无一项遗漏；数字冲突已登记在交付说明中。
+/// 的只有 11 个**（4 既有 + 11 新增 = 15 个字段）；本轮再加 `taskbar_show_seal`
+/// 共 16 个字段。此处以明确的字段清单为准实现，`Default` 覆盖结构体全部 16 个字段、
+/// 无一项遗漏；数字冲突已登记在交付说明中。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)] // 【必须保留】旧 config.json 只有 4 个键时仍能 load
 pub struct AppConfig {
@@ -96,6 +101,8 @@ pub struct AppConfig {
     pub taskbar_show_price: bool,
     pub taskbar_show_change: bool,
     pub taskbar_show_dark_flow: bool,
+    /// 任务栏封单列开关（Rust 扩展；默认 true，用户明确要求显示）。
+    pub taskbar_show_seal: bool,
     pub pinyin_db_path: Option<String>,
     // ── 阶段 3 新增 8 个配置位（S3-05；Rust 新增，无可对拍基准）──
     pub close_export_enabled: bool,
@@ -123,6 +130,25 @@ pub struct AppConfig {
     pub daily_report_times: Vec<String>,
     /// 复盘触发窗口（分钟），对齐 `quant_worker.py:243` 默认 30。
     pub report_trigger_window_minutes: i64,
+    // ── 封单骤降提醒（9 个配置位，键名/默认值对齐 Python 版 seal_alert_*）──
+    /// 封单骤降提醒总开关
+    pub seal_alert_enabled: bool,
+    /// 评估窗口（秒）
+    pub seal_alert_window: u64,
+    /// 缩水比阈值 R（0.40 = 40%）
+    pub seal_alert_decay_ratio: f64,
+    /// 最小封单额（元），`S_peak × 现价` 低于此值不预警
+    pub seal_alert_min_seal_amount: f64,
+    /// 最小净撤离额（元）
+    pub seal_alert_min_net_outflow: f64,
+    /// 同一股票两次提醒之间的冷却时间（秒）
+    pub seal_alert_cooldown: u64,
+    /// 封板→开板时是否立即提醒（不受冷却限制）
+    pub seal_alert_open_board: bool,
+    /// 本次封板持续时间门槛（秒）
+    pub seal_alert_min_seal_duration: u64,
+    /// 采样间隔（秒），用于窗口缓冲容量
+    pub seal_alert_sample_interval: u64,
 }
 
 impl Default for AppConfig {
@@ -148,6 +174,8 @@ impl Default for AppConfig {
             // 让 Dark 列从未被 visible_columns() 加入，配好数据也看不到。
             // 与第九轮把 price / change 默认打开同理，此处为 Rust 侧有意差异。
             taskbar_show_dark_flow: true,
+            // 封单列默认开启；旧 config.json 缺键由 #[serde(default)] 补 true。
+            taskbar_show_seal: true,
             pinyin_db_path: None,
             // 阶段 3：两个保险默认 false；4 个 wecom_* 恒 None（不读取、不落盘凭据）
             close_export_enabled: false,
@@ -167,11 +195,36 @@ impl Default for AppConfig {
             quant_alert_merge_enabled: true,
             daily_report_times: vec!["11:35".to_string(), "15:05".to_string()],
             report_trigger_window_minutes: 30,
+            // 封单骤降提醒：中性默认方案（与 Python 版逐项对齐）
+            seal_alert_enabled: true,
+            seal_alert_window: 180,
+            seal_alert_decay_ratio: 0.40,
+            seal_alert_min_seal_amount: 10_000_000.0,
+            seal_alert_min_net_outflow: 3_000_000.0,
+            seal_alert_cooldown: 180,
+            seal_alert_open_board: true,
+            seal_alert_min_seal_duration: 180,
+            seal_alert_sample_interval: 5,
         }
     }
 }
 
 impl AppConfig {
+    /// 转换为 stock-core 的封单预警参数（配置 ↔ 纯逻辑的唯一桥接点）。
+    pub fn seal_alert_config(&self) -> stock_core::SealAlertConfig {
+        stock_core::SealAlertConfig {
+            enabled: self.seal_alert_enabled,
+            window: self.seal_alert_window as i64,
+            decay_ratio: self.seal_alert_decay_ratio,
+            min_seal_amount: self.seal_alert_min_seal_amount,
+            min_net_outflow: self.seal_alert_min_net_outflow,
+            cooldown: self.seal_alert_cooldown as i64,
+            open_board: self.seal_alert_open_board,
+            min_seal_duration: self.seal_alert_min_seal_duration as i64,
+            sample_interval: self.seal_alert_sample_interval as i64,
+        }
+    }
+
     /// 越界/非法值收敛到合法区间，避免坏配置把刷新循环打死。
     /// 既有 4 项规则**逐字不变**；新增项按设计 §4.5 字段表收敛。
     pub fn sanitize(&mut self) {
@@ -183,6 +236,8 @@ impl AppConfig {
         self.font_size = self.font_size.clamp(8, 32);
         self.taskbar_carousel_interval = self.taskbar_carousel_interval.clamp(1, 60);
         self.taskbar_per_page = self.taskbar_per_page.clamp(1, 20);
+        // taskbar_show_seal 为 bool，无越界取值；true 默认值由 Default / #[serde(default)]
+        // 保证，sanitize 无需收敛（旧配置缺键同样取 true）。
         if self.font_family.trim().is_empty() {
             self.font_family = "微软雅黑".to_string();
         }
@@ -244,6 +299,15 @@ impl AppConfig {
         self.quant_scan_interval = self.quant_scan_interval.clamp(30, 3600);
         self.quant_min_push_score = self.quant_min_push_score.clamp(-5, 5);
         self.quant_alert_score_threshold = self.quant_alert_score_threshold.clamp(0, 10);
+
+        // ── 封单骤降提醒：收敛到可解释区间，避免极端配置刷屏 / 永不触发 ──
+        self.seal_alert_window = self.seal_alert_window.clamp(30, 900);
+        self.seal_alert_decay_ratio = self.seal_alert_decay_ratio.clamp(0.10, 0.90);
+        self.seal_alert_min_seal_amount = self.seal_alert_min_seal_amount.clamp(0.0, 1e12);
+        self.seal_alert_min_net_outflow = self.seal_alert_min_net_outflow.clamp(0.0, 1e12);
+        self.seal_alert_cooldown = self.seal_alert_cooldown.clamp(0, 3600);
+        self.seal_alert_min_seal_duration = self.seal_alert_min_seal_duration.clamp(0, 900);
+        self.seal_alert_sample_interval = self.seal_alert_sample_interval.clamp(1, 60);
     }
 
     /// Q-D：`None`/空白 → `PathBuf::from("analysis_reports")`；否则 `PathBuf::from(trim)`。
@@ -287,9 +351,10 @@ pub fn config_path() -> PathBuf {
     data_dir().join("config.json")
 }
 
-/// 读取配置；文件不存在/损坏时回退默认值
-pub fn load() -> AppConfig {
-    let Ok(text) = std::fs::read_to_string(config_path()) else {
+/// 读取配置；文件不存在/损坏时回退默认值。
+/// 路径参数化供离线单测注入临时文件，生产入口仍是 load()。
+pub fn load_from(path: &Path) -> AppConfig {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return AppConfig::default();
     };
     let mut cfg: AppConfig = match serde_json::from_str(&text) {
@@ -303,12 +368,76 @@ pub fn load() -> AppConfig {
     cfg
 }
 
-pub fn save(cfg: &AppConfig) -> std::io::Result<()> {
-    let path = config_path();
+pub fn load() -> AppConfig {
+    load_from(&config_path())
+}
+
+/// 唯一后缀：同目录临时文件 / 备份文件不互相踩踏。
+fn write_suffix() -> String {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "{}-{}-{}",
+        std::process::id(),
+        nanos,
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// 同目录临时文件 + 原子 rename 写入。
+///
+/// Windows 上 rename 不能覆盖已存在文件：先把旧文件改名为同目录 .bak-*，
+/// 再 rename 临时文件到目标；任一步失败都回滚备份，绝不留下半截配置。
+/// 目标为目录时直接失败（不把目录改名），保证调用方能感知写入错误。
+pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(cfg)?)
+    let suffix = write_suffix();
+    let tmp = path.with_extension(format!("tmp-{suffix}"));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
+    if let Err(e) = file.write_all(data).and_then(|_| file.sync_all()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    drop(file);
+
+    // 只有目标是普通文件才先备份；目录 / 不存在都不备份。
+    let backup = if path.is_file() {
+        let bak = path.with_extension(format!("bak-{suffix}"));
+        match std::fs::rename(path, &bak) {
+            Ok(()) => Some(bak),
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e);
+            }
+        }
+    } else {
+        None
+    };
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        if let Some(bak) = &backup {
+            let _ = std::fs::rename(bak, path);
+        }
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Some(bak) = backup {
+        let _ = std::fs::remove_file(bak);
+    }
+    Ok(())
+}
+
+pub fn save(cfg: &AppConfig) -> io::Result<()> {
+    let text = serde_json::to_string_pretty(cfg)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    atomic_write(&config_path(), text.as_bytes())
 }
 
 /// 阶段 2 新增：`%LOCALAPPDATA%/stock-app/holidays.json`
@@ -327,6 +456,55 @@ mod tests {
     use super::*;
 
     // ── 既有 4 个单测：断言逐字不变 ──
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("stock_app_atomic_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn atomic_write_overwrites_and_leaves_no_sidecar_files() {
+        let dir = temp_dir("overwrite");
+        let p = dir.join("config.json");
+        atomic_write(&p, b"old").unwrap();
+        atomic_write(&p, b"new").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(leftovers, vec!["config.json".to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn atomic_write_fails_without_damaging_target_directory() {
+        let dir = temp_dir("bad_target");
+        let target = dir.join("config.json");
+        std::fs::create_dir_all(&target).unwrap();
+        assert!(atomic_write(&target, b"x").is_err());
+        assert!(target.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupted_config_falls_back_to_defaults() {
+        let dir = temp_dir("corrupt");
+        let p = dir.join("config.json");
+        std::fs::write(&p, "{ this is not json").unwrap();
+        let c = load_from(&p);
+        let d = AppConfig::default();
+        assert_eq!(c.refresh_secs, d.refresh_secs);
+        assert_eq!(c.transparency, d.transparency);
+        // 合法文件仍正常读取
+        std::fs::write(&p, r#"{"refresh_secs":42}"#).unwrap();
+        assert_eq!(load_from(&p).refresh_secs, 42);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn defaults_match_python_semantics() {
@@ -395,6 +573,8 @@ mod tests {
         assert!(c.taskbar_show_change);
         // 第十二轮：默认开启暗盘列（用户实机反馈「任务栏不显示暗盘资金」）
         assert!(c.taskbar_show_dark_flow);
+        // 封单列默认开启（用户明确要求任务栏显示封单）
+        assert!(c.taskbar_show_seal);
         assert_eq!(c.pinyin_db_path, None);
     }
 
@@ -460,6 +640,7 @@ mod tests {
         assert_eq!(c.taskbar_show_price, d.taskbar_show_price);
         assert_eq!(c.taskbar_show_change, d.taskbar_show_change);
         assert_eq!(c.taskbar_show_dark_flow, d.taskbar_show_dark_flow);
+        assert_eq!(c.taskbar_show_seal, d.taskbar_show_seal);
         assert_eq!(c.pinyin_db_path, d.pinyin_db_path);
     }
 
@@ -687,8 +868,8 @@ mod tests {
         ] {
             assert!(value[key].is_null(), "默认配置 {key} 必须为 null");
         }
-        // save() 会写出全部 31 个字段（X3：阶段 4 追加 8 个 quant_* 配置位，23 → 31）
-        assert_eq!(value.as_object().map(|m| m.len()), Some(31));
+        // save() 会写出全部 41 个字段（阶段 4 后 32 + 封单骤降提醒 9）
+        assert_eq!(value.as_object().map(|m| m.len()), Some(41));
     }
 
     // ── 阶段 4 新增单测（S4-06，8 个）──
@@ -808,7 +989,7 @@ mod tests {
     }
 
     #[test]
-    fn serde_roundtrip_31_fields() {
+    fn serde_roundtrip_36_fields() {
         let c = AppConfig {
             quant_enabled: true,
             quant_scan_interval: 600,
@@ -822,7 +1003,10 @@ mod tests {
         };
         let text = serde_json::to_string(&c).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(31));
+        // 封单骤降提醒 9 位加入后：36 + 5 = 41 键（阶段 4 后 32 + 9）。
+        // 注：36 键断言基于「32 + 4」，但实际是 32 + 9 = 41，与
+        // default_config_serializes_no_nonempty_credentials 的 41 断言一致。
+        assert_eq!(value.as_object().map(|m| m.len()), Some(41));
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), text);
         assert_eq!(back.daily_report_times, vec!["10:00", "14:30"]);
@@ -855,11 +1039,30 @@ mod tests {
     }
 
     #[test]
-    fn field_count_some_31() {
-        // X3：新增 8 字段后 AppConfig 共 31 字段，save() 写出 31 键。
+    fn taskbar_show_seal_defaults_true_and_roundtrips() {
+        let d = AppConfig::default();
+        assert!(d.taskbar_show_seal);
+        // 旧配置缺键 → serde(default) 补 true
+        let old: AppConfig = serde_json::from_str(r#"{"refresh_secs": 30}"#).unwrap();
+        assert!(old.taskbar_show_seal);
+        // 显式 false 可落盘并读回；sanitize 不改动 bool
+        let mut c = AppConfig {
+            taskbar_show_seal: false,
+            ..AppConfig::default()
+        };
+        let back: AppConfig = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert!(!back.taskbar_show_seal);
+        c.sanitize();
+        assert!(!c.taskbar_show_seal);
+    }
+
+    #[test]
+    fn field_count_some_41() {
+        // 阶段 4 后 32 字段 + 封单骤降提醒 9 = 41 字段，save() 写出 41 键。
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(31));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(41));
+        assert_eq!(value["taskbar_show_seal"], true);
         for key in [
             "quant_enabled",
             "quant_scan_interval",
@@ -872,5 +1075,71 @@ mod tests {
         ] {
             assert!(value.get(key).is_some(), "缺少阶段 4 配置位 {key}");
         }
+    }
+
+    // ── 封单骤降提醒配置位 ──
+
+    #[test]
+    fn seal_alert_defaults() {
+        let c = AppConfig::default();
+        assert!(c.seal_alert_enabled);
+        assert_eq!(c.seal_alert_window, 180);
+        assert!((c.seal_alert_decay_ratio - 0.40).abs() < 1e-9);
+        assert_eq!(c.seal_alert_min_seal_amount, 10_000_000.0);
+        assert_eq!(c.seal_alert_min_net_outflow, 3_000_000.0);
+        assert_eq!(c.seal_alert_cooldown, 180);
+        assert!(c.seal_alert_open_board);
+        assert_eq!(c.seal_alert_min_seal_duration, 180);
+        assert_eq!(c.seal_alert_sample_interval, 5);
+        // 桥接到 stock-core 后逐项一致
+        let sc = c.seal_alert_config();
+        assert_eq!(sc.window, 180);
+        assert!((sc.decay_ratio - 0.40).abs() < 1e-9);
+        assert_eq!(sc.min_net_outflow, 3_000_000.0);
+    }
+
+    #[test]
+    fn seal_alert_sanitize_clamps_and_old_json_loads() {
+        let mut c = AppConfig {
+            seal_alert_window: 0,
+            seal_alert_decay_ratio: 0.0,
+            seal_alert_min_seal_amount: -1.0,
+            seal_alert_min_net_outflow: -1.0,
+            seal_alert_cooldown: u64::MAX,
+            seal_alert_min_seal_duration: u64::MAX,
+            seal_alert_sample_interval: 0,
+            ..AppConfig::default()
+        };
+        c.sanitize();
+        assert_eq!(c.seal_alert_window, 30);
+        assert!((c.seal_alert_decay_ratio - 0.10).abs() < 1e-9);
+        assert_eq!(c.seal_alert_min_seal_amount, 0.0);
+        assert_eq!(c.seal_alert_min_net_outflow, 0.0);
+        assert_eq!(c.seal_alert_cooldown, 3600);
+        assert_eq!(c.seal_alert_min_seal_duration, 900);
+        assert_eq!(c.seal_alert_sample_interval, 1);
+
+        let mut d = AppConfig {
+            seal_alert_window: u64::MAX,
+            seal_alert_decay_ratio: 2.0,
+            seal_alert_min_seal_amount: 1e18,
+            seal_alert_min_net_outflow: 1e18,
+            ..AppConfig::default()
+        };
+        d.sanitize();
+        assert_eq!(d.seal_alert_window, 900);
+        assert!((d.seal_alert_decay_ratio - 0.90).abs() < 1e-9);
+        assert_eq!(d.seal_alert_min_seal_amount, 1e12);
+        assert_eq!(d.seal_alert_min_net_outflow, 1e12);
+
+        // 旧配置（缺 9 个新键 / 含已废弃 4 键）仍可反序列化并取默认值
+        let old: AppConfig = serde_json::from_str(
+            r#"{"refresh_secs":12,"seal_alert_drop_pct":50,"seal_alert_min_drop":1000,"seal_alert_cooldown_secs":300}"#,
+        )
+        .unwrap();
+        let def = AppConfig::default();
+        assert_eq!(old.seal_alert_enabled, def.seal_alert_enabled);
+        assert_eq!(old.seal_alert_window, def.seal_alert_window);
+        assert!((old.seal_alert_decay_ratio - def.seal_alert_decay_ratio).abs() < 1e-9);
     }
 }

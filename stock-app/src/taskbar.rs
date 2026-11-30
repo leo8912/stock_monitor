@@ -15,8 +15,9 @@
 //!
 //! Win32 全部手写 FFI，零新依赖。
 //!
-//! 本轮接线：`config.json` 的 6 个 `taskbar_*` 配置位通过 [`configure`] 下发到
+//! 本轮接线：`config.json` 的 7 个 `taskbar_*` 配置位通过 [`configure`] 下发到
 //! [`BAR_CONFIG`]，优先级为「环境变量显式设置 > configure 的值 > 旧默认值」。
+//! 其中 `taskbar_show_seal` 默认 true，控制「封单」列（位于涨跌幅与暗盘之间）。
 //! **重要决策**：`taskbar::enabled()` 的语义（`STOCK_APP_TASKBAR=0` 关闭、未设置时
 //! 默认开启视口）零改动；绝不拿 `taskbar_quote_enabled`（第九轮起默认 true）去替换
 //! `enabled()`，否则会造成 GUI 默认不再显示行情条的回退。`quote_enabled` 只管
@@ -30,12 +31,12 @@
 //!
 //! 口径订正：本文件原本是 4 个 env（`STOCK_APP_TASKBAR` / `BAR_PER_PAGE` /
 //! `BAR_CAROUSEL_SECS` / `BAR_DARK`）+ 3 个 getter（`per_page` / `carousel_secs` /
-//! `show_dark`）；「6」指 config.json 的 6 个 `taskbar_*` 字段，不是 env 数。
-//! 6 项全部有真实渲染效果：`per_page` / `carousel_secs` 影响分页与轮播；
-//! `quote_enabled` 与 3 个 `show_*` 经 `visible_columns()` 决定
+//! `show_dark`）；「7」指 config.json 的 7 个 `taskbar_*` 字段，不是 env 数。
+//! 7 项全部有真实渲染效果：`per_page` / `carousel_secs` 影响分页与轮播；
+//! `quote_enabled` 与 4 个 `show_*`（含 `show_seal`）经 `visible_columns()` 决定
 //! `column_widths()`（列数联动）与 `paint_rows()` 实际输出的列，勾选无效即属虚报。
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -50,7 +51,7 @@ use crate::settings_logic;
 
 pub const VIEWPORT_TITLE: &str = "stock-app-taskbar";
 
-/// 任务栏行情条的 6 个可下发配置位。默认值与 `AppConfig::default()` 逐项对齐，
+/// 任务栏行情条的 7 个可下发配置位。默认值与 `AppConfig::default()` 逐项对齐，
 /// 保证「未调用 configure」时与既有 env-only 行为零回退。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BarConfig {
@@ -60,6 +61,8 @@ pub struct BarConfig {
     pub show_price: bool,
     pub show_change: bool,
     pub show_dark: bool,
+    /// 封单列；默认 true（用户明确要求任务栏显示封单）。
+    pub show_seal: bool,
 }
 
 impl Default for BarConfig {
@@ -74,12 +77,14 @@ impl Default for BarConfig {
             show_change: true,
             // 第十二轮：与 AppConfig::default() 同步，默认显示暗盘列。
             show_dark: true,
+            // 封单列默认开启（用户明确要求显示），与 AppConfig::default() 一致。
+            show_seal: true,
         }
     }
 }
 
 impl BarConfig {
-    /// 从 AppConfig 映射 6 个 `taskbar_*` 字段（唯一映射点，避免散落）。
+    /// 从 AppConfig 映射 7 个 `taskbar_*` 字段（唯一映射点，避免散落）。
     pub fn from_app_config(cfg: &AppConfig) -> Self {
         Self {
             per_page: cfg.taskbar_per_page as usize,
@@ -88,6 +93,7 @@ impl BarConfig {
             show_price: cfg.taskbar_show_price,
             show_change: cfg.taskbar_show_change,
             show_dark: cfg.taskbar_show_dark_flow,
+            show_seal: cfg.taskbar_show_seal,
         }
     }
 }
@@ -96,7 +102,7 @@ impl BarConfig {
 /// set 一次，而设置窗口点「确定」时需要在运行时**热更新**这 6 项。
 static BAR_CONFIG: OnceLock<Mutex<BarConfig>> = OnceLock::new();
 
-/// 下发 6 个 `taskbar_*` 配置位。`StockApp::new()` 与设置窗口「确定」时调用。
+/// 下发 7 个 `taskbar_*` 配置位。`StockApp::new()` 与设置窗口「确定」时调用。
 pub fn configure(cfg: &AppConfig) {
     let next = BarConfig::from_app_config(cfg);
     let lock = BAR_CONFIG.get_or_init(|| Mutex::new(BarConfig::default()));
@@ -193,7 +199,11 @@ pub(crate) fn builder() -> egui::ViewportBuilder {
         // 因此无需 resizable=true 也能持续校正几何。
         .with_resizable(false)
         .with_taskbar(false) // 不出现在任务栏/Alt-Tab（WS_EX_TOOLWINDOW）
-        .with_active(false); // 不抢焦点（WS_EX_NOACTIVATE）
+        // 【第二十五轮修复】去掉 WS_EX_NOACTIVATE：NOACTIVATE 窗口无法可靠成为
+        // 前台，右键 egui context_menu 与左键 clicked() 都会丢事件（用户实机反馈）。
+        // 权衡：只在用户主动点击行情条时激活，轮播 / 刷新 / 协调线程几何调整
+        // 全部带 SWP_NOACTIVATE，不会无端抢主窗口焦点。
+        .with_active(true);
     if let Some(pos) = initial_position() {
         b = b.with_position(pos);
     }
@@ -207,18 +217,23 @@ struct BarRow {
     name: String,
     price: String,
     change: String,
+    /// 封单文本（trim 后）；非封板为空串，显示时回落 "--"。
+    seal: String,
     dark: Option<String>,
     color: Color32,
+    /// 封单颜色：涨封用现价色、跌封用绿、无封板用灰（对齐主窗口 app.rs）。
+    seal_color: Color32,
     dark_color: Color32,
 }
 
 /// 行情条列。`quote_enabled=false` 时只保留 Name；
-/// 为 true 时再按 3 个 show_* 开关决定附加列。
+/// 为 true 时再按 4 个 show_* 开关（含 show_seal）决定附加列。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BarColumn {
     Name,
     Price,
     Change,
+    Seal,
     Dark,
 }
 
@@ -231,6 +246,9 @@ fn visible_columns(cfg: &BarConfig) -> Vec<BarColumn> {
         if cfg.show_change {
             cols.push(BarColumn::Change);
         }
+        if cfg.show_seal {
+            cols.push(BarColumn::Seal);
+        }
         if cfg.show_dark {
             cols.push(BarColumn::Dark);
         }
@@ -238,13 +256,21 @@ fn visible_columns(cfg: &BarConfig) -> Vec<BarColumn> {
     cols
 }
 
-/// 按列集合取一行文本；暗盘无数据时该列显示 "--"（宽量测与绘制共用）。
+/// 按列集合取一行文本；暗盘 / 封单无数据时该列显示 "--"（宽量测与绘制共用）。
 fn column_texts(row: &BarRow, cols: &[BarColumn]) -> Vec<String> {
     cols.iter()
         .map(|c| match c {
             BarColumn::Name => row.name.clone(),
             BarColumn::Price => row.price.clone(),
             BarColumn::Change => row.change.clone(),
+            // 非封板时 seal_text 为空串，与暗盘列一致回落到 "--"。
+            BarColumn::Seal => {
+                if row.seal.is_empty() {
+                    "--".to_string()
+                } else {
+                    row.seal.clone()
+                }
+            }
             BarColumn::Dark => row.dark.clone().unwrap_or_else(|| "--".to_string()),
         })
         .collect()
@@ -275,9 +301,17 @@ impl From<&model::Row> for BarRow {
             name: r.name_text.trim().to_string(),
             price: r.price_text.trim().to_string(),
             change: r.change_text.trim().to_string(),
+            // 封单文本 trim 后保留原样；空串由 column_texts()/paint_rows() 回落 "--"。
+            seal: r.seal_text.trim().to_string(),
             // 是否显示暗盘列由 visible_columns() 统一决定；这里只保留原始文本。
             dark: (r.dark_text.trim() != "--").then(|| r.dark_text.trim().to_string()),
             color: hex(r.color_hex),
+            // 与主窗口 app.rs:1251-1260 同口径：涨封现价色 / 跌封绿 / 无封板灰。
+            seal_color: match r.seal_kind {
+                Some(stock_core::SealKind::Up) => hex(r.color_hex),
+                Some(stock_core::SealKind::Down) => hex("#27ae60"),
+                None => hex("#888888"),
+            },
             dark_color: hex(r.dark_color),
         }
     }
@@ -292,6 +326,17 @@ const NEUTRAL: Color32 = Color32::from_rgb(136, 136, 136);
 
 fn row_font() -> FontId {
     FontId::new(FONT_SIZE, FontFamily::Name("cjk_bold".into()))
+}
+
+/// 配置 / 行情条数变化后 `pages` 可能变小，越界的 `state.page` 会让
+/// `skip(page * per_page)` 落到末尾之外、显示空页（"行情加载中…"）。
+/// 纯函数：返回收敛后的页码与是否需要重置轮播计时，便于离线断言。
+fn converge_page(page: usize, pages: usize) -> (usize, bool) {
+    if page >= pages {
+        (0, true)
+    } else {
+        (page, false)
+    }
 }
 
 /// 行情条渲染，由 app.rs 的主 ui 通过 show_viewport_immediate 驱动。
@@ -316,6 +361,15 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
     let per_page = per_page();
     let pages = all.len().div_ceil(per_page).max(1);
 
+    // 配置 / 数据变化使 pages 变小时，当前页可能越界：收敛回 0 并从现在
+    // 重新计时，避免空页（"行情加载中…"）一直显示到下一次轮播。
+    let (page, reset_page) = converge_page(state.page, pages);
+    if reset_page {
+        state.page = page;
+        state.last_flip = Some(Instant::now());
+        state.prev = None;
+    }
+
     // 轮播翻页：先把当前页快照成过渡帧，再翻页（含 outcubic 滑动+淡入动画）
     let due = state
         .last_flip
@@ -333,6 +387,9 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
         });
         state.page = (state.page + 1) % pages;
         state.last_flip = Some(Instant::now());
+        // 触发翻页动画首帧：任务栏窗口静止时 egui 默认不重绘，
+        // 不主动请求会让 220ms 动画卡在第一帧（半透明 / 半位移文字）。
+        ui.ctx().request_repaint();
     }
 
     let page_rows: Vec<BarRow> = all
@@ -341,6 +398,44 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
         .take(per_page)
         .map(BarRow::from)
         .collect();
+
+    // 【第二十五轮修复】交互注册必须早于空页 return：行情加载中只画提示文字，
+    // 旧实现在这里直接 return，导致右键菜单与翻页在加载期完全不注册。
+    let resp = ui.interact(rect, ui.scope_id(), Sense::click());
+    // 左键翻页双保险：协调线程消息钩子捕获的 WM_LBUTTONUP 原子位 + egui 原生
+    // clicked()。OR 合并天然去重：同一次点击两路都置位也只翻一页。
+    let bit_click = take_bar_click();
+    if should_flip_page(bit_click, resp.clicked()) {
+        state.next_page(pages);
+    }
+    // 右键时主动 Focus：已去掉 NOACTIVATE，再兜一层确保菜单在前景窗口交互。
+    if ui.input(|i| i.pointer.secondary_clicked()) {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+    let wheel = ui.input(|i| i.smooth_scroll_delta.y);
+    if wheel < -1.0 {
+        state.next_page(pages);
+    } else if wheel > 1.0 {
+        state.prev_page(pages);
+    }
+    resp.context_menu(|ui| {
+        if ui.button("显示主界面").clicked() {
+            // 只置请求位，由主窗口统一下发 Minimized(false) / Focus。
+            // 不在这里直接发视口命令，恢复路径就只有一个真源。
+            SHOW_MAIN.store(true, Ordering::Relaxed);
+            ui.close();
+        }
+        if ui.button("设置").clicked() {
+            SETTINGS.store(true, Ordering::Relaxed);
+            send_to_main(egui::ViewportCommand::Focus);
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("退出").clicked() {
+            send_to_main(egui::ViewportCommand::Close);
+            ui.close();
+        }
+    });
 
     if page_rows.is_empty() {
         painter.text(
@@ -390,41 +485,14 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
                 1.0 - eased,
             );
             state.prev = Some(prev);
+            // 动画未结束：持续请求下一帧，直到 220ms 走完，
+            // 避免文字停在半透明 / 半位移的中间态造成卡顿错觉。
+            ui.ctx().request_repaint();
         }
         _ => paint_rows(
             &painter, &rect, &col_w, &col_right, &cols, &page_rows, 0.0, 1.0,
         ),
     }
-
-    // 交互：左键/滚轮翻页，右键菜单（同 Python wheelEvent/mousePressEvent）
-    let resp = ui.interact(rect, ui.scope_id(), Sense::click());
-    if resp.clicked() {
-        state.next_page(pages);
-    }
-    let wheel = ui.input(|i| i.smooth_scroll_delta.y);
-    if wheel < -1.0 {
-        state.next_page(pages);
-    } else if wheel > 1.0 {
-        state.prev_page(pages);
-    }
-    resp.context_menu(|ui| {
-        if ui.button("显示主界面").clicked() {
-            // 只置请求位，由主窗口统一下发 Minimized(false) / Focus。
-            // 不在这里直接发视口命令，恢复路径就只有一个真源。
-            SHOW_MAIN.store(true, Ordering::Relaxed);
-            ui.close();
-        }
-        if ui.button("设置").clicked() {
-            SETTINGS.store(true, Ordering::Relaxed);
-            send_to_main(egui::ViewportCommand::Focus);
-            ui.close();
-        }
-        ui.separator();
-        if ui.button("退出").clicked() {
-            send_to_main(egui::ViewportCommand::Close);
-            ui.close();
-        }
-    });
 }
 
 const ANIM_MS: Duration = Duration::from_millis(220);
@@ -486,7 +554,7 @@ fn paint_market_strip(painter: &egui::Painter, rect: Rect, b: Breadth) {
     }
 }
 
-/// 列宽向量长度恒等于 `cols.len()`：`quote_enabled=false` 时为 1，4 列全开时为 4。
+/// 列宽向量长度恒等于 `cols.len()`：`quote_enabled=false` 时为 1，5 列全开时为 5。
 /// `column_texts()` 与 `col_right_edges()` 同长度，`paint_rows()` 的索引因此不越界。
 fn column_widths(painter: &egui::Painter, rows: &[BarRow], cols: &[BarColumn]) -> Vec<f32> {
     let font = row_font();
@@ -540,7 +608,7 @@ fn paint_rows(
     opacity: f32,
 ) {
     // 【自查 3】col_w / col_right 长度恒等于 cols.len()：1 列时 ci 恒为 0，
-    // 4 列时 ci 取 0..=3，均不越界；名称列左对齐起点 col_right[0]-col_w[0]
+    // 5 列时 ci 取 0..=4，均不越界；名称列左对齐起点 col_right[0]-col_w[0]
     // 在两种极端下都等于 rect.left()+EDGE_PAD，列宽按 cols 逐项求和，右侧
     // 剩余留白符合「只显示名称 / 显示全部列」语义。h_gradient 只用于顶部 2px
     // 涨跌条（paint_market_strip），与 cols 完全无关。
@@ -560,6 +628,14 @@ fn paint_rows(
                 BarColumn::Name => (r.name.as_str(), r.color),
                 BarColumn::Price => (r.price.as_str(), r.color),
                 BarColumn::Change => (r.change.as_str(), r.color),
+                BarColumn::Seal => (
+                    if r.seal.is_empty() {
+                        "--"
+                    } else {
+                        r.seal.as_str()
+                    },
+                    r.seal_color,
+                ),
                 BarColumn::Dark => (r.dark.as_deref().unwrap_or("--"), r.dark_color),
             };
             let (x, align) = if ci == 0 {
@@ -591,6 +667,12 @@ static BAR_LOGICAL: AtomicU64 = AtomicU64::new(0);
 static SETTINGS: AtomicBool = AtomicBool::new(false);
 /// 主窗口「显示主界面」请求（行情条右键菜单）
 static SHOW_MAIN: AtomicBool = AtomicBool::new(false);
+/// 【第二十五轮】左键单击翻页请求：主线程 WH_GETMESSAGE 钩子捕获行情条窗口的
+/// WM_LBUTTONUP 后置位，egui 帧首消费，保证单击必翻页（不依赖 NOACTIVATE 窗口
+/// 能否可靠把 clicked() 送进 egui）。
+static BAR_CLICK: AtomicBool = AtomicBool::new(false);
+/// 主线程消息钩子 HHOOK（0 = 未安装）
+static BAR_HOOK: AtomicIsize = AtomicIsize::new(0);
 /// egui Context（供回调读 DPR / 请求重绘 / 转发命令）
 static EGUI_CTX: OnceLock<Mutex<Option<egui::Context>>> = OnceLock::new();
 
@@ -602,6 +684,17 @@ pub fn take_settings_request() -> bool {
 /// 主窗口每帧轮询一次：行情条是否点了「显示主界面」
 pub fn take_show_main_request() -> bool {
     SHOW_MAIN.swap(false, Ordering::Relaxed)
+}
+
+/// 取走一次「左键单击翻页」请求。一次性 swap，避免同一次点击在相邻帧重复翻页。
+pub fn take_bar_click() -> bool {
+    BAR_CLICK.swap(false, Ordering::Relaxed)
+}
+
+/// egui clicked() 与 WM_LBUTTONUP 原子位同指一次点击：OR 合并天然去重，
+/// 抽成纯函数便于离线锁定「一次点击至多翻一页」。
+fn should_flip_page(bit_click: bool, egui_clicked: bool) -> bool {
+    bit_click || egui_clicked
 }
 
 fn push_size_to_coordinator(w: f32, h: f32) {
@@ -628,12 +721,20 @@ fn egui_ctx() -> Option<egui::Context> {
 
 /// 启动协调线程（在 app 创建时调用一次）
 pub fn spawn_coordinator(ctx: egui::Context) {
+    // 行情条 HWND 由主线程 winit 创建，其鼠标消息只在主线程消息泵里投递。
+    // 钩子绑定主线程；跨线程 SetWindowLongPtr(GWLP_WNDPROC) 会被系统拒绝。
+    let main_thread_id = unsafe { GetCurrentThreadId() };
     std::thread::Builder::new()
         .name("taskbar-coordinator".into())
         .spawn(move || {
             if let Ok(mut g) = EGUI_CTX.get_or_init(|| Mutex::new(None)).lock() {
                 *g = Some(ctx);
             }
+            // 失败静默降级：egui 原生 clicked() 路径依旧可用，钩子只是可靠性兜底。
+            let hook = unsafe {
+                SetWindowsHookExW(WH_GETMESSAGE, bar_get_message_hook, 0, main_thread_id)
+            };
+            BAR_HOOK.store(hook, Ordering::Relaxed);
             run_message_loop();
         })
         .expect("spawn taskbar coordinator");
@@ -641,6 +742,35 @@ pub fn spawn_coordinator(ctx: egui::Context) {
 
 // Win32 FFI 声明层已抽到 `win32.rs`（零行为改动）；这里沿用其类型 / 常量 / extern。
 use crate::win32::*;
+
+// ── 【第二十五轮】主线程消息钩子：WM_LBUTTONUP 翻页兜底 ──────
+// 协调线程只拥有托盘隐藏窗口；行情条 HWND 由主线程 winit 创建，鼠标消息只在
+// 主线程消息泵投递。跨线程 SetWindowLongPtr(GWLP_WNDPROC) 会被系统拒绝，故用
+// 线程专用 WH_GETMESSAGE 钩子只读截获，不替换 / 不打断 winit 的消息链。
+const WH_GETMESSAGE: i32 = 3;
+
+extern "system" {
+    fn SetWindowsHookExW(
+        id_hook: i32,
+        lpfn: unsafe extern "system" fn(i32, usize, isize) -> isize,
+        hmod: isize,
+        dw_thread_id: u32,
+    ) -> isize;
+    fn CallNextHookEx(hhook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// 只读截获：仅当消息来自行情条 HWND 且为 WM_LBUTTONUP 时置位翻页请求；
+/// 其余消息原样 CallNextHookEx 透传，winit 输入状态机零改动。
+unsafe extern "system" fn bar_get_message_hook(code: i32, wparam: usize, lparam: isize) -> isize {
+    if code >= 0 {
+        let msg = &*(lparam as *const Msg);
+        if msg.message == WM_LBUTTONUP && msg.hwnd != 0 && msg.hwnd == find_bar_window() {
+            BAR_CLICK.store(true, Ordering::Relaxed);
+        }
+    }
+    CallNextHookEx(BAR_HOOK.load(Ordering::Relaxed), code, wparam, lparam)
+}
 
 /// 通知区（TrayNotifyWnd）左侧的行栏矩形（物理像素，同 Python `_reposition` 的 overlay 分支）
 fn compute_bar_rect(w_phys: i32, h_phys: i32) -> Option<(i32, i32, i32, i32)> {
@@ -677,8 +807,22 @@ fn window_rect(hwnd: Hwnd) -> Option<(i32, i32, i32, i32)> {
     Some((r.left, r.top, r.right, r.bottom))
 }
 
+/// 按标题找行情条 HWND，并逐个用 PID 排除同名外部窗口（另一实例 / Python 版）。
+/// FindWindowW 只返回第一个匹配项，故用 FindWindowExW 继续向后枚举直到 PID 匹配。
 fn find_bar_window() -> Hwnd {
-    unsafe { FindWindowW(std::ptr::null(), wide(VIEWPORT_TITLE).as_ptr()) }
+    let title = wide(VIEWPORT_TITLE);
+    unsafe {
+        let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        while hwnd != 0 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == GetCurrentProcessId() {
+                return hwnd;
+            }
+            hwnd = FindWindowExW(0, hwnd, std::ptr::null(), title.as_ptr());
+        }
+        0
+    }
 }
 
 /// 剥掉 OS 层残留的 1px 边框样式并关闭 DWM 非客户区渲染。
@@ -867,7 +1011,7 @@ unsafe extern "system" fn tray_wndproc(
                             SetForegroundWindow(hwnd);
                             let cmd = TrackPopupMenu(
                                 menu,
-                                TPM_RIGHTBUTTON,
+                                TPM_RIGHTBUTTON | TPM_RETURNCMD,
                                 p.x,
                                 p.y,
                                 0,
@@ -905,6 +1049,26 @@ unsafe extern "system" fn tray_wndproc(
         WM_DESTROY => 0,
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
+}
+
+/// 从 exe 同目录 `resources/app_icon.ico` 加载自定义托盘图标。
+/// 缺失 / 损坏时返回 None，调用方回退系统默认图标（headless 亦安全）。
+fn load_tray_icon() -> Option<isize> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    let res = dir.join("resources").join("app_icon.ico");
+    let side = dir.join("app_icon.ico");
+    // 优先 exe 同目录 resources/，其次 exe 同目录。
+    for candidate in [res, side] {
+        let s = candidate.to_str()?;
+        let w = wide(s);
+        // IMAGE_ICON=1, LR_LOADFROMFILE=0x10，宽高 0 用图标原始尺寸。
+        let h = unsafe { LoadImageW(0, w.as_ptr(), 1, 0, 0, 0x10) };
+        if h != 0 {
+            return Some(h);
+        }
+    }
+    None
 }
 
 /// 在协调线程上安装托盘图标与全局热键。失败静默降级（headless / 老系统）。
@@ -950,7 +1114,9 @@ unsafe fn install_tray_and_hotkey() -> Option<Hwnd> {
     // Ctrl+Shift+S；若被其它程序占用则仅托盘可用，不阻断启动。
     RegisterHotKey(hwnd, HOTKEY_ID, MOD_CONTROL | MOD_SHIFT, VK_S);
 
-    let icon = LoadIconW(0, IDI_APPLICATION as *const u16);
+    // 自定义托盘图标：exe 同目录 resources/app_icon.ico；缺失或损坏时回退系统默认。
+    let icon =
+        load_tray_icon().unwrap_or_else(|| unsafe { LoadIconW(0, IDI_APPLICATION as *const u16) });
     let tip = wide("A股行情监控");
     let mut data = NotifyIconDataW {
         cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
@@ -1014,6 +1180,49 @@ fn run_message_loop() {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+/// 用现有托盘图标弹出封单骤减提醒（NIM_MODIFY + NIF_INFO）。
+/// 纯 Win32 消息，零新依赖；托盘窗口缺失时静默返回，不影响行情刷新。
+pub(crate) fn show_seal_alert(title: &str, body: &str) {
+    unsafe {
+        let class = wide(TRAY_CLASS);
+        let name = wide(TRAY_CLASS);
+        let hwnd = FindWindowW(class.as_ptr(), name.as_ptr());
+        if hwnd == 0 {
+            return;
+        }
+        let icon = load_tray_icon().unwrap_or_else(|| LoadIconW(0, IDI_APPLICATION as *const u16));
+        let mut data = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            hwnd,
+            u_id: 0,
+            u_flags: NIF_MESSAGE | NIF_ICON | NIF_INFO,
+            u_callback_message: TRAY_CALLBACK,
+            h_icon: icon,
+            sz_tip: [0; 128],
+            dw_state: 0,
+            dw_state_mask: 0,
+            sz_info: [0; 256],
+            u_version: 0,
+            sz_info_title: [0; 64],
+            dw_info_flags: NIIF_WARNING,
+            guid_item: Guid {
+                data1: 0,
+                data2: 0,
+                data3: 0,
+                data4: [0; 8],
+            },
+            h_balloon_icon: 0,
+        };
+        let info = wide(body);
+        let n = info.len().saturating_sub(1).min(data.sz_info.len());
+        data.sz_info[..n].copy_from_slice(&info[..n]);
+        let tit = wide(title);
+        let m = tit.len().saturating_sub(1).min(data.sz_info_title.len());
+        data.sz_info_title[..m].copy_from_slice(&tit[..m]);
+        Shell_NotifyIconW(NIM_MODIFY, &data);
     }
 }
 
@@ -1102,6 +1311,19 @@ mod tests {
     }
 
     #[test]
+    fn converge_page_clamps_out_of_range_page() {
+        // 页数未变：保持当前页，不重置轮播
+        assert_eq!(converge_page(0, 3), (0, false));
+        assert_eq!(converge_page(2, 3), (2, false));
+        // pages 变小（per_page 增大 / 自选股减少）：越界页收敛回 0
+        assert_eq!(converge_page(3, 3), (0, true));
+        assert_eq!(converge_page(3, 2), (0, true));
+        assert_eq!(converge_page(9, 1), (0, true));
+        // 防御：pages=0 也收敛
+        assert_eq!(converge_page(5, 0), (0, true));
+    }
+
+    #[test]
     fn frame_style_bits_cover_winit_border_flags() {
         // winit 0.30.13 `to_window_styles()` 对**所有**窗口无条件带：
         //   style    = WS_CAPTION | WS_BORDER | WS_CLIPSIBLINGS | WS_SYSMENU
@@ -1148,12 +1370,16 @@ mod tests {
     #[test]
     fn bar_row_from_model_row_trims_decoration() {
         let r = model::Row {
+            code: "sz000559".into(),
             name_text: " 万向钱潮".into(),
             price_text: "13.12".into(),
             change_text: "-0.46% ".into(),
             color_hex: "#27ae60",
-            seal_text: String::new(),
+            seal_text: " 385k ".into(),
             seal_kind: None,
+            seal_volume: 0.0,
+            now: 13.12,
+            cum_vol: 0.0,
             dark_text: " -6014万 ".into(),
             dark_color: "#27ae60",
         };
@@ -1161,10 +1387,33 @@ mod tests {
         assert_eq!(b.name, "万向钱潮");
         assert_eq!(b.change, "-0.46%");
         assert_eq!(b.price, "13.12");
+        assert_eq!(b.seal, "385k");
+        assert_eq!(b.seal_color, hex("#888888"));
         assert_eq!(b.dark.as_deref(), Some("-6014万"));
     }
 
-    // ── 本轮新增：BarConfig 6 项接线 / env 优先 / 列开关 ──
+    #[test]
+    fn bar_row_seal_color_follows_seal_kind() {
+        let mut r = model::Row {
+            code: "sh600519".into(),
+            name_text: "测试".into(),
+            price_text: "10.00".into(),
+            change_text: "+10.00%".into(),
+            color_hex: "#f43146",
+            seal_text: "385k".into(),
+            seal_kind: Some(stock_core::SealKind::Up),
+            seal_volume: 0.0,
+            now: 10.0,
+            cum_vol: 0.0,
+            dark_text: " -- ".into(),
+            dark_color: "#888888",
+        };
+        assert_eq!(BarRow::from(&r).seal_color, hex("#f43146"));
+        r.seal_kind = Some(stock_core::SealKind::Down);
+        assert_eq!(BarRow::from(&r).seal_color, hex("#27ae60"));
+    }
+
+    // ── 本轮新增：BarConfig 7 项接线 / env 优先 / 列开关 ──
 
     #[test]
     fn bar_config_defaults_match_app_config_defaults() {
@@ -1178,10 +1427,11 @@ mod tests {
         assert_eq!(b.show_price, c.taskbar_show_price);
         assert_eq!(b.show_change, c.taskbar_show_change);
         assert_eq!(b.show_dark, c.taskbar_show_dark_flow);
+        assert_eq!(b.show_seal, c.taskbar_show_seal);
     }
 
     #[test]
-    fn bar_config_from_app_config_maps_six_fields() {
+    fn bar_config_from_app_config_maps_seven_fields() {
         let c = AppConfig {
             taskbar_quote_enabled: true,
             taskbar_per_page: 7,
@@ -1189,6 +1439,7 @@ mod tests {
             taskbar_show_price: false,
             taskbar_show_change: true,
             taskbar_show_dark_flow: true,
+            taskbar_show_seal: false,
             ..AppConfig::default()
         };
         let b = BarConfig::from_app_config(&c);
@@ -1198,6 +1449,7 @@ mod tests {
         assert!(!b.show_price);
         assert!(b.show_change);
         assert!(b.show_dark);
+        assert!(!b.show_seal);
     }
 
     #[test]
@@ -1229,29 +1481,37 @@ mod tests {
             show_price: true,
             show_change: true,
             show_dark: true,
+            show_seal: true,
             ..BarConfig::default()
         };
         assert_eq!(visible_columns(&c), vec![BarColumn::Name]);
     }
 
     #[test]
-    fn visible_columns_respects_three_toggles() {
+    fn visible_columns_respects_four_toggles() {
         let c1 = BarConfig {
             quote_enabled: true,
             show_price: true,
             show_change: false,
             show_dark: true,
+            show_seal: true,
             ..BarConfig::default()
         };
         assert_eq!(
             visible_columns(&c1),
-            vec![BarColumn::Name, BarColumn::Price, BarColumn::Dark]
+            vec![
+                BarColumn::Name,
+                BarColumn::Price,
+                BarColumn::Seal,
+                BarColumn::Dark
+            ]
         );
         let c2 = BarConfig {
             quote_enabled: true,
             show_price: false,
             show_change: true,
             show_dark: false,
+            show_seal: false,
             ..BarConfig::default()
         };
         assert_eq!(
@@ -1261,19 +1521,22 @@ mod tests {
     }
 
     #[test]
-    fn column_texts_falls_back_for_missing_dark() {
+    fn column_texts_falls_back_for_missing_dark_and_seal() {
         let r = BarRow {
             name: "贵州茅台".to_string(),
             price: "1800.50".to_string(),
             change: "+1.20%".to_string(),
+            seal: String::new(),
             dark: None,
             color: Color32::WHITE,
+            seal_color: Color32::WHITE,
             dark_color: Color32::WHITE,
         };
         let cols = vec![
             BarColumn::Name,
             BarColumn::Price,
             BarColumn::Change,
+            BarColumn::Seal,
             BarColumn::Dark,
         ];
         assert_eq!(
@@ -1282,6 +1545,7 @@ mod tests {
                 "贵州茅台".to_string(),
                 "1800.50".to_string(),
                 "+1.20%".to_string(),
+                "--".to_string(), // 非封板：seal 空串回落 "--"
                 "--".to_string(),
             ]
         );
@@ -1300,14 +1564,17 @@ mod tests {
         let base = BarConfig {
             quote_enabled: true,
             show_dark: false,
+            show_seal: false,
             ..BarConfig::default()
         };
         let r = BarRow {
             name: "贵州茅台".to_string(),
             price: "1800.50".to_string(),
             change: "+1.20%".to_string(),
+            seal: String::new(),
             dark: None,
             color: Color32::WHITE,
+            seal_color: Color32::WHITE,
             dark_color: Color32::WHITE,
         };
         let full = visible_columns(&base);
@@ -1348,8 +1615,8 @@ mod tests {
     }
 
     #[test]
-    fn all_six_config_bits_have_render_effect() {
-        // C-07/C-08：6 个 taskbar_* 全部落到可观测行为，且默认值锁定。
+    fn all_seven_config_bits_have_render_effect() {
+        // C-07/C-08：7 个 taskbar_* 全部落到可观测行为，且默认值锁定。
         let c = AppConfig {
             taskbar_per_page: 6,
             taskbar_carousel_interval: 9,
@@ -1357,6 +1624,7 @@ mod tests {
             taskbar_show_price: false,
             taskbar_show_change: true,
             taskbar_show_dark_flow: true,
+            taskbar_show_seal: true,
             ..AppConfig::default()
         };
         let b = BarConfig::from_app_config(&c);
@@ -1371,10 +1639,15 @@ mod tests {
             settings_logic::resolve_env_u64(Some("7"), b.carousel_secs, 5),
             7
         );
-        // ③ quote_enabled + ④⑤⑥ 三个 show_*：列集合真实变化
+        // ③ quote_enabled + ④⑤⑥⑦ 四个 show_*：列集合真实变化
         assert_eq!(
             visible_columns(&b),
-            vec![BarColumn::Name, BarColumn::Change, BarColumn::Dark]
+            vec![
+                BarColumn::Name,
+                BarColumn::Change,
+                BarColumn::Seal,
+                BarColumn::Dark
+            ]
         );
         assert!(settings_logic::resolve_env_bool(None, b.show_dark, false));
         assert!(!settings_logic::resolve_env_bool(
@@ -1387,8 +1660,8 @@ mod tests {
             ..b
         };
         assert_eq!(visible_columns(&off), vec![BarColumn::Name]);
-        // 6 项默认值锁定 3 / 5 / true / true / true / true
-        // （第九轮：quote_enabled 默认开启；第十二轮：show_dark 默认开启）
+        // 7 项默认值锁定 3 / 5 / true / true / true / true / true
+        // （第九轮：quote_enabled 默认开启；第十三轮：封单列默认开启）
         let d = BarConfig::default();
         assert_eq!(
             (
@@ -1397,35 +1670,39 @@ mod tests {
                 d.quote_enabled,
                 d.show_price,
                 d.show_change,
-                d.show_dark
+                d.show_dark,
+                d.show_seal
             ),
-            (3, 5, true, true, true, true)
+            (3, 5, true, true, true, true, true)
         );
     }
 
     #[test]
-    fn column_layout_is_safe_for_one_and_four_columns() {
-        // 【自查 3】cols 从 4 列变 1 列（quote_enabled=false）时，
+    fn column_layout_is_safe_for_one_and_five_columns() {
+        // cols 从 5 列变 1 列（quote_enabled=false）时，
         // column_widths() / col_right_edges() / paint_rows() 的索引与列宽求和
         // 全部按 cols.len() 联动，既无越界也无留白错位。
         let r = BarRow {
             name: "贵州茅台".to_string(),
             price: "1800.50".to_string(),
             change: "+1.20%".to_string(),
+            seal: "385k".to_string(),
             dark: Some("-6014万".to_string()),
             color: Color32::WHITE,
+            seal_color: Color32::WHITE,
             dark_color: Color32::WHITE,
         };
-        let four = vec![
+        let five = vec![
             BarColumn::Name,
             BarColumn::Price,
             BarColumn::Change,
+            BarColumn::Seal,
             BarColumn::Dark,
         ];
         let one = vec![BarColumn::Name];
         let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(220.0, 40.0));
 
-        for cols in [&four, &one] {
+        for cols in [&five, &one] {
             // column_texts() 长度 == cols.len() → column_widths() 的 w[i] 不越界
             assert_eq!(column_texts(&r, cols).len(), cols.len());
             // 模拟 column_widths() 产出（避免构造 egui::Painter）：长度 == cols.len()
@@ -1446,7 +1723,7 @@ mod tests {
             assert_eq!(col_w.len(), cols.len());
             assert_eq!(col_right.len(), cols.len());
         }
-        assert_eq!(four.len(), 4);
+        assert_eq!(five.len(), 5);
         assert_eq!(one.len(), 1);
         // 关闭总开关时确实只剩 1 列（第九轮起默认已开启，故显式构造）
         let off = BarConfig {
@@ -1454,16 +1731,46 @@ mod tests {
             ..BarConfig::default()
         };
         assert_eq!(visible_columns(&off), one);
-        // 默认开启时是 4 列：名称 / 价格 / 涨跌幅 / 暗盘（第十二轮）
+        // 默认开启时是 5 列：名称 / 价格 / 涨跌幅 / 封单 / 暗盘
         assert_eq!(
             visible_columns(&BarConfig::default()),
             vec![
                 BarColumn::Name,
                 BarColumn::Price,
                 BarColumn::Change,
+                BarColumn::Seal,
                 BarColumn::Dark
             ]
         );
+    }
+
+    #[test]
+    fn seal_column_toggle_and_nonempty_text() {
+        let r = BarRow {
+            name: "万向钱潮".to_string(),
+            price: "13.12".to_string(),
+            change: "-0.46%".to_string(),
+            seal: "385k".to_string(),
+            dark: None,
+            color: Color32::WHITE,
+            seal_color: Color32::WHITE,
+            dark_color: Color32::WHITE,
+        };
+        let on = BarConfig::default();
+        assert!(on.show_seal);
+        let cols = visible_columns(&on);
+        assert_eq!(cols[3], BarColumn::Seal);
+        assert_eq!(column_texts(&r, &cols)[3], "385k");
+        let off = BarConfig {
+            show_seal: false,
+            ..BarConfig::default()
+        };
+        assert!(!visible_columns(&off).contains(&BarColumn::Seal));
+        let quote_off = BarConfig {
+            quote_enabled: false,
+            ..BarConfig::default()
+        };
+        assert!(!visible_columns(&quote_off).contains(&BarColumn::Seal));
     }
 
     // ── 第九轮实机修复的离线锁 ──
@@ -1488,5 +1795,37 @@ mod tests {
             physical_to_logical(100, 0.0).is_finite(),
             "dpr=0 兜底不产生 inf"
         );
+    }
+
+    // ── 第二十五轮：任务栏视口鼠标交互可靠性 ──
+
+    #[test]
+    fn builder_no_longer_disables_activation() {
+        // WS_EX_NOACTIVATE 窗口无法可靠成为前台：右键 context_menu 与
+        // 左键 clicked() 都会丢事件。显式对齐 with_active(true)。
+        assert_eq!(builder().active, Some(true));
+    }
+
+    #[test]
+    fn bar_click_bit_is_consumed_exactly_once() {
+        BAR_CLICK.store(true, Ordering::Relaxed);
+        assert!(take_bar_click());
+        assert!(!take_bar_click(), "一次性消费，避免相邻帧重复翻页");
+    }
+
+    #[test]
+    fn one_click_flips_at_most_one_page() {
+        // 两条翻页路径同指一次点击时 OR 去重：任一路径单独到达也恰好翻一页。
+        assert!(!should_flip_page(false, false));
+        assert!(should_flip_page(true, false));
+        assert!(should_flip_page(false, true));
+        assert!(should_flip_page(true, true));
+
+        let mut state = BarState::new();
+        state.page = 0;
+        if should_flip_page(true, true) {
+            state.next_page(3);
+        }
+        assert_eq!(state.page, 1);
     }
 }

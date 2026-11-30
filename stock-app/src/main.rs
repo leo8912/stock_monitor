@@ -177,6 +177,32 @@ fn resolve_codes(cli: &CliArgs) -> Vec<String> {
     cli.codes.clone().unwrap_or_else(app::load_watchlist)
 }
 
+/// GUI 初始视口：默认尺寸 + 高度上限（屏幕工作区 80% 的保守值），
+/// 并注入配置里的 window_pos。位置解析失败时不设置，交给 winit 默认居中。
+fn main_viewport_builder(rows: usize, cfg: &config::AppConfig) -> egui::ViewportBuilder {
+    let (w, h) = model::window_size_capped(rows.max(1), false, 720.0);
+    let mut builder = egui::ViewportBuilder::default()
+        .with_inner_size([w, h])
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_always_on_top()
+        // 【第十轮】无边框浮窗改为 resizable=false：Windows 上
+        // resizable=true 会附加 WS_THICKFRAME，DWM 画出一圈 resize 边框 / 阴影。
+        .with_resizable(false)
+        .with_title("A股行情监控")
+        // 自定义窗口图标：嵌入的 64x64 RGBA（深蓝玻璃 + 红绿K线 + 上升箭头），
+        // 与托盘图标同源，替代系统默认的空白图标。
+        .with_icon(std::sync::Arc::new(egui::IconData {
+            rgba: include_bytes!("../../assets/app_icon_64.rgba").to_vec(),
+            width: 64,
+            height: 64,
+        }));
+    if let Some((x, y)) = window::parse_window_pos(&cfg.window_pos) {
+        builder = builder.with_position(egui::pos2(x as f32, y as f32));
+    }
+    builder
+}
+
 /// Q-D 覆盖优先级：CLI `--output` > `AppConfig::export_dir` > 默认 `analysis_reports`。
 fn resolve_dir(cli: &CliArgs) -> PathBuf {
     match cli.output.as_deref().map(str::trim) {
@@ -241,6 +267,64 @@ fn should_detach_console(action: CliAction) -> bool {
     action == CliAction::Gui
 }
 
+/// Windows 单实例：命名互斥锁（Local 命名空间，仅当前用户会话）。
+/// CreateMutexW 成功但 GetLastError == ERROR_ALREADY_EXISTS 表示已有 GUI 实例。
+/// Guard 生命周期覆盖整次 GUI 运行；CLI 分支完全不进入这段代码。
+#[cfg(windows)]
+mod single_instance {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            attributes: *mut c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    const MUTEX_NAME: &str = r"Local\stock-app-single-instance-v1";
+
+    pub(crate) fn wide_name() -> Vec<u16> {
+        std::ffi::OsStr::new(MUTEX_NAME)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    pub struct Guard(*mut c_void);
+
+    impl Guard {
+        pub fn acquire() -> Option<Self> {
+            let name = wide_name();
+            unsafe {
+                let handle = CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr());
+                if handle.is_null() {
+                    return None;
+                }
+                if GetLastError() == ERROR_ALREADY_EXISTS {
+                    // 我们刚创建的句柄也要释放，不能泄漏；已有实例继续运行。
+                    let _ = CloseHandle(handle);
+                    return None;
+                }
+                Some(Self(handle))
+            }
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = parse_cli(&args);
@@ -288,28 +372,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::QuantParityEmit => run_quant_parity_emit(&cli),
         CliAction::QuantLog => run_quant_log(&cli),
         CliAction::Gui => {
+            // 单实例锁：仅 GUI 模式；CLI（--help / --once / --stats / 导出）不受影响。
+            #[cfg(windows)]
+            let _single_instance = match single_instance::Guard::acquire() {
+                Some(guard) => guard,
+                None => {
+                    eprintln!("已有实例正在运行，本次启动退出");
+                    return Ok(());
+                }
+            };
+
+            // 空自选股是合法状态（GUI 不退出）：可以在设置页里再添加。
             let codes = resolve_codes(&cli);
-            if codes.is_empty() {
-                eprintln!("自选股为空");
-                return Ok(());
-            }
             let app_cfg = config::load();
 
-            // 与 stock_monitor 主窗口一致：无边框 + 置顶 + 半透明
-            let (w, h) = model::window_size(codes.len().max(1), false);
             let native_options = eframe::NativeOptions {
-                viewport: egui::ViewportBuilder::default()
-                    .with_inner_size([w, h])
-                    .with_decorations(false)
-                    .with_transparent(true)
-                    .with_always_on_top()
-                    // 【第十轮】无边框浮窗改为 resizable=false：Windows 上
-                    // resizable=true 会附加 WS_THICKFRAME，DWM 给半透明窗口画出一圈
-                    // resize 边框 / 阴影（用户反馈「主界面有边框」）。窗口尺寸由
-                    // model::window_size() 一次给足；若将来需要 DPI 变化后校正，
-                    // 可临时改回 true 或改用 Win32 SetWindowPos 直接改 HWND。
-                    .with_resizable(false)
-                    .with_title("A股行情监控"),
+                viewport: main_viewport_builder(codes.len(), &app_cfg),
                 ..Default::default()
             };
             eframe::run_native(
@@ -786,6 +864,42 @@ mod tests {
 
     fn a(s: &str) -> String {
         s.to_string()
+    }
+
+    #[test]
+    fn gui_viewport_restores_position_and_caps_height() {
+        let cfg = config::AppConfig::default();
+        let builder = main_viewport_builder(100, &cfg);
+        let size = builder.inner_size.expect("必须显式给初始尺寸");
+        assert!(size.y <= 720.0, "列表很长时高度必须封顶");
+        assert_eq!(builder.position, None);
+
+        let cfg2 = config::AppConfig {
+            window_pos: vec![120, -30],
+            ..config::AppConfig::default()
+        };
+        let builder2 = main_viewport_builder(2, &cfg2);
+        assert_eq!(builder2.position, Some(egui::pos2(120.0, -30.0)));
+        // 非法位置不注入，交给 winit 默认位置
+        let cfg3 = config::AppConfig {
+            window_pos: vec![1, 2, 3],
+            ..config::AppConfig::default()
+        };
+        assert_eq!(main_viewport_builder(2, &cfg3).position, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn single_instance_mutex_name_is_local_and_nul_terminated() {
+        let name = single_instance::wide_name();
+        assert_eq!(name.last(), Some(&0));
+        let text: String = name
+            .iter()
+            .take(name.len() - 1)
+            .map(|c| char::from_u32(*c as u32).unwrap())
+            .collect();
+        assert!(text.starts_with("Local\\"));
+        assert!(text.contains("stock-app"));
     }
 
     #[test]

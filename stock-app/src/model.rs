@@ -45,6 +45,8 @@ pub const BG_SEAL_DOWN: &str = "#e8f5e9";
 
 #[derive(Debug, Clone)]
 pub struct Row {
+    /// 股票代码（带市场前缀），用于封单骤降提醒按股票追踪
+    pub code: String,
     /// 已按港股规则裁剪、并带前导空格的显示名
     pub name_text: String,
     pub price_text: String,
@@ -54,6 +56,12 @@ pub struct Row {
     /// 封单显示（`"2k "`），无封板为空串
     pub seal_text: String,
     pub seal_kind: Option<SealKind>,
+    /// 原始封单量（股），无封板为 0；供封单骤降提醒比较
+    pub seal_volume: f64,
+    /// 现价（元），供封单骤减预警的状态机计算
+    pub now: f64,
+    /// 累计成交量（股），供封单骤减预警计算窗口内成交量增量 ΔV
+    pub cum_vol: f64,
 
     /// 暗盘显示（已含首尾空格），无数据为 `" -- "`
     pub dark_text: String,
@@ -88,6 +96,8 @@ pub struct Snapshot {
     pub breadth: Breadth,
     pub elapsed_ms: u64,
     pub errors: Vec<String>,
+    /// 采集线程内判定出的封单骤减预警事件，交由 UI 线程弹窗
+    pub seal_alerts: Vec<stock_core::SealAlertEvent>,
 }
 
 /// 规范化用户输入（`600519` / `sh600519` / `sz000559` / `hk00700`）
@@ -193,6 +203,7 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
                 None => ("--".into(), "--".into(), calc::colors::NEUTRAL),
             };
             snapshot.rows.push(Row {
+                code: code.clone(),
                 name_text: format!(" {}", hk_display_name(&q.name)),
                 price_text,
                 // Python 版在涨跌幅末尾补一个空格（右对齐时会占位，影响观感）
@@ -200,6 +211,9 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
                 color_hex: color,
                 seal_text: String::new(),
                 seal_kind: None,
+                seal_volume: 0.0,
+                now: q.price,
+                cum_vol: 0.0,
                 dark_text,
                 dark_color,
             });
@@ -223,15 +237,27 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
             } else {
                 format!("{seal_vol} ")
             };
+            // 原始封单量（股）：涨停取买一量，跌停取卖一量；非封板为 0。
+            // TencentQuote.bid1_volume / ask1_volume 已 ×100（股），与 Python 版
+            // seal_alert 的「股」口径一致，净撤离额 = 量 × 现价 单位为元。
+            let seal_volume = match seal_kind {
+                Some(SealKind::Up) => q.bid1_volume as f64,
+                Some(SealKind::Down) => q.ask1_volume as f64,
+                None => 0.0,
+            };
             snapshot.has_seal |= seal_kind.is_some();
             let name = calc::corrected_name(code, &calc::display_name(code, Some(&q.name)));
             snapshot.rows.push(Row {
+                code: code.clone(),
                 name_text: format!(" {name}"),
                 price_text,
                 change_text: format!("{change_text} "),
                 color_hex: color,
                 seal_text,
                 seal_kind,
+                seal_volume,
+                now: q.now,
+                cum_vol: q.volume,
                 dark_text,
                 dark_color,
             });
@@ -464,10 +490,15 @@ pub fn is_index_code(code: &str) -> bool {
 }
 
 fn pure_of(code: &str) -> String {
-    code.trim_start_matches("sh")
-        .trim_start_matches("sz")
-        .trim_start_matches("hk")
-        .to_string()
+    // 与 normalize_code 支持的前缀保持一致：sh/sz/hk/bj/zz 全部剥离。
+    // 旧实现漏掉 bj/zz，导致北交所 / 中证代码的暗盘索引永远查不到（显示 --）。
+    let lower = code.trim().to_ascii_lowercase();
+    for prefix in ["sh", "sz", "hk", "bj", "zz"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            return rest.to_string();
+        }
+    }
+    lower
 }
 
 /// 港股名称显示：含 `:` 取冒号后，含 `-` 取横线前
@@ -520,11 +551,22 @@ pub fn dark_color(entry: Option<(f64, i32)>) -> &'static str {
 
 /// 列宽（含封单列时多一列）
 pub fn columns(has_seal: bool) -> Vec<f32> {
-    let mut cols = vec![COL_NAME, COL_PRICE, COL_CHANGE];
+    columns_for_font(has_seal, FONT_SIZE as u8)
+}
+
+/// 大字号时按字号温和放大列宽；默认 13px 与 Python 版逐值一致。
+/// 纯函数：不读字体文件、不读屏幕，便于离线断言。
+pub fn columns_for_font(has_seal: bool, font_size: u8) -> Vec<f32> {
+    let scale = if font_size > FONT_SIZE as u8 {
+        1.0 + (font_size as f32 - FONT_SIZE) * 0.03
+    } else {
+        1.0
+    };
+    let mut cols = vec![COL_NAME * scale, COL_PRICE * scale, COL_CHANGE * scale];
     if has_seal {
-        cols.push(COL_SEAL);
+        cols.push(COL_SEAL * scale);
     }
-    cols.push(COL_DARK);
+    cols.push(COL_DARK * scale);
     cols
 }
 
@@ -533,6 +575,17 @@ pub fn window_size(rows: usize, has_seal: bool) -> (f32, f32) {
     let w: f32 = columns(has_seal).iter().sum::<f32>() + WIDTH_PADDING;
     let h = rows as f32 * ROW_HEIGHT + STATUS_BAR_HEIGHT + HEIGHT_PADDING;
     (w, h.max(STATUS_BAR_HEIGHT + HEIGHT_PADDING + ROW_HEIGHT))
+}
+
+/// 主窗高度上限：由调用方注入工作区可用高度（建议 80% 屏幕高），
+/// 超出时窗口不再继续长高，超出行由 UI 的 ScrollArea 承载。
+/// `max_height <= 0` 表示未知屏幕，此时退化为不限制。
+pub fn window_size_capped(rows: usize, has_seal: bool, max_height: f32) -> (f32, f32) {
+    let (w, h) = window_size(rows, has_seal);
+    if max_height <= 0.0 {
+        return (w, h);
+    }
+    (w, h.min(max_height))
 }
 
 #[cfg(test)]
@@ -606,6 +659,19 @@ mod tests {
     }
 
     #[test]
+    fn large_font_widens_columns_and_height_is_capped() {
+        assert_eq!(columns_for_font(false, 13), columns(false));
+        let wide = columns_for_font(false, 32);
+        assert!(wide[0] > COL_NAME);
+        assert!(wide.iter().sum::<f32>() > columns(false).iter().sum::<f32>());
+        // 高度上限由调用方注入；小列表不受影响，大列表被截断。
+        assert_eq!(window_size_capped(7, false, 720.0), window_size(7, false));
+        assert_eq!(window_size_capped(100, false, 720.0).1, 720.0);
+        // 无屏幕信息（<=0）时不限制
+        assert_eq!(window_size_capped(100, false, 0.0), window_size(100, false));
+    }
+
+    #[test]
     fn index_detection() {
         assert!(is_index_code("sh000001")); // 上证指数
         assert!(is_index_code("sh000300")); // 沪深300
@@ -624,8 +690,30 @@ mod tests {
         assert_eq!(normalize_code("600519").as_deref(), Some("sh600519"));
         assert_eq!(normalize_code("000559").as_deref(), Some("sz000559"));
         assert_eq!(normalize_code("hk700").as_deref(), Some("hk00700"));
+        // bj / zz 前缀同样被 normalize_code 接受（回归锁）
+        assert_eq!(normalize_code("bj430047").as_deref(), Some("bj430047"));
+        assert_eq!(normalize_code("zz000001").as_deref(), Some("zz000001"));
         assert_eq!(normalize_code("123"), None);
         assert_eq!(normalize_code(""), None);
+    }
+
+    #[test]
+    fn pure_of_strips_all_supported_prefixes() {
+        // 暗盘索引键为纯 6 位代码；bj/zz 必须与 sh/sz/hk 一样可命中。
+        assert_eq!(pure_of("sh600519"), "600519");
+        assert_eq!(pure_of("sz000001"), "000001");
+        assert_eq!(pure_of("hk00700"), "00700");
+        assert_eq!(pure_of("BJ430047"), "430047");
+        assert_eq!(pure_of("zz000001"), "000001");
+        assert_eq!(pure_of("600519"), "600519");
+        // 暗盘索引命中：北交所代码不再因 pure_of 漏剥前缀而显示 "--"
+        let mut dark = DarkIndex::new();
+        dark.insert("430047".to_string(), (100.0, 2));
+        assert!(dark.contains_key(&pure_of("bj430047")));
+        assert_eq!(
+            format_dark(dark.get(&pure_of("bj430047")).copied()),
+            " +100.0万 "
+        );
     }
 
     #[test]

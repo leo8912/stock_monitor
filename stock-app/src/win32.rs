@@ -54,7 +54,8 @@ pub(crate) const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 pub(crate) const DWM_BORDER_DARK: u32 = 0x001C_1410;
 // ── 托盘图标 / 全局热键（第二十四轮，零新依赖） ──────────────
 // 全局热键 Ctrl+Shift+S 复用 taskbar.rs 的 SHOW_MAIN 路径；
-// 托盘图标用系统默认应用图标（LoadIconW(IDI_APPLICATION)），仓库无 .ico 资源。
+// 托盘图标优先用 exe 同目录 resources/app_icon.ico（LoadImageW 从文件加载），
+// 缺失/损坏时回退系统默认应用图标（LoadIconW(IDI_APPLICATION)）。
 pub(crate) const WM_HOTKEY: u32 = 0x0312;
 pub(crate) const WM_APP: u32 = 0x8000;
 pub(crate) const WM_LBUTTONUP: u32 = 0x0202;
@@ -64,9 +65,14 @@ pub(crate) const WM_DESTROY: u32 = 0x0002;
 pub(crate) const MOD_CONTROL: u32 = 0x0002;
 pub(crate) const MOD_SHIFT: u32 = 0x0004;
 pub(crate) const NIM_ADD: u32 = 0;
+pub(crate) const NIM_MODIFY: u32 = 1;
 pub(crate) const NIF_MESSAGE: u32 = 0x0000_0001;
 pub(crate) const NIF_ICON: u32 = 0x0000_0002;
 pub(crate) const NIF_TIP: u32 = 0x0000_0004;
+/// NIF_INFO：使用 sz_info / sz_info_title 显示气球通知
+pub(crate) const NIF_INFO: u32 = 0x0000_0010;
+/// NIIF_WARNING：气球通知使用警告图标
+pub(crate) const NIIF_WARNING: u32 = 0x0000_0002;
 pub(crate) const IDI_APPLICATION: usize = 32512;
 pub(crate) const HOTKEY_ID: i32 = 1;
 pub(crate) const TRAY_CALLBACK: u32 = WM_APP + 1;
@@ -78,6 +84,9 @@ pub(crate) const TRAY_CLASS: &str = "StockAppTrayWnd";
 pub(crate) const MF_STRING: u32 = 0x0000;
 /// TPM_RIGHTBUTTON：右键也触发菜单项选择。
 pub(crate) const TPM_RIGHTBUTTON: u32 = 0x0002;
+/// TPM_RETURNCMD：菜单命令由 TrackPopupMenu 的返回值直接给出，
+/// 不再向窗口投递 WM_COMMAND；必须与 TPM_RIGHTBUTTON 组合使用。
+pub(crate) const TPM_RETURNCMD: u32 = 0x0100;
 pub(crate) const ROOT_TITLE: &str = "A股行情监控";
 pub(crate) const SETTINGS_TITLE: &str = "A 股行情监控设置";
 
@@ -219,6 +228,15 @@ unsafe extern "system" {
     ) -> Hwnd;
     pub(crate) fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> isize;
     pub(crate) fn LoadIconW(instance: isize, icon: *const u16) -> isize;
+    /// 从文件加载图标：IMAGE_ICON=1, LR_LOADFROMFILE=0x10。
+    pub(crate) fn LoadImageW(
+        instance: isize,
+        name: *const u16,
+        kind: u32,
+        cx: i32,
+        cy: i32,
+        load: u32,
+    ) -> isize;
     pub(crate) fn GetModuleHandleW(module: *const u16) -> isize;
     pub(crate) fn RegisterClassExW(class: *const WndClassExW) -> u16;
     /// 用于 WM_RBUTTONUP 弹菜单时的光标定位。
@@ -236,6 +254,12 @@ unsafe extern "system" {
     pub(crate) fn CreatePopupMenu() -> isize;
     pub(crate) fn AppendMenuW(menu: isize, flags: u32, id: usize, text: *const u16) -> i32;
     pub(crate) fn DestroyMenu(menu: isize) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    /// 当前进程 ID，用于校验 FindWindowW 找到的 HWND 是否属于本进程。
+    pub(crate) fn GetCurrentProcessId() -> u32;
 }
 
 #[link(name = "dwmapi")]
@@ -292,6 +316,15 @@ mod tests {
         assert_eq!(HOTKEY_ID, 1);
         assert_eq!(TRAY_CALLBACK, WM_APP + 1);
         assert_eq!(WM_HOTKEY, 0x0312);
+    }
+
+    #[test]
+    fn track_popup_menu_flags() {
+        // TrackPopupMenu 必须带 TPM_RETURNCMD，否则返回值只是 BOOL（是否成功），
+        // 无法据其分派「显示 / 设置 / 退出」菜单命令。
+        assert_eq!(TPM_RIGHTBUTTON, 0x0002);
+        assert_eq!(TPM_RETURNCMD, 0x0100);
+        assert_eq!(TPM_RIGHTBUTTON | TPM_RETURNCMD, 0x0102);
     }
 
     #[test]

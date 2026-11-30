@@ -28,7 +28,7 @@
   详见 `../docs/DECISIONS_2026-11-11.md` §7 / §10。
 - 无界面 CLI：一次性取数、暗盘统计、三套导出产物、推送 dry-run、量化预警扫描 / 对拍。
 - 组装层：SQLite `StockStore` 接入、`WorkerMsg::Catalog` → UI 线程 upsert、
-  拼音导入、交易日历注入。托盘 / 开机自启等实机能力仍只留配置位，尚未交付；
+  拼音导入、交易日历注入。系统托盘（托盘菜单 + Ctrl+Shift+S 全局热键）已实装（第二十四轮）；开机自启 / 窗口位置恢复仍是配置位或未交付；
   任务栏行情条默认显示名称 / 价格 / 涨跌幅 / 暗盘资金（第九轮起
   `taskbar_quote_enabled` 默认 `true`；第十三轮起 `taskbar_show_dark_flow`
   默认 `true`，此前整列从未绘出）。暗盘数据来自东财，默认 600s 刷新、
@@ -57,20 +57,20 @@
 内部模块（`src/`）：`app.rs`（UI）、`config.rs`、`model.rs`、`window.rs`、
 `taskbar.rs`、`main.rs`（CLI 解析与动作分发）。这些是二进制内部模块，不是公开库 API。
 
-## 与 Python 真源 `D:\code\stock` 的关系
+## 与 Python 真源 stock_monitor（本地项目，未开源）的关系
 
 - **单一真源**：Python 版 `stock_monitor` 的主界面、计算规则、数据库 schema 是本程序
   的验收基准；阶段 0 的接线与缺陷修复、阶段 2 的配置层对齐、阶段 3 / 4 的产物与信号
-  序列都以 `D:\code\stock` 侧逐值对拍为准。
+  序列都以本地 Python 版 stock_monitor 侧逐值对拍为准。
 - 有意偏差与「新增能力、无可对拍基准」项登记在 `docs/endpoint-contract.md`；
   Python 侧完整 `pytest` 基线为 752 passed / 3 skipped / 13 deselected，未回退。
 - 导出产物、量化 dry-run 的终点是确定性文本 / JSON：零 HTTP、零凭据、不写 Python 侧
   生产库、不启动后台常驻线程。
-- 本 crate **只读引用** `D:\code\stock` 作为验收基准，不修改该目录下任何文件。
+- 本 crate **只读引用**本地 Python 版 stock_monitor 仓库作为验收基准，不修改该目录下任何文件。
 
 ## 如何跑本 crate 的测试
 
-在仓库根目录 `D:\code\easyquotation-rs` 执行：
+在仓库根目录执行：
 
 ```powershell
 cargo test -p stock-app                         # 纯逻辑离线单测（配置 / 窗口 / 模型 / CLI 解析）
@@ -78,11 +78,11 @@ cargo check -p stock-app                       # 编译门禁（无需显示器�
 cargo run -p stock-app -- --once               # 无界面取数冒烟
 cargo run -p stock-app -- --quant-scan         # 确定性信号序列，零联网
 cargo run -p stock-app                        # GUI 实机（需要桌面会话）
-"D:\code\stock\.venv\Scripts\python.exe" scripts\parity_stage4_signals.py
+py -3.11 scripts/parity_stage4_signals.py
 ```
 
-> `cargo test -p stock-app` 只跑纯逻辑单测，不启动窗口；GUI 渲染、托盘、拼音库
-> 端到端命中、收盘实盘触发等仍需实机观察，不计入本地离线门禁。
+> `cargo test -p stock-app` 只跑纯逻辑单测，不启动窗口；GUI 渲染、托盘菜单 / 热键的
+> 运行时行为（仅 ABI 单测锁定结构体布局）、拼音库端到端命中、收盘实盘触发等仍需实机观察，不计入本地离线门禁。
 
 ## 主界面收起与窗口层级（第十九轮）
 
@@ -110,7 +110,7 @@ cargo run -p stock-app                        # GUI 实机（需要桌面会话�
 
 | 双击入口 | 作用 |
 |---|---|
-| `out/rebuild_and_commit.bat` | 9 步门禁 → 覆盖 `out/dist/stock-app.exe` → 本地提交（不 push / 不 publish） |
+| `out/rebuild_and_commit.bat` | 全部门禁（含 parity）→ 覆盖 `out/dist/stock-app.exe` → 不自动提交（显式文件列表，不 push / 不 publish） |
 | `out/release.bat` | 生成 `version.json`（版本 / build / commit / size / SHA-256）+ 归档到 `out/releases/build-NNNN/` + 暂存拼音库 |
 | `out/update.bat <new.exe> [--sha256 HEX]` | 哈希校验 → 备份 → 替换 → `--help` 冒烟 → 失败自动回滚 → 成功后归档 |
 | `out/rollback.bat` | 从 `out/dist/stock-app.exe.bak` 恢复上一版 |

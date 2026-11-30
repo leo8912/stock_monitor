@@ -256,7 +256,7 @@ pub(crate) fn settings_watchlist_page(
             ui.add_space(4.0);
         }
         for row in &view.results {
-            let hit = wl_hit_row(ui, &row.name, &row.code, row.market, false);
+            let hit = wl_hit_row(ui, &row.name, &row.code, row.market, row.added);
             if hit.is_some() {
                 picked = hit;
             }
@@ -410,10 +410,15 @@ fn wl_hit_row(
                 if added {
                     ui.label(RichText::new("已在自选").size(11.0).color(UI_FAINT));
                 } else {
+                    // 禁用键盘焦点：否则输入框回车失焦后，egui 可能把焦点
+                    // 转移到这个按钮并用同一次 Enter 误触发「添加第一个」。
                     let b = egui::Button::new(RichText::new("添加").size(11.0).color(UI_ACCENT))
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::new(1.0, UI_ACCENT_DIM))
-                        .corner_radius(CornerRadius::same(5));
+                        .corner_radius(CornerRadius::same(5))
+                        // Sense::CLICK 只响应鼠标、不含 FOCUSABLE：
+                        // 输入框回车失焦后焦点不会落到这个按钮上被 Enter 误触发。
+                        .sense(Sense::CLICK);
                     if ui.add_sized(Vec2::new(52.0, 22.0), b).clicked() {
                         picked = Some((code.to_string(), name.to_string()));
                     }
@@ -517,6 +522,17 @@ pub(crate) fn settings_display_page(ui: &mut egui::Ui, d: &mut SettingsDraft) {
         settings_chip(ui, "价格", &mut d.cfg.taskbar_show_price);
         settings_chip(ui, "涨跌幅", &mut d.cfg.taskbar_show_change);
         settings_chip(ui, "暗盘资金", &mut d.cfg.taskbar_show_dark_flow);
+    });
+    settings_section(ui, "封单骤减提醒");
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("弹窗预警").size(12.0).color(UI_SUB));
+        settings_switch(ui, &mut d.cfg.seal_alert_enabled);
+        settings_hint(ui, "封单较峰值缩水且净撤离超阈值时提醒");
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("开板提醒").size(12.0).color(UI_SUB));
+        settings_switch(ui, &mut d.cfg.seal_alert_open_board);
+        settings_hint(ui, "封板→开板立即提醒，不受冷却限制");
     });
     settings_section(ui, "排列与切换");
     settings_field(ui, "每页显示", |ui| {
