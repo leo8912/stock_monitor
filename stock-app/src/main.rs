@@ -288,6 +288,9 @@ fn main_viewport_builder(rows: usize, cfg: &config::AppConfig) -> egui::Viewport
         .with_decorations(false)
         .with_transparent(true)
         .with_always_on_top()
+        // 【第二十九轮】双击收起后记住状态：启动时若上次是隐藏，ROOT 直接
+        // 不可见（托盘图标 / 行情条仍可用），不再「下次启动又出现」。
+        .with_visible(!cfg.main_hidden)
         // 【第十轮】无边框浮窗改为 resizable=false：Windows 上
         // resizable=true 会附加 WS_THICKFRAME，DWM 画出一圈 resize 边框 / 阴影。
         .with_resizable(false)

@@ -90,6 +90,8 @@ pub struct AppConfig {
     pub font_size: u8,
     pub font_family: String,
     pub window_pos: Vec<i64>,
+    /// 主行情窗上次是否「收起」到托盘；下次启动保持隐藏（旧配置缺键 → false）。
+    pub main_hidden: bool,
     pub taskbar_quote_enabled: bool,
     pub taskbar_carousel_interval: u64,
     pub taskbar_per_page: u32,
@@ -157,6 +159,7 @@ impl Default for AppConfig {
             font_size: 13,
             font_family: "微软雅黑".to_string(),
             window_pos: Vec::new(),
+            main_hidden: false,
             // 第九轮实机修订（用户反馈「任务栏界面有问题」）：开箱即显示价格 /
             // 涨跌幅。Python 真源默认 false，此处为 Rust 侧有意差异，已登记在
             // docs/DECISIONS_2026-11-11.md §10。6 项接线与视口开关语义不变。
@@ -899,8 +902,8 @@ mod tests {
         ] {
             assert!(value[key].is_null(), "默认配置 {key} 必须为 null");
         }
-        // save() 会写出全部 41 个字段（阶段 4 后 32 + 封单骤降提醒 9）
-        assert_eq!(value.as_object().map(|m| m.len()), Some(41));
+        // save() 会写出全部 42 个字段（阶段 4 后 32 + 封单提醒 9 + main_hidden 1）
+        assert_eq!(value.as_object().map(|m| m.len()), Some(42));
     }
 
     // ── 阶段 4 新增单测（S4-06，8 个）──
@@ -1034,10 +1037,9 @@ mod tests {
         };
         let text = serde_json::to_string(&c).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        // 封单骤降提醒 9 位加入后：36 + 5 = 41 键（阶段 4 后 32 + 9）。
-        // 注：36 键断言基于「32 + 4」，但实际是 32 + 9 = 41，与
-        // default_config_serializes_no_nonempty_credentials 的 41 断言一致。
-        assert_eq!(value.as_object().map(|m| m.len()), Some(41));
+        // 封单骤降提醒 9 位 + main_hidden 1 位：阶段 4 后 32 + 9 + 1 = 42 键。
+        // 与 default_config_serializes_no_nonempty_credentials 的 42 断言一致。
+        assert_eq!(value.as_object().map(|m| m.len()), Some(42));
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), text);
         assert_eq!(back.daily_report_times, vec!["10:00", "14:30"]);
@@ -1088,11 +1090,11 @@ mod tests {
     }
 
     #[test]
-    fn field_count_some_41() {
-        // 阶段 4 后 32 字段 + 封单骤降提醒 9 = 41 字段，save() 写出 41 键。
+    fn field_count_some_42() {
+        // 阶段 4 后 32 字段 + 封单骤降提醒 9 + main_hidden 1 = 42 字段。
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(41));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(42));
         assert_eq!(value["taskbar_show_seal"], true);
         for key in [
             "quant_enabled",
@@ -1172,5 +1174,21 @@ mod tests {
         assert_eq!(old.seal_alert_enabled, def.seal_alert_enabled);
         assert_eq!(old.seal_alert_window, def.seal_alert_window);
         assert!((old.seal_alert_decay_ratio - def.seal_alert_decay_ratio).abs() < 1e-9);
+    }
+
+    #[test]
+    fn main_hidden_defaults_false_and_roundtrips() {
+        // 双击「收起」后下次启动保持隐藏：旧配置缺键 → false；显式 true 能落盘/读回。
+        assert!(!AppConfig::default().main_hidden);
+        let old: AppConfig = serde_json::from_str(r#"{"refresh_secs":30}"#).unwrap();
+        assert!(!old.main_hidden);
+        let mut c = AppConfig {
+            main_hidden: true,
+            ..AppConfig::default()
+        };
+        let text = serde_json::to_string(&c).unwrap();
+        assert!(serde_json::from_str::<AppConfig>(&text).unwrap().main_hidden);
+        c.sanitize();
+        assert!(c.main_hidden);
     }
 }

@@ -656,6 +656,8 @@ static SHOW_MAIN: AtomicBool = AtomicBool::new(false);
 /// WM_LBUTTONUP 后置位，egui 帧首消费，保证单击必翻页（不依赖 NOACTIVATE 窗口
 /// 能否可靠把 clicked() 送进 egui）。
 static BAR_CLICK: AtomicBool = AtomicBool::new(false);
+/// 原生菜单打开期间冻结行情条 z 序 / 几何调整：否则定时 SetWindowPos 会把菜单挤掉。
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
 /// 主线程消息钩子 HHOOK（0 = 未安装）
 static BAR_HOOK: AtomicIsize = AtomicIsize::new(0);
 /// egui Context（供回调读 DPR / 请求重绘 / 转发命令）
@@ -704,11 +706,41 @@ fn egui_ctx() -> Option<egui::Context> {
         .clone()
 }
 
+/// 启动恢复隐藏态：由独立线程按 OS 可见性重试，不依赖 egui 帧率（窗口隐藏后
+/// eframe 会把 ROOT 降到 100ms 节流循环，只靠 ui() 补发命令不可靠）。
+static STARTUP_HIDE: AtomicBool = AtomicBool::new(false);
+
+pub fn cancel_startup_hide() {
+    STARTUP_HIDE.store(false, Ordering::Relaxed);
+}
+
+fn keep_hidden_until_confirmed() {
+    for _ in 0..80 {
+        if !STARTUP_HIDE.load(Ordering::Relaxed) {
+            return;
+        }
+        force_hide_main_window();
+        if main_window_is_hidden() {
+            cancel_startup_hide();
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    cancel_startup_hide();
+}
+
 /// 启动协调线程（在 app 创建时调用一次）
-pub fn spawn_coordinator(ctx: egui::Context) {
+pub fn spawn_coordinator(ctx: egui::Context, start_hidden: bool) {
     // 行情条 HWND 由主线程 winit 创建，其鼠标消息只在主线程消息泵里投递。
     // 钩子绑定主线程；跨线程 SetWindowLongPtr(GWLP_WNDPROC) 会被系统拒绝。
     let main_thread_id = unsafe { GetCurrentThreadId() };
+    if start_hidden {
+        STARTUP_HIDE.store(true, Ordering::Relaxed);
+        std::thread::Builder::new()
+            .name("startup-hide".into())
+            .spawn(keep_hidden_until_confirmed)
+            .ok();
+    }
     std::thread::Builder::new()
         .name("taskbar-coordinator".into())
         .spawn(move || {
@@ -860,6 +892,57 @@ pub fn strip_window_frame(hwnd: Hwnd) -> bool {
     true
 }
 
+/// 启动恢复隐藏态：builder/首帧 egui 命令在 eframe 0.37 不一定生效，
+/// 直接在 OS 层 ShowWindow(SW_HIDE) 兜底（幂等；恢复时 ROOT 的 Visible(true) 会再显示）。
+/// FindWindowW / FindWindowExW 在这些 winit 窗口上不稳定，改用 EnumWindows
+/// 枚举全部顶层窗口，按「标题 + 进程 ID」精确过滤（实机验证可行）。
+struct MainWindowScan {
+    hide: bool,
+    found: usize,
+    visible: usize,
+}
+
+unsafe extern "system" fn enum_main_window(hwnd: Hwnd, lparam: isize) -> i32 {
+    let s = &mut *(lparam as *mut MainWindowScan);
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
+    if n > 0 {
+        let target = wide(ROOT_TITLE);
+        let tlen = target.len() - 1; // 去掉 wide() 的结尾 0
+        if n as usize == tlen && buf[..tlen] == target[..tlen] {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if pid == unsafe { GetCurrentProcessId() } {
+                s.found += 1;
+                if unsafe { IsWindowVisible(hwnd) } != 0 {
+                    s.visible += 1;
+                }
+                if s.hide {
+                    unsafe { ShowWindow(hwnd, 0) }; // SW_HIDE
+                }
+            }
+        }
+    }
+    1
+}
+
+fn scan_main_windows(hide: bool) -> MainWindowScan {
+    let mut s = MainWindowScan { hide, found: 0, visible: 0 };
+    unsafe { EnumWindows(enum_main_window, &mut s as *mut _ as isize) };
+    s
+}
+
+/// 逐个隐藏所有同标题 ROOT 窗口。
+pub fn force_hide_main_window() -> bool {
+    scan_main_windows(true).found > 0
+}
+
+/// 所有同标题窗口都不可见才算隐藏成功；HWND 未就绪返回 false 继续重试。
+pub fn main_window_is_hidden() -> bool {
+    let s = scan_main_windows(false);
+    s.found > 0 && s.visible == 0
+}
+
 /// 主行情窗 ROOT：按标题找 HWND，用进程 ID 排除同名外部窗口（如 Python 版）。
 /// 窗口创建完成才有 HWND；调用方在失败时下帧重试。
 pub fn strip_main_window_frame() -> bool {
@@ -971,8 +1054,11 @@ unsafe extern "system" fn on_tick(_: Hwnd, _: u32, _: usize, _: u32) {
 const TRAY_MENU_SHOW: usize = 1;
 const TRAY_MENU_SETTINGS: usize = 2;
 const TRAY_MENU_EXIT: usize = 3;
-/// MF_SEPARATOR：把「退出」与「设置」隔开，避免菜单上移/第二行位置误点直接退出。
-const MF_SEPARATOR: u32 = 0x0000_0800;
+/// 自绘暗色菜单：深底 / 浅字，选中项略亮；分隔条用不可选自绘占位项。
+const MENU_BG: u32 = 0x001E_1E1E;
+const MENU_BG_HOVER: u32 = 0x0034_2D2A; // #2A2D34 (COLORREF 0x00BBGGRR)
+const MENU_TEXT: u32 = 0x00ED_EAE8; // #E8EAED
+const MENU_LINE: u32 = 0x0044_4444;
 
 /// 行情条右键菜单请求：主线程 WH_GETMESSAGE 钩子只读截获 WM_RBUTTONUP 后，
 /// PostMessage 到托盘线程，由 tray_wndproc 统一弹原生菜单（唯一一份，不与 egui 抢焦点）。
@@ -994,14 +1080,24 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
     if menu == 0 {
         return;
     }
-    // 托盘与行情条共用同一份三项菜单：两处「设置」永远都是第二行，
-    // 避免行情条菜单少一项时用户按托盘习惯点第二行误触「退出」。
-    AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
-    AppendMenuW(menu, MF_STRING, TRAY_MENU_SETTINGS, wide("设置").as_ptr());
-    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
-    AppendMenuW(menu, MF_STRING, TRAY_MENU_EXIT, wide("退出").as_ptr());
+    // 自绘项：lpNewItem 传宽字符串指针，WM_DRAWITEM 从 item_data 取文本绘制。
+    // 宽字符串必须绑定到局部变量，TrackPopupMenu 模态期间不能悬垂。
+    let label_show = wide("显示主界面");
+    let label_settings = wide("设置");
+    let label_exit = wide("退出");
+    // 行情条菜单按用户要求不显示「显示主界面」；托盘菜单保留。
+    if !bar_mode {
+        AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_SHOW, label_show.as_ptr());
+    }
+    AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_SETTINGS, label_settings.as_ptr());
+    // 不可选自绘占位项（item_data=0）画分隔线：即使误点第二行也不会触发退出。
+    AppendMenuW(menu, MF_OWNERDRAW | MF_DISABLED, 0, std::ptr::null());
+    AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_EXIT, label_exit.as_ptr());
     let mut p = Point { x: 0, y: 0 };
     if GetCursorPos(&mut p) != 0 {
+        // 菜单打开时冻结行情条重定位：250ms 定时器的 SetWindowPos 会让
+        // 菜单失去前台并在约 1s 后「跑到后台 / 自动消失」（用户实机反馈）。
+        MENU_OPEN.store(true, Ordering::Relaxed);
         SetForegroundWindow(hwnd);
         let cmd = TrackPopupMenu(
             menu,
@@ -1014,6 +1110,7 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
         );
         // 关键：菜单消散。否则菜单继续捕获鼠标，点击“穿透”误触其它控件。
         PostMessageW(hwnd, WM_NULL, 0, 0);
+        MENU_OPEN.store(false, Ordering::Relaxed);
         DestroyMenu(menu);
         crate::trace_log(&format!("popup cmd={cmd} bar_mode={bar_mode}"));
         match cmd as usize {
@@ -1041,6 +1138,41 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
     } else {
         DestroyMenu(menu);
     }
+}
+
+/// 自绘暗色菜单项：深底 + 浅字；选中项亮一档；item_data=0 画分隔线。
+unsafe fn draw_dark_menu_item(d: &DrawItemStruct) {
+    let hover = (d.item_state & ODS_SELECTED) != 0;
+    let brush = CreateSolidBrush(if hover { MENU_BG_HOVER } else { MENU_BG });
+    FillRect(d.hdc, &d.rc_item, brush);
+    DeleteObject(brush);
+    if d.item_data == 0 {
+        let mid = (d.rc_item.top + d.rc_item.bottom) / 2;
+        let line = RectL {
+            left: d.rc_item.left + 12,
+            top: mid,
+            right: d.rc_item.right - 12,
+            bottom: mid + 1,
+        };
+        let brush = CreateSolidBrush(MENU_LINE);
+        FillRect(d.hdc, &line, brush);
+        DeleteObject(brush);
+        return;
+    }
+    let text = d.item_data as *const u16;
+    let mut len = 0usize;
+    while *text.add(len) != 0 {
+        len += 1;
+    }
+    SetBkMode(d.hdc, TRANSPARENT_BK);
+    SetTextColor(d.hdc, MENU_TEXT);
+    let mut r = RectL {
+        left: d.rc_item.left + 14,
+        top: d.rc_item.top,
+        right: d.rc_item.right - 10,
+        bottom: d.rc_item.bottom,
+    };
+    DrawTextW(d.hdc, text, len as i32, &mut r, DT_SINGLELINE | DT_VCENTER);
 }
 
 /// 托盘隐藏窗口的 WndProc。热键与托盘消息都投递到这个窗口。
@@ -1076,7 +1208,29 @@ unsafe extern "system" fn tray_wndproc(
             }
             0
         }
-        // 行情条右键：主线程钩子 PostMessage 委托到这里，弹两项菜单（设置 / 退出）。
+        // 自绘菜单的尺寸 / 绘制：系统默认菜单是白底，与暗色 UI 不符。
+        WM_MEASUREITEM => {
+            let m = &mut *(lparam as *mut MeasureItemStruct);
+            crate::trace_log(&format!("MEASURE ctl_type={} item_id={}", m.ctl_type, m.item_id));
+            if m.ctl_type == ODT_MENU {
+                m.item_width = 168;
+                m.item_height = 26;
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        WM_DRAWITEM => {
+            let d = &*(lparam as *const DrawItemStruct);
+            crate::trace_log(&format!("DRAW ctl_type={} item_id={} data={} rect={},{},{},{}", d.ctl_type, d.item_id, d.item_data, d.rc_item.left, d.rc_item.top, d.rc_item.right, d.rc_item.bottom));
+            if d.ctl_type == ODT_MENU {
+                draw_dark_menu_item(d);
+                1
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+        }
+        // 行情条右键：主线程钩子 PostMessage 委托到这里（设置 / 分隔线 / 退出）。
         BAR_MENU_REQUEST => {
             crate::trace_log("BAR_MENU_REQUEST received");
             popup_context_menu(hwnd, true);
@@ -1238,8 +1392,8 @@ fn run_message_loop() {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        // 500ms：任务栏沉浸层压住行情条后尽快恢复（原 2s 用户能感到停顿）。
-        SetTimer(0, 1, 500, on_tick as TimerProc);
+        // 250ms：任务栏沉浸层压住行情条后尽快恢复；菜单打开期间由 MENU_OPEN 冻结。
+        SetTimer(0, 1, 250, on_tick as TimerProc);
         reposition_and_pin();
 
         loop {
@@ -1311,6 +1465,9 @@ pub(crate) fn show_seal_alert(title: &str, body: &str) {
 /// 「闪白一下」（第二十七轮），条件化跳过又会使行情条被任务栏沉浸层压住后
 /// 不再回来（第二十八轮）。单次重申兼得「不闪屏」与「点击任务栏后必回来」。
 fn silent_repin() {
+    if MENU_OPEN.load(Ordering::Relaxed) {
+        return; // 不打扰正在显示的原生菜单
+    }
     const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     unsafe {
         let hwnd = find_bar_window();
@@ -1323,6 +1480,9 @@ fn silent_repin() {
 
 /// 重新定位（几何变化才需要真正动窗口），随后静默重抢
 fn reposition_and_pin() {
+    if MENU_OPEN.load(Ordering::Relaxed) {
+        return; // 菜单打开期间不动窗口，避免菜单被 z 序变化挤掉
+    }
     unsafe {
         let hwnd = find_bar_window();
         if hwnd == 0 {

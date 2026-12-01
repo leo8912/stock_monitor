@@ -580,6 +580,8 @@ pub struct StockApp {
     settings_z_lowered: bool,
     /// 设置窗口刚打开（托盘 / 行情条菜单触发尤其如此）：视口创建后补一次前置聚焦
     settings_focus_pending: bool,
+    /// 启动恢复隐藏态的剩余重试帧数；OS 报告已隐藏 / 用户恢复主窗即归零。
+    pending_initial_hide: u16,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
@@ -645,7 +647,7 @@ impl StockApp {
 
         #[cfg(windows)]
         if taskbar::enabled() {
-            taskbar::spawn_coordinator(cc.egui_ctx.clone());
+            taskbar::spawn_coordinator(cc.egui_ctx.clone(), app_cfg.main_hidden);
         }
 
         Self {
@@ -675,6 +677,7 @@ impl StockApp {
             last_main_click: None,
             settings_z_lowered: false,
             settings_focus_pending: false,
+            pending_initial_hide: if app_cfg.main_hidden { 600 } else { 0 },
             last_size: Vec2::ZERO,
             last_resize: None,
             max_window_height,
@@ -689,12 +692,27 @@ impl StockApp {
     /// 用 `Visible(false)` 而非 `Minimized(true)`：后者会在任务栏留下按钮、
     /// 缩到任务栏中间；隐藏则完全不占任务栏，只留托盘图标（原生菜单 + 热键
     /// + 行情条右键三条恢复入口均可唤起）。幂等无状态。
-    fn minimize_main(&self, ctx: &egui::Context) {
+    fn minimize_main(&mut self, ctx: &egui::Context) {
+        self.set_main_hidden(true);
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
     }
 
+    /// 显隐状态写盘：下次启动 main_viewport_builder 的 with_visible 据此复原。
+    /// config::save 是原子写且失败静默（不影响本次隐藏 / 恢复动作）。
+    fn set_main_hidden(&mut self, hidden: bool) {
+        if self.app_cfg.main_hidden == hidden {
+            return;
+        }
+        self.app_cfg.main_hidden = hidden;
+        let _ = config::save(&self.app_cfg);
+    }
+
     /// 行情条右键「显示主界面」→ 取消最小化并聚焦（顺序见 [`restore_steps`]）。
-    fn restore_main(&self, ctx: &egui::Context) {
+    fn restore_main(&mut self, ctx: &egui::Context) {
+        self.set_main_hidden(false);
+        self.pending_initial_hide = 0; // 用户主动恢复：停止启动期的隐藏重试
+        #[cfg(windows)]
+        crate::taskbar::cancel_startup_hide();
         for step in restore_steps() {
             let cmd = match step {
                 RestoreStep::Show => egui::ViewportCommand::Visible(true),
@@ -1172,6 +1190,13 @@ fn settings_apply_theme(ui: &mut egui::Ui) {
 }
 
 impl eframe::App for StockApp {
+    /// 【第二十九轮】eframe 默认 clear_color 是 71% 不透明深灰：点击 / 激活
+    /// 触发的「只清屏未绘制」帧会把这块灰底亮出来，表现为主界面闪白一下。
+    /// 主窗每帧都自己铺玻璃底色，清屏只需全透明（glow 按 premultiplied alpha）。
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // 【第十一轮】winit 0.30 的「无边框」窗口仍带 WS_BORDER / WS_EX_WINDOWEDGE，
         // DWM 按样式画 1px 边框；改 resizable 只动 WS_SIZEBOX，去不掉它。
@@ -1193,6 +1218,21 @@ impl eframe::App for StockApp {
         }
         self.drain();
         let ctx = ui.ctx().clone();
+        // 上次退出时主窗被收起：HWND/标题可能晚于首帧才就绪，故持续重试到
+        // OS 真正报告「不可见」为止；eframe 0.37 builder/单次命令均不生效。
+        #[cfg(windows)]
+        if self.pending_initial_hide > 0 {
+            if self.pending_initial_hide == 600 {
+                crate::trace_log("startup: replay saved hidden state");
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            crate::taskbar::force_hide_main_window();
+            if crate::taskbar::main_window_is_hidden() {
+                self.pending_initial_hide = 0;
+            } else {
+                self.pending_initial_hide -= 1;
+            }
+        }
         // 行情条右键「显示主界面」：取消最小化并聚焦。
         #[cfg(windows)]
         if taskbar::enabled() && taskbar::take_show_main_request() {

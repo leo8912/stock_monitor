@@ -85,6 +85,17 @@ pub(crate) const VK_S: u32 = 0x53;
 pub(crate) const TRAY_CLASS: &str = "StockAppTrayWnd";
 /// MF_STRING：菜单项为字符串。
 pub(crate) const MF_STRING: u32 = 0x0000;
+/// 自绘暗色菜单（系统默认白底与暗色 UI 不符）。
+pub(crate) const MF_OWNERDRAW: u32 = 0x0000_0100;
+pub(crate) const MF_DISABLED: u32 = 0x0000_0002;
+pub(crate) const WM_MEASUREITEM: u32 = 0x002C;
+pub(crate) const WM_DRAWITEM: u32 = 0x002B;
+// WinUser.h: ODT_MENU=1（此前误写成 8，导致自绘项尺寸/绘制分支被跳过，菜单退回系统白色小菜单）。
+pub(crate) const ODT_MENU: u32 = 1;
+pub(crate) const ODS_SELECTED: u32 = 0x0001;
+pub(crate) const DT_SINGLELINE: u32 = 0x0000_0020;
+pub(crate) const DT_VCENTER: u32 = 0x0000_0004;
+pub(crate) const TRANSPARENT_BK: i32 = 1;
 /// TPM_RIGHTBUTTON：右键也触发菜单项选择。
 pub(crate) const TPM_RIGHTBUTTON: u32 = 0x0002;
 /// TPM_RETURNCMD：菜单命令由 TrackPopupMenu 的返回值直接给出，
@@ -126,6 +137,31 @@ pub(crate) struct Msg {
 pub(crate) struct Point {
     pub x: i32,
     pub y: i32,
+}
+
+/// WM_MEASUREITEM 附带的 MEASUREITEMSTRUCT（仅菜单用）。
+#[repr(C)]
+pub(crate) struct MeasureItemStruct {
+    pub ctl_type: u32,
+    pub ctl_id: u32,
+    pub item_id: u32,
+    pub item_width: u32,
+    pub item_height: u32,
+    pub item_data: usize,
+}
+
+/// WM_DRAWITEM 附带的 DRAWITEMSTRUCT（仅菜单用）。
+#[repr(C)]
+pub(crate) struct DrawItemStruct {
+    pub ctl_type: u32,
+    pub ctl_id: u32,
+    pub item_id: u32,
+    pub item_action: u32,
+    pub item_state: u32,
+    pub hwnd_item: Hwnd,
+    pub hdc: isize,
+    pub rc_item: RectL,
+    pub item_data: usize,
 }
 
 #[repr(C)]
@@ -213,6 +249,14 @@ unsafe extern "system" {
     /// 系统主显示器 DPI（96 = 100%）；Win10 1607+ / Win11 均可用。
     pub(crate) fn GetDpiForSystem() -> u32;
     pub(crate) fn IsWindow(hwnd: Hwnd) -> i32;
+    /// WS_VISIBLE 状态（启动恢复隐藏态时判断是否真的隐藏成功）。
+    pub(crate) fn IsWindowVisible(hwnd: Hwnd) -> i32;
+    /// 枚举顶层窗口（FindWindowW/FindWindowExW 对 winit 窗口不稳定，改用它）。
+    pub(crate) fn EnumWindows(
+        proc: unsafe extern "system" fn(hwnd: Hwnd, lparam: isize) -> i32,
+        lparam: isize,
+    ) -> i32;
+    pub(crate) fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
     pub(crate) fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     pub(crate) fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
     /// 显示状态切换：SW_HIDE=0 / SW_SHOW=5；改任务栏按钮样式后用于强制重算。
@@ -291,6 +335,23 @@ unsafe extern "system" {
 unsafe extern "system" {
     /// 添加 / 删除通知区图标；data 指向 NOTIFYICONDATAW，由 cb_size 决定版本。
     pub(crate) fn Shell_NotifyIconW(message: u32, data: *const NotifyIconDataW) -> i32;
+}
+
+/// 自绘暗色菜单需要的 GDI 原语（零新 crate）。
+#[link(name = "gdi32")]
+unsafe extern "system" {
+    pub(crate) fn CreateSolidBrush(color: u32) -> isize;
+    pub(crate) fn DeleteObject(obj: isize) -> i32;
+    pub(crate) fn FillRect(hdc: isize, rect: *const RectL, brush: isize) -> i32;
+    pub(crate) fn SetTextColor(hdc: isize, color: u32) -> u32;
+    pub(crate) fn SetBkMode(hdc: isize, mode: i32) -> i32;
+    pub(crate) fn DrawTextW(
+        hdc: isize,
+        text: *const u16,
+        len: i32,
+        rect: *mut RectL,
+        flags: u32,
+    ) -> i32;
 }
 
 /// 回调签名按 Win32 文档一字一句声明
