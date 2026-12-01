@@ -1,7 +1,9 @@
 # 设置窗 UI 重设计框架（v2 提案）· 2026-12-01
 
 > 目标：以**主行情窗的暗色玻璃观感**统一整个应用；只动 egui 层，零新依赖、零窗口机制改动。
-> 样图（HTML 高保真）：`out/probe/settings_mockup.html`（已发布 artifact 可直接打开）。
+> **2026-12-01 用户裁决：否决蓝底**（#0A84FF / #122A48 系全部弃用）；结构与配色都可调。
+> 样图 v2（石墨单色 / 琥珀仪表双主题可切换）：`out/probe/settings_mockup_v2.html`
+> （artifact: http://127.0.0.1:3425/a/4de6opwwpxgcg4fymxl5t42lty/）。
 > 现状截图对照：`out/probe/settings_real.png`（当前设置窗实机）。
 
 ## 0. 架构裁决：为什么继续用 egui
@@ -15,7 +17,7 @@
 
 ## 1. 设计原则（沿用主窗暗色玻璃语言）
 
-1. **一个强调色**：系统蓝 #0A84FF 只用于「可交互/已选中」；红 #F0544C / 绿 #35B27A 只给行情数字（A 股口径）。其余一律中性灰阶。
+1. **零蓝**：交互 / 选中一律石墨单色（accent = 石墨 #E8EBF0、选中底 #262D37）；红 #E5484D / 绿 #30A46C 只给行情数字。备选「琥珀仪表」整套令牌见 §2b（tokens.css 原本就是琥珀系，样图里两套可切换）。
 2. **卡片化层级**：页 = 卡片（UI_PANEL #161B26、14px 圆角、6% 白描边）→ 行 = 分隔线。废除现在「满屏细线分区 + 蓝色小节标题」的线性观感。
 3. **左导航升级**：图标 + 文字 + 选中态（accent-dim 底 + accent 文字），代替现在的整行蓝块。
 4. **控件重塑**（全部 egui 自绘，settings_switch / chip 已有基础）：开关 38×20 胶囊（白点带阴影）；选项组改胶囊 chip（选中 accent-dim 底 + accent 字，未选中透明底 + line 描边）；滑杆 4px 细轨 + 白色圆点；行式表单保留（左标签 96px）。
@@ -33,10 +35,11 @@
 | UI_LINE | #3A465C | 分隔 / 描边 |
 | UI_INPUT | #212837 | 输入框 / 徽标底 |
 | UI_TEXT / SUB / MUTED / FAINT | #F2F6FC / #C6D0E0 / #8E9BB0 / #647084 | 四级文字 |
-| UI_ACCENT / ACCENT_DIM | #0A84FF / #122A48 | 交互 / 选中 |
-| UI_UP / UI_DOWN | #F0544C / #35B27A | 仅行情数字 |
+**§2a 石墨单色系（推荐）**：UI_BG #0B0E13 / PANEL #14181F / SURFACE #1B2029 / LINE #2E353F / INPUT #20262F / 文字四级 #ECEFF3·#C3CBD5·#8993A1·#5C6674 / ACCENT **#E8EBF0**（石墨，按钮底石墨字深色）/ ACCENT_DIM #262D37 / UP-DOWN #E5484D·#30A46C。
 
-新增 2 个：`UI_LINE_HOVER` = #46546E（行 hover）；`UI_CARD_STROKE` = white_alpha(15)（卡片 6% 白描边，替代 1px UI_LINE 全描边，观感更轻）。
+**§2b 琥珀仪表（备选，tokens.css 现成）**：BG #0E1013 / PANEL #16191D / SURFACE #1E2228 / LINE #33383F / INPUT #24282E / ACCENT #E8A94A / ACCENT_DIM #221E17 / UP-DOWN #F0544C·#35B27A。
+
+新增 2 个（两系通用）：`UI_LINE_HOVER`=#46546E；`UI_CARD_STROKE`=white_alpha(15)（卡片 6% 白描边，替代 1px 全描边）。
 镜像规则：ui/tokens.css 顶部 MIRROR RULE 要求两侧同步修改。
 
 ## 3. 落地清单（纯 egui，预计 1 轮）
