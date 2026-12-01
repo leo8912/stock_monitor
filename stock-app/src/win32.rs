@@ -204,6 +204,8 @@ unsafe extern "system" {
     pub(crate) fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
     pub(crate) fn TranslateMessage(msg: *const Msg) -> i32;
     pub(crate) fn DispatchMessageW(msg: *const Msg) -> isize;
+    /// 向指定窗口投递异步消息（不阻塞），用于跨线程委托右键菜单到托盘线程。
+    pub(crate) fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     /// 系统主显示器 DPI（96 = 100%）；Win10 1607+ / Win11 均可用。
     pub(crate) fn GetDpiForSystem() -> u32;
     pub(crate) fn IsWindow(hwnd: Hwnd) -> i32;

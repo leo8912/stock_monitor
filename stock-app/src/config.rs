@@ -6,8 +6,10 @@
 //! `docs/DECISIONS_2026-11-11.md` §2 / §7 与设置界面标注为准：字体族、
 //! 开机启动、量化后台扫描、真实推送仍为「仅配置位」；系统托盘（菜单 + Ctrl+Shift+S 热键）已实装，窗口位置恢复仍未交付。
 //!
-//! 配置文件位置：`%LOCALAPPDATA%/stock-app/config.json`，与 `watchlist.json`
-//! 同目录。文件缺失或损坏时静默回退默认值，不覆盖用户文件。
+//! 配置文件位置：exe 同目录 `data\config.json`，与 `watchlist.json` 同目录。
+//! 绿色版改造（2026-12-01）：所有数据文件只放程序文件夹，启动时把旧版
+//! `%LOCALAPPDATA%\stock-app` 的文件一次性迁移到 `data\`（保留旧文件不删），
+//! 之后运行期不再向系统目录写任何文件。文件缺失或损坏时静默回退默认值。
 //!
 //! # Python 键名映射（`stock_monitor/config/manager.py`）
 //!
@@ -29,8 +31,8 @@
 //! | —（Rust 扩展） | `breadth_secs` / `dark_secs` / `pinyin_db_path` | Python 真源无对应键 |
 //!
 //! `drag_sensitivity` 等 Python 其余键本轮**不迁移**。
-//! **目录差异**：Python `%LOCALAPPDATA%\stock_monitor`，Rust `%LOCALAPPDATA%\stock-app`
-//! （按裁决 Q5 不改路径）。
+//! **目录差异**：Python `%LOCALAPPDATA%\stock_monitor`；Rust 已改绿色版，全部数据
+//! 只放 exe 同目录 `data\`（2026-12-01 起，原 `%LOCALAPPDATA%\stock-app` 仅作迁移来源）。
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -42,26 +44,19 @@ use serde::{Deserialize, Serialize};
 /// 拼音源库文件名。分发时把它放到 exe 同目录的 `resources/` 下即可自包含；
 /// 缺失时 `stock_core::import_pinyin_from` 只读打开失败 → 静默降级为空 Map
 /// （拼音 / 首字母搜索不可用，代码 / 名称搜索不受影响），绝不创建文件、不阻断启动。
-/// 旧版硬编码的开发机绝对路径已降级为最后兜底，见 `LEGACY_PINYIN_DB` 常量。
+/// 绿色版要求：库只从 exe 旁 `resources\` / exe 同目录 / exe 旁 `data\` 查找，
+/// 不再保留旧开发机绝对路径兜底（已在绿色版改造中移除 `LEGACY_PINYIN_DB`）。
 pub const PINYIN_DB_FILENAME: &str = "stocks_base.db";
 
-/// 旧版开发机绝对路径，仅作最后兼容兜底；新部署不依赖它。
-const LEGACY_PINYIN_DB: &str = r"D:\code\stock\stock_monitor\resources\stocks_base.db";
-
 /// 拼音源库候选路径（**纯函数**，两个根目录由调用方注入，可离线单测）。
-/// 数组顺序即优先级：随 exe 分发的 `resources/` → exe 同目录 → 用户数据目录
-/// → 旧开发机路径。把库放在第一项即可做到「拷走整个目录就能完整运行」。
+/// 数组顺序即优先级：随 exe 分发的 `resources/` → exe 同目录 → exe 旁数据目录 `data/`。
+/// 把库放在第一项即可做到「拷走整个目录就能完整运行」，全程不触碰系统目录。
 pub fn pinyin_db_candidates(exe_dir: &Path, data_dir: &Path) -> Vec<PathBuf> {
-    let mut out = vec![
+    vec![
         exe_dir.join("resources").join(PINYIN_DB_FILENAME),
         exe_dir.join(PINYIN_DB_FILENAME),
         data_dir.join(PINYIN_DB_FILENAME),
-    ];
-    let legacy = PathBuf::from(LEGACY_PINYIN_DB);
-    if !out.contains(&legacy) {
-        out.push(legacy);
-    }
-    out
+    ]
 }
 
 /// 取第一个实际存在的候选；全部缺失时返回首选路径，让只读导入静默降级。
@@ -329,22 +324,57 @@ impl AppConfig {
         {
             return PathBuf::from(p);
         }
-        let exe_dir = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(Path::to_path_buf))
-            .unwrap_or_else(|| PathBuf::from("."));
-        let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-        let user_dir = PathBuf::from(base).join("stock-app");
+        let exe_dir = exe_dir();
+        // 绿色版：数据目录固定为 exe 旁 data\，不再读 %LOCALAPPDATA%。
+        let user_dir = exe_dir.join("data");
         first_existing_pinyin_db(&pinyin_db_candidates(&exe_dir, &user_dir))
     }
 }
 
-/// 数据目录：`%LOCALAPPDATA%/stock-app`（不存在则创建）
+/// exe 所在目录（`current_exe` 的父目录）。取不到时回退当前工作目录。
+/// 绿色版所有读写均以此为根，不向系统目录（如 `%LOCALAPPDATA%`）写任何文件。
+pub fn exe_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 数据目录：exe 同目录下的 `data\`（不存在则创建）。
+/// 绿色版要求——config.json / watchlist.json / holidays.json / stocks_base.db 等
+/// 全部只放在程序文件夹内，升级时直接替换 exe 即可，绝不在系统各处写文件。
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
-    let dir = PathBuf::from(base).join("stock-app");
+    let dir = exe_dir().join("data");
     let _ = std::fs::create_dir_all(&dir);
     dir
+}
+
+/// 绿色版一次性迁移：启动时若 exe 旁 `data\` 缺少某文件，而旧版
+/// `%LOCALAPPDATA%\stock-app` 里存在同名文件，则**复制**到 `data\`。
+/// 旧文件**保留不删除**（避免误删用户数据，用户可自行清理）；新旧目录相同则跳过。
+/// 迁移只复制程序关心的固定文件名，不递归、不覆盖已存在的新文件。
+pub fn migrate_legacy_data() {
+    let new_dir = data_dir();
+    let Ok(old_base) = std::env::var("LOCALAPPDATA") else {
+        return;
+    };
+    let old_dir = PathBuf::from(old_base).join("stock-app");
+    if !old_dir.is_dir() || old_dir == new_dir {
+        return;
+    }
+    for name in [
+        "config.json",
+        "watchlist.json",
+        "holidays.json",
+        "stocks_base.db",
+        "stocks.db",
+    ] {
+        let old = old_dir.join(name);
+        let new = new_dir.join(name);
+        if old.is_file() && !new.exists() {
+            let _ = std::fs::copy(&old, &new);
+        }
+    }
 }
 
 pub fn config_path() -> PathBuf {
@@ -440,7 +470,7 @@ pub fn save(cfg: &AppConfig) -> io::Result<()> {
     atomic_write(&config_path(), text.as_bytes())
 }
 
-/// 阶段 2 新增：`%LOCALAPPDATA%/stock-app/holidays.json`
+/// 阶段 2 新增：exe 同目录 `data\holidays.json`（绿色版，不再用 `%LOCALAPPDATA%`）。
 pub fn holidays_path() -> PathBuf {
     data_dir().join("holidays.json")
 }
@@ -690,17 +720,18 @@ mod tests {
 
     #[test]
     fn pinyin_db_candidates_put_self_contained_resource_first() {
+        // 绿色版：候选只含 exe 旁 resources\ / exe 同目录 / exe 旁 data\，共 3 项，
+        // 不再含旧开发机绝对路径（LEGACY_PINYIN_DB 已移除）。
         let exe = std::path::Path::new(r"C:\app\bin");
-        let data = std::path::Path::new(r"C:\Users\u\AppData\Local\stock-app");
+        let data = std::path::Path::new(r"C:\app\bin\data");
         let list = pinyin_db_candidates(exe, data);
-        assert_eq!(list.len(), 4);
+        assert_eq!(list.len(), 3);
         assert_eq!(
             list[0],
             PathBuf::from(r"C:\app\bin\resources\stocks_base.db")
         );
         assert_eq!(list[1], PathBuf::from(r"C:\app\bin\stocks_base.db"));
         assert_eq!(list[2], data.join(PINYIN_DB_FILENAME));
-        assert_eq!(list[3], PathBuf::from(LEGACY_PINYIN_DB));
     }
 
     #[test]

@@ -427,6 +427,10 @@ fn cargo_lock_and_toml_unchanged() {
         "regex",
         "reqwest",
         "pyo3",
+        // 2026-12-01 收尾任务书明确授权：exe 文件图标嵌入所需的构建期依赖，
+        // winresource 只在 [build-dependencies] 编译资源用，不进最终二进制依赖树；
+        // 任务书「如确需新依赖需在报告说明」已履行（见交付报告）。
+        "winresource",
     ];
     let crate_tomls = [
         "stock-core/Cargo.toml",

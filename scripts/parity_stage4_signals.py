@@ -68,9 +68,11 @@ Q23_REQUIRED_CASES = (
 # 根 Cargo.toml 与 Cargo.lock 仍为阶段 4 原值；断言条数与强度不变。
 CARGO_BASELINE = {
     "Cargo.toml": "5fd2ac6207d43338c4937c185c7575da9db7af51a5aaf2abe936711ea2c40ca8",
-    "Cargo.lock": "354107ad8e45060c49bfa841722eaa0f82b7b0d4c44545e75ae0042dfa7f20f5",
+    # 2026-12-01 收尾：授权新增 winresource（build-dependencies，exe 图标嵌入），
+    # Cargo.lock 与 stock-app/Cargo.toml 整文件哈希随之更新；根 Cargo.toml 未变。
+    "Cargo.lock": "cab894bc1cd2c5c805529bd7b1658562c6d8eb1a9ef0112b9a8a4b61d86b146f",
     "stock-core/Cargo.toml": "39412f433c533bfefb7adb67c49467fb661865c192935fb5c1f8f5f0086f8e8a",
-    "stock-app/Cargo.toml": "e95439718ae2ee37217d71c389c0c4b42f0bbeb371e2792036e3bce1340137fb",
+    "stock-app/Cargo.toml": "e4a38cdc9d2a516b57c454cac6720ebae499aaaa47c8d900b29b6b7ee2dec116",
 }
 
 TOLERANCE = 1e-9

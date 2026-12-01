@@ -760,13 +760,22 @@ extern "system" {
     fn GetCurrentThreadId() -> u32;
 }
 
-/// 只读截获：仅当消息来自行情条 HWND 且为 WM_LBUTTONUP 时置位翻页请求；
+/// 只读截获：仅当消息来自行情条 HWND 时处理——WM_LBUTTONUP 置位翻页请求，
+/// WM_RBUTTONUP 则 PostMessage 委托托盘线程弹右键菜单（本钩子不做模态调用）。
 /// 其余消息原样 CallNextHookEx 透传，winit 输入状态机零改动。
 unsafe extern "system" fn bar_get_message_hook(code: i32, wparam: usize, lparam: isize) -> isize {
     if code >= 0 {
         let msg = &*(lparam as *const Msg);
-        if msg.message == WM_LBUTTONUP && msg.hwnd != 0 && msg.hwnd == find_bar_window() {
-            BAR_CLICK.store(true, Ordering::Relaxed);
+        if msg.hwnd != 0 && msg.hwnd == find_bar_window() {
+            if msg.message == WM_LBUTTONUP {
+                BAR_CLICK.store(true, Ordering::Relaxed);
+            } else if msg.message == WM_RBUTTONUP {
+                let class = wide(TRAY_CLASS);
+                let tray = FindWindowW(class.as_ptr(), class.as_ptr());
+                if tray != 0 {
+                    PostMessageW(tray, BAR_MENU_REQUEST, 0, 0);
+                }
+            }
         }
     }
     CallNextHookEx(BAR_HOOK.load(Ordering::Relaxed), code, wparam, lparam)
@@ -976,6 +985,57 @@ const TRAY_MENU_SHOW: usize = 1;
 const TRAY_MENU_SETTINGS: usize = 2;
 const TRAY_MENU_EXIT: usize = 3;
 
+/// 行情条右键菜单请求：主线程 WH_GETMESSAGE 钩子只读截获 WM_RBUTTONUP 后，
+/// PostMessage 到托盘线程，由 tray_wndproc 统一弹菜单（复用托盘右键同一份逻辑）。
+const BAR_MENU_REQUEST: u32 = WM_APP + 2;
+
+/// 在 `hwnd` 所在线程上弹出「显示主界面 / 设置 / 退出」右键菜单。
+/// 托盘图标右键与任务栏行情条右键共用；命令通过 SHOW_MAIN / SETTINGS 原子位
+/// 与 send_to_main(Close) 派发，与弹窗线程解耦。
+unsafe fn popup_context_menu(hwnd: Hwnd) {
+    let menu = CreatePopupMenu();
+    if menu == 0 {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
+    AppendMenuW(menu, MF_STRING, TRAY_MENU_SETTINGS, wide("设置").as_ptr());
+    AppendMenuW(menu, MF_STRING, TRAY_MENU_EXIT, wide("退出").as_ptr());
+    let mut p = Point { x: 0, y: 0 };
+    if GetCursorPos(&mut p) != 0 {
+        SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RIGHTBUTTON | TPM_RETURNCMD,
+            p.x,
+            p.y,
+            0,
+            hwnd,
+            std::ptr::null(),
+        );
+        DestroyMenu(menu);
+        match cmd as usize {
+            TRAY_MENU_SHOW => {
+                SHOW_MAIN.store(true, Ordering::Relaxed);
+                if let Some(c) = egui_ctx() {
+                    c.request_repaint();
+                }
+            }
+            TRAY_MENU_SETTINGS => {
+                SETTINGS.store(true, Ordering::Relaxed);
+                if let Some(c) = egui_ctx() {
+                    c.request_repaint();
+                }
+            }
+            TRAY_MENU_EXIT => {
+                send_to_main(egui::ViewportCommand::Close);
+            }
+            _ => {}
+        }
+    } else {
+        DestroyMenu(menu);
+    }
+}
+
 /// 托盘隐藏窗口的 WndProc。热键与托盘消息都投递到这个窗口。
 unsafe extern "system" fn tray_wndproc(
     hwnd: Hwnd,
@@ -1001,49 +1061,15 @@ unsafe extern "system" fn tray_wndproc(
                     }
                 }
                 WM_RBUTTONUP => {
-                    let menu = CreatePopupMenu();
-                    if menu != 0 {
-                        AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
-                        AppendMenuW(menu, MF_STRING, TRAY_MENU_SETTINGS, wide("设置").as_ptr());
-                        AppendMenuW(menu, MF_STRING, TRAY_MENU_EXIT, wide("退出").as_ptr());
-                        let mut p = Point { x: 0, y: 0 };
-                        if GetCursorPos(&mut p) != 0 {
-                            SetForegroundWindow(hwnd);
-                            let cmd = TrackPopupMenu(
-                                menu,
-                                TPM_RIGHTBUTTON | TPM_RETURNCMD,
-                                p.x,
-                                p.y,
-                                0,
-                                hwnd,
-                                std::ptr::null(),
-                            );
-                            DestroyMenu(menu);
-                            match cmd as usize {
-                                TRAY_MENU_SHOW => {
-                                    SHOW_MAIN.store(true, Ordering::Relaxed);
-                                    if let Some(c) = egui_ctx() {
-                                        c.request_repaint();
-                                    }
-                                }
-                                TRAY_MENU_SETTINGS => {
-                                    SETTINGS.store(true, Ordering::Relaxed);
-                                    if let Some(c) = egui_ctx() {
-                                        c.request_repaint();
-                                    }
-                                }
-                                TRAY_MENU_EXIT => {
-                                    send_to_main(egui::ViewportCommand::Close);
-                                }
-                                _ => {}
-                            }
-                        } else {
-                            DestroyMenu(menu);
-                        }
-                    }
+                    popup_context_menu(hwnd);
                 }
                 _ => {}
             }
+            0
+        }
+        // 行情条右键：主线程钩子 PostMessage 委托到这里，复用同一份菜单逻辑。
+        BAR_MENU_REQUEST => {
+            popup_context_menu(hwnd);
             0
         }
         WM_DESTROY => 0,

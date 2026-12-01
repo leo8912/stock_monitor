@@ -1654,7 +1654,9 @@ fn cargo_toml_dependencies_unchanged() {
         ),
         (
             "Cargo.lock",
-            "354107ad8e45060c49bfa841722eaa0f82b7b0d4c44545e75ae0042dfa7f20f5",
+            // 2026-12-01 收尾任务书授权新增 winresource（仅 build-dependencies，
+            // exe 文件图标嵌入用，不进运行时依赖树）；Cargo.lock 基线随之更新。
+            "cab894bc1cd2c5c805529bd7b1658562c6d8eb1a9ef0112b9a8a4b61d86b146f",
         ),
     ];
     for (rel, expected) in whole {
@@ -1676,7 +1678,8 @@ fn cargo_toml_dependencies_unchanged() {
         ),
         (
             "stock-app/Cargo.toml",
-            "43afa841019c5eb9abb80f870b5e2a4ae21a572925abf2ce977f780d4d9563da",
+            // 同上：新增 [build-dependencies] winresource（仅构建期）。
+            "8bb96d682c4201a25058f531ab73e9ba993fddad29b1756f08a1fffc553055d4",
         ),
         (
             "easyquotation/Cargo.toml",

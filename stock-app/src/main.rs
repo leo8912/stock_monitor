@@ -395,6 +395,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         win_console::detach();
     }
 
+    // 绿色版：启动时先把旧版 %LOCALAPPDATA%\stock-app 的数据文件迁移到 exe 旁 data\，
+    // 再做任何读取（holidays.json / config.json / watchlist.json / *.db 都走 data_dir()）。
+    // 只复制缺失文件、保留旧文件不删；之后运行期不再向系统目录写任何文件。
+    config::migrate_legacy_data();
+
     // 阶段 2：所有路径（--stats / --once / GUI / 导出）统一注入进程级默认节假日源。
     // 读的是新文件 holidays.json（不是 config.json）；config::load() 位置不动。
     // 未注入 / 文件缺失 / 损坏 → 默认空表，行为与改动前逐字一致（只跳周末）。
