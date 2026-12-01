@@ -24,6 +24,11 @@
 - **重写**：app.rs 的 eframe App 与主窗绘制、settings viewport、taskbar::bar_ui → .slint 组件 + Rust 胶囊；install_fonts 换 Slint 字体注册。
 - **新增依赖**：slint + slint-build（build.rs 编译 .slint）。
 
+## 3b. 拍板更新（2026-12-01）
+
+- 用户选择**跳过 M0 spike，直接进入 M1**。透明/置顶/无框等 Win32 验证顺延：设置窗是普通窗口用不到这些能力，可先行；M2/M3 动工前再做前置检查（兜底 hwnd()→SetWindowPos TOPMOST 不变）。
+- **M1 策略（因 eframe/Slint 不能同进程共存）**：设置窗做成**独立 Slint 进程**——`stock-app --settings-ui` 子命令自启动；单实例锁对带该标志的实例放行；主窗（egui）增加 config.json 热重载线程（mtime 轮询）实现「自动保存、立即生效」；托盘「设置」改为拉起子进程。M2/M3 完成整体切换后回收该子进程模式。
+
 ## 4. 里程碑（整体切换、分步开发）
 
 1. **M0 spike（先行）**：新分支最小窗验证 = 透明 + 无框 + always-on-top + 深色标题栏 + Segoe 字体 + 拖拽 + 与托盘线程并存；不通过 → 回滚方案A（egui 上 v3 风格）。
