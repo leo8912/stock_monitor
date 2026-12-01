@@ -199,11 +199,13 @@ pub(crate) fn builder() -> egui::ViewportBuilder {
         // 因此无需 resizable=true 也能持续校正几何。
         .with_resizable(false)
         .with_taskbar(false) // 不出现在任务栏/Alt-Tab（WS_EX_TOOLWINDOW）
-        // 【第二十五轮修复】去掉 WS_EX_NOACTIVATE：NOACTIVATE 窗口无法可靠成为
-        // 前台，右键 egui context_menu 与左键 clicked() 都会丢事件（用户实机反馈）。
-        // 权衡：只在用户主动点击行情条时激活，轮播 / 刷新 / 协调线程几何调整
-        // 全部带 SWP_NOACTIVATE，不会无端抢主窗口焦点。
-        .with_active(true);
+        // 【第二十七轮修复】恢复 WS_EX_NOACTIVATE（with_active(false)）：行情条
+        // 点击不再激活窗口。第二十五轮去掉它是因为当时 egui context_menu 需要
+        // 激活才能收右键；如今左键翻页有 WH_GETMESSAGE 钩子（BAR_CLICK 位）兜底、
+        // 右键菜单走托盘线程原生菜单，都不需要激活。激活透明 glow 窗口反而会
+        // 触发整面重绘（点击行情条时「闪白一下」），还会抢走用户前台焦点。
+        // 轮播 / 刷新 / 协调线程几何调整全部带 SWP_NOACTIVATE，行为不变。
+        .with_active(false);
     if let Some(pos) = initial_position() {
         b = b.with_position(pos);
     }
@@ -237,7 +239,9 @@ enum BarColumn {
     Dark,
 }
 
-fn visible_columns(cfg: &BarConfig) -> Vec<BarColumn> {
+/// `has_seal`：当前快照是否有涨停/跌停股（对齐主窗口 `Snapshot.has_seal`）。
+/// 封单列只在「配置开启 且 确有封板」时出现——无涨跌停时整列收起（含宽度计算）。
+fn visible_columns(cfg: &BarConfig, has_seal: bool) -> Vec<BarColumn> {
     let mut cols = vec![BarColumn::Name];
     if cfg.quote_enabled {
         if cfg.show_price {
@@ -246,7 +250,7 @@ fn visible_columns(cfg: &BarConfig) -> Vec<BarColumn> {
         if cfg.show_change {
             cols.push(BarColumn::Change);
         }
-        if cfg.show_seal {
+        if cfg.show_seal && has_seal {
             cols.push(BarColumn::Seal);
         }
         if cfg.show_dark {
@@ -340,7 +344,7 @@ fn converge_page(page: usize, pages: usize) -> (usize, bool) {
 }
 
 /// 行情条渲染，由 app.rs 的主 ui 通过 show_viewport_immediate 驱动。
-pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], breadth: Breadth) {
+pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], breadth: Breadth, has_seal: bool) {
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
 
@@ -356,7 +360,7 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
     // 6 个配置位：env 显式设置优先（show_dark 的 env 覆盖在此合成）。
     let mut cfg = bar_config();
     cfg.show_dark = show_dark();
-    let cols = visible_columns(&cfg);
+    let cols = visible_columns(&cfg, has_seal);
 
     let per_page = per_page();
     let pages = all.len().div_ceil(per_page).max(1);
@@ -399,18 +403,14 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
         .map(BarRow::from)
         .collect();
 
-    // 【第二十五轮修复】交互注册必须早于空页 return：行情加载中只画提示文字，
-    // 旧实现在这里直接 return，导致右键菜单与翻页在加载期完全不注册。
+    // 【交互注册】左键翻页用 WM_LBUTTONUP 钩子原子位 + egui clicked() 双保险。
+    // 右键菜单走原生 Win32 菜单（钩子截获 WM_RBUTTONUP → 托盘线程弹菜单），
+    // 不在 egui 里注册 context_menu：嵌任务栏的无激活窗口收不到 egui 右键，
+    // 且 egui 菜单与原生菜单并存会抢焦点、点击桌面时白闪。
     let resp = ui.interact(rect, ui.scope_id(), Sense::click());
-    // 左键翻页双保险：协调线程消息钩子捕获的 WM_LBUTTONUP 原子位 + egui 原生
-    // clicked()。OR 合并天然去重：同一次点击两路都置位也只翻一页。
     let bit_click = take_bar_click();
     if should_flip_page(bit_click, resp.clicked()) {
         state.next_page(pages);
-    }
-    // 右键时主动 Focus：已去掉 NOACTIVATE，再兜一层确保菜单在前景窗口交互。
-    if ui.input(|i| i.pointer.secondary_clicked()) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
     }
     let wheel = ui.input(|i| i.smooth_scroll_delta.y);
     if wheel < -1.0 {
@@ -418,17 +418,6 @@ pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], bread
     } else if wheel > 1.0 {
         state.prev_page(pages);
     }
-    resp.context_menu(|ui| {
-        if ui.button("设置").clicked() {
-            SETTINGS.store(true, Ordering::Relaxed);
-            send_to_main(egui::ViewportCommand::Focus);
-            ui.close();
-        }
-        if ui.button("退出").clicked() {
-            send_to_main(egui::ViewportCommand::Close);
-            ui.close();
-        }
-    });
 
     if page_rows.is_empty() {
         painter.text(
@@ -742,6 +731,9 @@ use crate::win32::*;
 // 线程专用 WH_GETMESSAGE 钩子只读截获，不替换 / 不打断 winit 的消息链。
 const WH_GETMESSAGE: i32 = 3;
 
+const GA_ROOT: u32 = 2;
+const WS_EX_TOPMOST: u32 = 0x0000_0008;
+
 extern "system" {
     fn SetWindowsHookExW(
         id_hook: i32,
@@ -751,17 +743,28 @@ extern "system" {
     ) -> isize;
     fn CallNextHookEx(hhook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
     fn GetCurrentThreadId() -> u32;
+    /// 命中测试：屏幕坐标处的最上层窗口（is_bar_covered 判遮挡用）。
+    fn WindowFromPoint(point: Point) -> Hwnd;
+    /// 取窗口的根（顶层）窗口；GA_ROOT=2。
+    fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
 }
 
-/// 只读截获：仅当消息来自行情条 HWND 且为 WM_LBUTTONUP 时置位翻页请求。
+/// 只读截获行情条 HWND 的鼠标消息：WM_LBUTTONUP 置位翻页请求；WM_RBUTTONUP
+/// PostMessage 给托盘线程弹原生菜单（唯一一份，不再有 egui context_menu 抢焦点）。
 /// 其余消息原样 CallNextHookEx 透传，winit 输入状态机零改动。
-/// （右键不再走钩子：此前钩子 PostMessage 弹的原生菜单与 egui 自带 context_menu
-/// 抢焦点互相关闭，表现为"一闪而过"；现在右键只由 egui context_menu 承担。）
 unsafe extern "system" fn bar_get_message_hook(code: i32, wparam: usize, lparam: isize) -> isize {
     if code >= 0 {
         let msg = &*(lparam as *const Msg);
-        if msg.message == WM_LBUTTONUP && msg.hwnd != 0 && msg.hwnd == find_bar_window() {
-            BAR_CLICK.store(true, Ordering::Relaxed);
+        if msg.hwnd != 0 && msg.hwnd == find_bar_window() {
+            if msg.message == WM_LBUTTONUP {
+                BAR_CLICK.store(true, Ordering::Relaxed);
+            } else if msg.message == WM_RBUTTONUP {
+                let class = wide(TRAY_CLASS);
+                let tray = FindWindowW(class.as_ptr(), class.as_ptr());
+                if tray != 0 {
+                    PostMessageW(tray, BAR_MENU_REQUEST, 0, 0);
+                }
+            }
         }
     }
     CallNextHookEx(BAR_HOOK.load(Ordering::Relaxed), code, wparam, lparam)
@@ -967,19 +970,33 @@ unsafe extern "system" fn on_tick(_: Hwnd, _: u32, _: usize, _: u32) {
 // 控制面：Ctrl+Shift+S 全局唤起主界面；托盘图标左键显示主界面、右键菜单
 // （显示主界面 / 设置 / 退出）。全部复用现有 SHOW_MAIN / SETTINGS 信号与
 // send_to_main(Close) 退出路径，与行情条右键菜单完全同构。
+/// 菜单项命令 ID（两个菜单共用同一组 ID，但 bar_mode 下不追加 SHOW 项）。
 const TRAY_MENU_SHOW: usize = 1;
 const TRAY_MENU_SETTINGS: usize = 2;
 const TRAY_MENU_EXIT: usize = 3;
 
-/// 在 `hwnd` 所在线程上弹出「显示主界面 / 设置 / 退出」右键菜单。
-/// 托盘图标右键与任务栏行情条右键共用；命令通过 SHOW_MAIN / SETTINGS 原子位
-/// 与 send_to_main(Close) 派发，与弹窗线程解耦。
-unsafe fn popup_context_menu(hwnd: Hwnd) {
+/// 行情条右键菜单请求：主线程 WH_GETMESSAGE 钩子只读截获 WM_RBUTTONUP 后，
+/// PostMessage 到托盘线程，由 tray_wndproc 统一弹原生菜单（唯一一份，不与 egui 抢焦点）。
+const BAR_MENU_REQUEST: u32 = WM_APP + 2;
+
+/// 在 `hwnd` 所在线程上弹原生右键菜单，唯一入口（托盘图标 / 行情条共用）。
+/// `bar_mode=true`（行情条）只显示「设置 / 退出」两项；false（托盘图标）显示
+/// 「显示主界面 / 设置 / 退出」三项。
+///
+/// **根因修复**：此前 egui context_menu 与原生菜单并存，两个菜单抢焦点导致
+/// 一闪而过；且菜单点击后未发 WM_NULL，菜单仍持有鼠标捕获，下一次点击“穿透”
+/// 到下面的窗口，表现为点「设置」却误触「退出」。现在：
+/// 1) 菜单唯一（egui 那份已删除）；
+/// 2) TrackPopupMenu(TPM_RETURNCMD) 之后 PostMessage(WM_NULL) 让菜单正确消散；
+/// 3) 命令 ID 用守卫臂精确匹配，SHOW 项在 bar_mode 下不会出现也不会被误派发。
+unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
     let menu = CreatePopupMenu();
     if menu == 0 {
         return;
     }
-    AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
+    if !bar_mode {
+        AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
+    }
     AppendMenuW(menu, MF_STRING, TRAY_MENU_SETTINGS, wide("设置").as_ptr());
     AppendMenuW(menu, MF_STRING, TRAY_MENU_EXIT, wide("退出").as_ptr());
     let mut p = Point { x: 0, y: 0 };
@@ -994,15 +1011,18 @@ unsafe fn popup_context_menu(hwnd: Hwnd) {
             hwnd,
             std::ptr::null(),
         );
+        // 关键：菜单消散。否则菜单继续捕获鼠标，点击“穿透”误触其它控件。
+        PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
         match cmd as usize {
-            TRAY_MENU_SHOW => {
+            TRAY_MENU_SHOW if !bar_mode => {
                 SHOW_MAIN.store(true, Ordering::Relaxed);
                 if let Some(c) = egui_ctx() {
                     c.request_repaint();
                 }
             }
             TRAY_MENU_SETTINGS => {
+                // 只置设置请求位；绝不发送 Close（退出只由 TRAY_MENU_EXIT 触发）。
                 SETTINGS.store(true, Ordering::Relaxed);
                 if let Some(c) = egui_ctx() {
                     c.request_repaint();
@@ -1043,10 +1063,16 @@ unsafe extern "system" fn tray_wndproc(
                     }
                 }
                 WM_RBUTTONUP => {
-                    popup_context_menu(hwnd);
+                    // 托盘图标：三项菜单（显示主界面 / 设置 / 退出）。
+                    popup_context_menu(hwnd, false);
                 }
                 _ => {}
             }
+            0
+        }
+        // 行情条右键：主线程钩子 PostMessage 委托到这里，弹两项菜单（设置 / 退出）。
+        BAR_MENU_REQUEST => {
+            popup_context_menu(hwnd, true);
             0
         }
         WM_DESTROY => 0,
@@ -1271,20 +1297,48 @@ pub(crate) fn show_seal_alert(title: &str, body: &str) {
     }
 }
 
-/// 静默重抢 topmost（NOMOVE|NOSIZE，无几何变化 => 不打 DWM 合成，不闪屏）
+/// 静默重抢 topmost。仅当行情条缺失 TOPMOST 或几何中心确实被其它窗口遮挡时，
+/// 才做 NOTOPMOST→TOPMOST 重抢；其余情况零 Win32 写调用、零 DWM 重排——
+/// 此前每次前台切换 / 每 2s 都无条件双跳 z 序，透明窗口被反复重排，表现为
+/// 点击桌面 / 切换前台时行情条「闪白一下」（第二十七轮实机修复）。
 fn silent_repin() {
-    const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     unsafe {
         let hwnd = find_bar_window();
         if hwnd == 0 {
             return;
         }
+        if is_topmost(hwnd) && !is_bar_covered(hwnd) {
+            return; // 已置顶且未被遮挡：纯空操作，不打 DWM 合成
+        }
+        const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
         SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS);
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, FLAGS);
     }
     if let Some(ctx) = egui_ctx() {
         ctx.request_repaint();
     }
+}
+
+/// 行情条是否带 WS_EX_TOPMOST。
+fn is_topmost(hwnd: Hwnd) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+/// 行情条几何中心命中的根窗口是否不是自己（被其它窗口覆盖）。
+/// 纯只读命中测试，无副作用；取不到矩形 / 命中失败时按「未遮挡」处理。
+fn is_bar_covered(hwnd: Hwnd) -> bool {
+    let Some((x1, y1, x2, y2)) = window_rect(hwnd) else {
+        return false;
+    };
+    let pt = Point {
+        x: (x1 + x2) / 2,
+        y: (y1 + y2) / 2,
+    };
+    let hit = unsafe { WindowFromPoint(pt) };
+    if hit == 0 {
+        return false;
+    }
+    unsafe { GetAncestor(hit, GA_ROOT) != hwnd }
 }
 
 /// 重新定位（几何变化才需要真正动窗口），随后静默重抢
@@ -1529,7 +1583,7 @@ mod tests {
             show_seal: true,
             ..BarConfig::default()
         };
-        assert_eq!(visible_columns(&c), vec![BarColumn::Name]);
+        assert_eq!(visible_columns(&c, false), vec![BarColumn::Name]);
     }
 
     #[test]
@@ -1543,7 +1597,7 @@ mod tests {
             ..BarConfig::default()
         };
         assert_eq!(
-            visible_columns(&c1),
+            visible_columns(&c1, true),
             vec![
                 BarColumn::Name,
                 BarColumn::Price,
@@ -1560,7 +1614,7 @@ mod tests {
             ..BarConfig::default()
         };
         assert_eq!(
-            visible_columns(&c2),
+            visible_columns(&c2, false),
             vec![BarColumn::Name, BarColumn::Change]
         );
     }
@@ -1622,7 +1676,7 @@ mod tests {
             seal_color: Color32::WHITE,
             dark_color: Color32::WHITE,
         };
-        let full = visible_columns(&base);
+        let full = visible_columns(&base, true);
         assert_eq!(
             full,
             vec![BarColumn::Name, BarColumn::Price, BarColumn::Change]
@@ -1633,7 +1687,7 @@ mod tests {
             show_price: false,
             ..base
         };
-        let cols = visible_columns(&no_price);
+        let cols = visible_columns(&no_price, true);
         assert_eq!(cols, vec![BarColumn::Name, BarColumn::Change]);
         assert_eq!(
             column_texts(&r, &cols),
@@ -1645,7 +1699,7 @@ mod tests {
             ..base
         };
         assert_eq!(
-            visible_columns(&no_change),
+            visible_columns(&no_change, true),
             vec![BarColumn::Name, BarColumn::Price]
         );
 
@@ -1654,7 +1708,7 @@ mod tests {
             show_change: false,
             ..base
         };
-        let only_name = visible_columns(&neither);
+        let only_name = visible_columns(&neither, true);
         assert_eq!(only_name, vec![BarColumn::Name]);
         assert_eq!(column_texts(&r, &only_name).len(), 1);
     }
@@ -1686,7 +1740,7 @@ mod tests {
         );
         // ③ quote_enabled + ④⑤⑥⑦ 四个 show_*：列集合真实变化
         assert_eq!(
-            visible_columns(&b),
+            visible_columns(&b, true),
             vec![
                 BarColumn::Name,
                 BarColumn::Change,
@@ -1704,7 +1758,7 @@ mod tests {
             quote_enabled: false,
             ..b
         };
-        assert_eq!(visible_columns(&off), vec![BarColumn::Name]);
+        assert_eq!(visible_columns(&off, true), vec![BarColumn::Name]);
         // 7 项默认值锁定 3 / 5 / true / true / true / true / true
         // （第九轮：quote_enabled 默认开启；第十三轮：封单列默认开启）
         let d = BarConfig::default();
@@ -1775,10 +1829,10 @@ mod tests {
             quote_enabled: false,
             ..BarConfig::default()
         };
-        assert_eq!(visible_columns(&off), one);
+        assert_eq!(visible_columns(&off, true), one);
         // 默认开启时是 5 列：名称 / 价格 / 涨跌幅 / 封单 / 暗盘
         assert_eq!(
-            visible_columns(&BarConfig::default()),
+            visible_columns(&BarConfig::default(), true),
             vec![
                 BarColumn::Name,
                 BarColumn::Price,
@@ -1803,19 +1857,29 @@ mod tests {
         };
         let on = BarConfig::default();
         assert!(on.show_seal);
-        let cols = visible_columns(&on);
+        let cols = visible_columns(&on, true);
         assert_eq!(cols[3], BarColumn::Seal);
         assert_eq!(column_texts(&r, &cols)[3], "385k");
         let off = BarConfig {
             show_seal: false,
             ..BarConfig::default()
         };
-        assert!(!visible_columns(&off).contains(&BarColumn::Seal));
+        assert!(!visible_columns(&off, true).contains(&BarColumn::Seal));
         let quote_off = BarConfig {
             quote_enabled: false,
             ..BarConfig::default()
         };
-        assert!(!visible_columns(&quote_off).contains(&BarColumn::Seal));
+        assert!(!visible_columns(&quote_off, true).contains(&BarColumn::Seal));
+    }
+
+    #[test]
+    fn seal_column_only_when_sealed_stocks_present() {
+        // 【第二十七轮】封单列只在「配置开启 且 快照确有涨停/跌停」时出现；
+        // 无涨跌停时整列收起（含宽度），与主窗口 has_seal 口径一致。
+        let cfg = BarConfig::default();
+        assert!(cfg.show_seal);
+        assert!(!visible_columns(&cfg, false).contains(&BarColumn::Seal));
+        assert!(visible_columns(&cfg, true).contains(&BarColumn::Seal));
     }
 
     // ── 第九轮实机修复的离线锁 ──
@@ -1845,10 +1909,11 @@ mod tests {
     // ── 第二十五轮：任务栏视口鼠标交互可靠性 ──
 
     #[test]
-    fn builder_no_longer_disables_activation() {
-        // WS_EX_NOACTIVATE 窗口无法可靠成为前台：右键 context_menu 与
-        // 左键 clicked() 都会丢事件。显式对齐 with_active(true)。
-        assert_eq!(builder().active, Some(true));
+    fn builder_keeps_bar_non_activating() {
+        // 【第二十七轮】恢复 WS_EX_NOACTIVATE：左键翻页由钩子 BAR_CLICK 兜底、
+        // 右键菜单走托盘线程原生菜单，均不需要激活；激活透明 glow 窗口会
+        // 触发整面重绘（点击「闪白一下」）且抢前台。
+        assert_eq!(builder().active, Some(false));
     }
 
     #[test]

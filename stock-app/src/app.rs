@@ -1412,7 +1412,7 @@ impl eframe::App for StockApp {
                 eprintln!("[bar] show_viewport_immediate 行={}", self.rows.len());
             }
             ctx.show_viewport_immediate(taskbar::viewport_id(), taskbar::builder(), |bar_ui, _| {
-                taskbar::bar_ui(&mut self.bar, bar_ui, &self.rows, self.breadth);
+                taskbar::bar_ui(&mut self.bar, bar_ui, &self.rows, self.breadth, self.has_seal);
             });
         }
     }

@@ -76,6 +76,9 @@ pub(crate) const NIIF_WARNING: u32 = 0x0000_0002;
 pub(crate) const IDI_APPLICATION: usize = 32512;
 pub(crate) const HOTKEY_ID: i32 = 1;
 pub(crate) const TRAY_CALLBACK: u32 = WM_APP + 1;
+/// 菜单消散：TrackPopupMenu(TPM_RETURNCMD) 后投递 WM_NULL 给拥有者窗口，
+/// 强制菜单释放鼠标捕获（否则下一次点击可能被菜单吞掉）。
+pub(crate) const WM_NULL: u32 = 0x0000;
 /// Ctrl+Shift+S 的虚拟键码（S）。
 pub(crate) const VK_S: u32 = 0x53;
 /// 隐藏托盘窗口的类名。
@@ -204,6 +207,9 @@ unsafe extern "system" {
     pub(crate) fn GetMessageW(msg: *mut Msg, hwnd: Hwnd, min: u32, max: u32) -> i32;
     pub(crate) fn TranslateMessage(msg: *const Msg) -> i32;
     pub(crate) fn DispatchMessageW(msg: *const Msg) -> isize;
+    /// 异步投递消息（不阻塞）：行情条钩子把右键委托给托盘线程弹原生菜单；
+    /// 也用于 TrackPopupMenu(TPM_RETURNCMD) 后的 WM_NULL 菜单消散。
+    pub(crate) fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     /// 系统主显示器 DPI（96 = 100%）；Win10 1607+ / Win11 均可用。
     pub(crate) fn GetDpiForSystem() -> u32;
     pub(crate) fn IsWindow(hwnd: Hwnd) -> i32;
