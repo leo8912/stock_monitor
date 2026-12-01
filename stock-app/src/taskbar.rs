@@ -481,6 +481,9 @@ const ANIM_MS: Duration = Duration::from_millis(220);
 const ANIM_SECS: f32 = 0.220;
 
 fn send_to_main(cmd: egui::ViewportCommand) {
+    if matches!(cmd, egui::ViewportCommand::Close) {
+        crate::trace_log("send_to_main: Close -> ROOT");
+    }
     let ui_ctx = egui_ctx();
     if let Some(c) = ui_ctx {
         c.send_viewport_cmd_to(egui::ViewportId::ROOT, cmd);
@@ -752,6 +755,7 @@ unsafe extern "system" fn bar_get_message_hook(code: i32, wparam: usize, lparam:
             if msg.message == WM_LBUTTONUP {
                 BAR_CLICK.store(true, Ordering::Relaxed);
             } else if msg.message == WM_RBUTTONUP {
+                crate::trace_log("hook: bar RBUTTONUP -> BAR_MENU_REQUEST");
                 let class = wide(TRAY_CLASS);
                 let tray = FindWindowW(class.as_ptr(), class.as_ptr());
                 if tray != 0 {
@@ -967,6 +971,8 @@ unsafe extern "system" fn on_tick(_: Hwnd, _: u32, _: usize, _: u32) {
 const TRAY_MENU_SHOW: usize = 1;
 const TRAY_MENU_SETTINGS: usize = 2;
 const TRAY_MENU_EXIT: usize = 3;
+/// MF_SEPARATOR：把「退出」与「设置」隔开，避免菜单上移/第二行位置误点直接退出。
+const MF_SEPARATOR: u32 = 0x0000_0800;
 
 /// 行情条右键菜单请求：主线程 WH_GETMESSAGE 钩子只读截获 WM_RBUTTONUP 后，
 /// PostMessage 到托盘线程，由 tray_wndproc 统一弹原生菜单（唯一一份，不与 egui 抢焦点）。
@@ -983,14 +989,16 @@ const BAR_MENU_REQUEST: u32 = WM_APP + 2;
 /// 2) TrackPopupMenu(TPM_RETURNCMD) 之后 PostMessage(WM_NULL) 让菜单正确消散；
 /// 3) 命令 ID 用守卫臂精确匹配，SHOW 项在 bar_mode 下不会出现也不会被误派发。
 unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
+    crate::trace_log(&format!("popup enter bar_mode={bar_mode}"));
     let menu = CreatePopupMenu();
     if menu == 0 {
         return;
     }
-    if !bar_mode {
-        AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
-    }
+    // 托盘与行情条共用同一份三项菜单：两处「设置」永远都是第二行，
+    // 避免行情条菜单少一项时用户按托盘习惯点第二行误触「退出」。
+    AppendMenuW(menu, MF_STRING, TRAY_MENU_SHOW, wide("显示主界面").as_ptr());
     AppendMenuW(menu, MF_STRING, TRAY_MENU_SETTINGS, wide("设置").as_ptr());
+    AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
     AppendMenuW(menu, MF_STRING, TRAY_MENU_EXIT, wide("退出").as_ptr());
     let mut p = Point { x: 0, y: 0 };
     if GetCursorPos(&mut p) != 0 {
@@ -1007,14 +1015,17 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
         // 关键：菜单消散。否则菜单继续捕获鼠标，点击“穿透”误触其它控件。
         PostMessageW(hwnd, WM_NULL, 0, 0);
         DestroyMenu(menu);
+        crate::trace_log(&format!("popup cmd={cmd} bar_mode={bar_mode}"));
         match cmd as usize {
-            TRAY_MENU_SHOW if !bar_mode => {
+            TRAY_MENU_SHOW => {
+                crate::trace_log("dispatch SHOW");
                 SHOW_MAIN.store(true, Ordering::Relaxed);
                 if let Some(c) = egui_ctx() {
                     c.request_repaint();
                 }
             }
             TRAY_MENU_SETTINGS => {
+                crate::trace_log("dispatch SETTINGS");
                 // 只置设置请求位；绝不发送 Close（退出只由 TRAY_MENU_EXIT 触发）。
                 SETTINGS.store(true, Ordering::Relaxed);
                 if let Some(c) = egui_ctx() {
@@ -1022,6 +1033,7 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
                 }
             }
             TRAY_MENU_EXIT => {
+                crate::trace_log("dispatch EXIT");
                 send_to_main(egui::ViewportCommand::Close);
             }
             _ => {}
@@ -1057,6 +1069,7 @@ unsafe extern "system" fn tray_wndproc(
                 }
                 WM_RBUTTONUP => {
                     // 托盘图标：三项菜单（显示主界面 / 设置 / 退出）。
+                    crate::trace_log("tray RBUTTONUP");
                     popup_context_menu(hwnd, false);
                 }
                 _ => {}
@@ -1065,6 +1078,7 @@ unsafe extern "system" fn tray_wndproc(
         }
         // 行情条右键：主线程钩子 PostMessage 委托到这里，弹两项菜单（设置 / 退出）。
         BAR_MENU_REQUEST => {
+            crate::trace_log("BAR_MENU_REQUEST received");
             popup_context_menu(hwnd, true);
             0
         }
@@ -1224,7 +1238,8 @@ fn run_message_loop() {
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
-        SetTimer(0, 1, 2000, on_tick as TimerProc);
+        // 500ms：任务栏沉浸层压住行情条后尽快恢复（原 2s 用户能感到停顿）。
+        SetTimer(0, 1, 500, on_tick as TimerProc);
         reposition_and_pin();
 
         loop {
@@ -1303,9 +1318,6 @@ fn silent_repin() {
             return;
         }
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, FLAGS);
-    }
-    if let Some(ctx) = egui_ctx() {
-        ctx.request_repaint();
     }
 }
 

@@ -1222,6 +1222,7 @@ impl eframe::App for StockApp {
         // 行情条右键菜单点过「设置」
         #[cfg(windows)]
         if taskbar::enabled() && taskbar::take_settings_request() {
+            crate::trace_log("SETTINGS consumed -> show_settings=true");
             self.show_settings = true;
         }
 
@@ -1387,6 +1388,7 @@ impl eframe::App for StockApp {
                 |settings_ui, _| {
                     // OS 标题栏 ✕ 与「取消」同语义。
                     if settings_ui.input(|i| i.viewport().close_requested()) {
+                        crate::trace_log("settings viewport close_requested");
                         close_requested = true;
                     }
                     // CentralPanel 铺满整个视口并绘制不透明 panel_fill；裸 root Ui

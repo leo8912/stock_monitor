@@ -166,6 +166,23 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
     out
 }
 
+/// 诊断日志（追加写 exe 同目录 trace.log）：定位「点设置就退出」的真实退出路径。
+/// 每条带毫秒时间戳与线程 id；写失败静默。
+pub(crate) fn trace_log(line: &str) {
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(|d| d.join("trace.log")))
+        .unwrap_or_else(|| std::env::temp_dir().join("stock-app-trace.log"));
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write as _;
+        let ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default();
+        let _ = writeln!(f, "{ms} {:?} {line}", std::thread::current().id());
+    }
+}
+
 /// GUI panic 落盘：exe 同目录 crash.log（取不到路径时回落 %TEMP%）。
 /// 追加写、带位置与强制回溯；写失败静默（不影响原 panic 流程）。
 fn install_panic_logger() {
@@ -485,11 +502,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 viewport: main_viewport_builder(codes.len(), &app_cfg),
                 ..Default::default()
             };
-            eframe::run_native(
+            let result = eframe::run_native(
                 "stock-app",
                 native_options,
                 Box::new(move |cc| Ok(Box::new(StockApp::new(cc, codes, app_cfg)))),
-            )?;
+            );
+            trace_log(&format!("run_native exited: ok={}", result.is_ok()));
+            result?;
             Ok(())
         }
     }
