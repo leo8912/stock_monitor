@@ -834,22 +834,49 @@ fn window_rect(hwnd: Hwnd) -> Option<(i32, i32, i32, i32)> {
     Some((r.left, r.top, r.right, r.bottom))
 }
 
-/// 按标题找行情条 HWND，并逐个用 PID 排除同名外部窗口（另一实例 / Python 版）。
-/// FindWindowW 只返回第一个匹配项，故用 FindWindowExW 继续向后枚举直到 PID 匹配。
-fn find_bar_window() -> Hwnd {
-    let title = wide(VIEWPORT_TITLE);
-    unsafe {
-        let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
-        while hwnd != 0 {
-            let mut pid = 0u32;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == GetCurrentProcessId() {
-                return hwnd;
-            }
-            hwnd = FindWindowExW(0, hwnd, std::ptr::null(), title.as_ptr());
-        }
-        0
+/// 通用按「标题 + 本进程 PID」找顶层窗口。
+/// 【白边根因修复】FindWindowW / FindWindowExW 对这些 winit 窗口实测返回 0，
+/// 导致 strip_main_window_frame 从未执行：ROOT 一直带着 WS_CAPTION/WS_BORDER/
+/// WS_EX_WINDOWEDGE，系统按默认浅色主题画标题栏 + 1px 边框（用户看到的白边，
+/// 激活时还会闪一下）。统一改用 EnumWindows 枚举 + 标题/PID 精确过滤。
+struct TitleLookup {
+    title: Vec<u16>,
+    found: Hwnd,
+}
+
+unsafe extern "system" fn enum_find_title(hwnd: Hwnd, lparam: isize) -> i32 {
+    let s = &mut *(lparam as *mut TitleLookup);
+    let mut buf = [0u16; 256];
+    // 必须挑「可见」的那个：winit 还会建一个同标题的隐藏辅助窗，
+    // 首个匹配常是它（style 少了 WS_VISIBLE），剥它的边框对真窗口无效。
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
     }
+    let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), 256) };
+    let tlen = s.title.len().saturating_sub(1); // wide() 末尾的 0
+    if n as usize == tlen && tlen > 0 && buf[..tlen] == s.title[..tlen] {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        if pid == unsafe { GetCurrentProcessId() } {
+            s.found = hwnd;
+            return 0;
+        }
+    }
+    1
+}
+
+fn find_window_by_title(title: &str) -> Hwnd {
+    let mut s = TitleLookup {
+        title: wide(title),
+        found: 0,
+    };
+    unsafe { EnumWindows(enum_find_title, &mut s as *mut _ as isize) };
+    s.found
+}
+
+/// 行情条 HWND（按标题 + PID 过滤，排除同名外部窗口）。
+fn find_bar_window() -> Hwnd {
+    find_window_by_title(VIEWPORT_TITLE)
 }
 
 /// 剥掉 OS 层残留的 1px 边框样式并关闭 DWM 非客户区渲染。
@@ -879,6 +906,12 @@ pub fn strip_window_frame(hwnd: Hwnd) -> bool {
         DwmSetWindowAttribute(hwnd, DWMWA_NCRENDERING_POLICY, &disabled, 4);
         let pref = DWMWCP_DONOTROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, 4);
+        // 即便样式已剥掉，DWM 仍可能按默认亮色画 1px 边框 / 标题栏残留：
+        // 显式把边框染成窗口底色并切沉浸式深色，彻底消掉白边。
+        let border = DWM_BORDER_DARK;
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border, 4);
+        let dark = 1u32;
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
         SetWindowPos(
             hwnd,
             0,
@@ -946,13 +979,13 @@ pub fn main_window_is_hidden() -> bool {
 /// 主行情窗 ROOT：按标题找 HWND，用进程 ID 排除同名外部窗口（如 Python 版）。
 /// 窗口创建完成才有 HWND；调用方在失败时下帧重试。
 pub fn strip_main_window_frame() -> bool {
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(ROOT_TITLE).as_ptr()) };
-    if hwnd == 0 {
-        return false;
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    let hwnd = find_window_by_title(ROOT_TITLE);
+    if !LOGGED.swap(true, Ordering::Relaxed) {
+        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 };
+        crate::trace_log(&format!("strip_main hwnd={hwnd} style=0x{style:X}"));
     }
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid != std::process::id() {
+    if hwnd == 0 {
         return false;
     }
     strip_window_frame(hwnd)
@@ -963,7 +996,7 @@ pub fn strip_main_window_frame() -> bool {
 /// 窗口关闭时自动复位，下次打开会重新处理。
 pub fn tint_settings_border() {
     static DONE: AtomicBool = AtomicBool::new(false);
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(SETTINGS_TITLE).as_ptr()) };
+    let hwnd = find_window_by_title(SETTINGS_TITLE);
     if hwnd == 0 {
         DONE.store(false, Ordering::Relaxed);
         return;
@@ -1003,7 +1036,7 @@ pub fn apply_settings_backdrop() {
         return;
     }
     static DONE: AtomicBool = AtomicBool::new(false);
-    let hwnd = unsafe { FindWindowW(std::ptr::null(), wide(SETTINGS_TITLE).as_ptr()) };
+    let hwnd = find_window_by_title(SETTINGS_TITLE);
     if hwnd == 0 {
         DONE.store(false, Ordering::Relaxed);
         return;
