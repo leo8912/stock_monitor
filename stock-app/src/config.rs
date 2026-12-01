@@ -100,6 +100,11 @@ pub struct AppConfig {
     pub taskbar_show_dark_flow: bool,
     /// 任务栏封单列开关（Rust 扩展；默认 true，用户明确要求显示）。
     pub taskbar_show_seal: bool,
+    // ── 方案B M1（用户最终 IA）：主界面每页个数 / 切换间隔（新配置位）──
+    /// 主界面每页显示只数（1-20；默认 3）。
+    pub main_per_page: u32,
+    /// 主界面翻页 / 轮播切换间隔（秒，1-60；默认 5）。
+    pub main_carousel_interval: u64,
     pub pinyin_db_path: Option<String>,
     // ── 阶段 3 新增 8 个配置位（S3-05；Rust 新增，无可对拍基准）──
     pub close_export_enabled: bool,
@@ -174,6 +179,9 @@ impl Default for AppConfig {
             taskbar_show_dark_flow: true,
             // 封单列默认开启；旧 config.json 缺键由 #[serde(default)] 补 true。
             taskbar_show_seal: true,
+            // 方案B M1：主界面每页个数 / 切换间隔默认值（与任务栏条口径对齐：3 / 5）。
+            main_per_page: 3,
+            main_carousel_interval: 5,
             pinyin_db_path: None,
             // 阶段 3：两个保险默认 false；4 个 wecom_* 恒 None（不读取、不落盘凭据）
             close_export_enabled: false,
@@ -234,6 +242,9 @@ impl AppConfig {
         self.font_size = self.font_size.clamp(8, 32);
         self.taskbar_carousel_interval = self.taskbar_carousel_interval.clamp(1, 60);
         self.taskbar_per_page = self.taskbar_per_page.clamp(1, 20);
+        // 方案B M1：主界面每页个数 / 切换间隔（新配置位收敛区间）。
+        self.main_per_page = self.main_per_page.clamp(1, 20);
+        self.main_carousel_interval = self.main_carousel_interval.clamp(1, 60);
         // taskbar_show_seal 为 bool，无越界取值；true 默认值由 Default / #[serde(default)]
         // 保证，sanitize 无需收敛（旧配置缺键同样取 true）。
         if self.font_family.trim().is_empty() {
@@ -902,8 +913,9 @@ mod tests {
         ] {
             assert!(value[key].is_null(), "默认配置 {key} 必须为 null");
         }
-        // save() 会写出全部 42 个字段（阶段 4 后 32 + 封单提醒 9 + main_hidden 1）
-        assert_eq!(value.as_object().map(|m| m.len()), Some(42));
+        // save() 会写出全部 44 个字段（阶段 4 后 32 + 封单提醒 9 + main_hidden 1
+        // + 方案B M1 的 main_per_page / main_carousel_interval 2 位）
+        assert_eq!(value.as_object().map(|m| m.len()), Some(44));
     }
 
     // ── 阶段 4 新增单测（S4-06，8 个）──
@@ -1037,9 +1049,9 @@ mod tests {
         };
         let text = serde_json::to_string(&c).unwrap();
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        // 封单骤降提醒 9 位 + main_hidden 1 位：阶段 4 后 32 + 9 + 1 = 42 键。
-        // 与 default_config_serializes_no_nonempty_credentials 的 42 断言一致。
-        assert_eq!(value.as_object().map(|m| m.len()), Some(42));
+        // 封单骤降提醒 9 位 + main_hidden 1 位 + 方案B M1 新增 2 位：
+        // 阶段 4 后 32 + 9 + 1 + 2 = 44 键（与默认配置断言一致）。
+        assert_eq!(value.as_object().map(|m| m.len()), Some(44));
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), text);
         assert_eq!(back.daily_report_times, vec!["10:00", "14:30"]);
@@ -1091,10 +1103,13 @@ mod tests {
 
     #[test]
     fn field_count_some_42() {
-        // 阶段 4 后 32 字段 + 封单骤降提醒 9 + main_hidden 1 = 42 字段。
+        // 阶段 4 后 32 字段 + 封单骤降提醒 9 + main_hidden 1
+        // + 方案B M1 新增 2 字段（main_per_page / main_carousel_interval）= 44 字段。
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(42));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(44));
+        assert_eq!(value["main_per_page"], 3);
+        assert_eq!(value["main_carousel_interval"], 5);
         assert_eq!(value["taskbar_show_seal"], true);
         for key in [
             "quant_enabled",
@@ -1187,7 +1202,11 @@ mod tests {
             ..AppConfig::default()
         };
         let text = serde_json::to_string(&c).unwrap();
-        assert!(serde_json::from_str::<AppConfig>(&text).unwrap().main_hidden);
+        assert!(
+            serde_json::from_str::<AppConfig>(&text)
+                .unwrap()
+                .main_hidden
+        );
         c.sanitize();
         assert!(c.main_hidden);
     }

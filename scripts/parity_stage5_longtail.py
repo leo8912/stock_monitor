@@ -107,15 +107,15 @@ CANONICAL_HEX_CASE = "C-26/install_scripts/2"
 # 整文件哈希已变化，故改为锁定 `[dependencies]` / `[dev-dependencies]` 段（G18）。
 CARGO_WHOLE_BASELINE = {
     "Cargo.toml": "5fd2ac6207d43338c4937c185c7575da9db7af51a5aaf2abe936711ea2c40ca8",
-    # 2026-12-01 收尾：授权新增 winresource（build-dependencies，exe 图标嵌入），
+    # 2026-12-01 方案B M1：授权新增 slint（Slint 设置窗独立进程），
     # Cargo.lock 整文件哈希随之更新；根 Cargo.toml 未变。
-    "Cargo.lock": "cab894bc1cd2c5c805529bd7b1658562c6d8eb1a9ef0112b9a8a4b61d86b146f",
+    "Cargo.lock": "4c755e598372f2002e8024c8f04cdcd707c4103199527fe90985ac88ce6d398f",
 }
 CARGO_DEP_BASELINE = {
     "Cargo.toml": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "stock-core/Cargo.toml": "df0a93fe1c620c7b464f5bc9ae331cb2d59a3ed406ed89dc87b5910568974feb",
-    # 同上：新增 [build-dependencies] winresource（仅构建期）。
-    "stock-app/Cargo.toml": "8bb96d682c4201a25058f531ab73e9ba993fddad29b1756f08a1fffc553055d4",
+    # 方案B M1：新增 [dependencies] slint（设置窗渲染栈）。
+    "stock-app/Cargo.toml": "eb25164865a5c53cc9853ee9b1dd3a130fad5e16a527337e9059449d64d17dda",
     "easyquotation/Cargo.toml": "5d8d94afb821a484941aac36e5be0bea7758b70c1a55fc26b584336398f317c8",
     "pyeasyquotation/Cargo.toml": "54dec1d756ae2b4488d001fc34d2595ef66cde93eea7fa83c2802494af54b5be",
 }

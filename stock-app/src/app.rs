@@ -1189,6 +1189,76 @@ fn settings_apply_theme(ui: &mut egui::Ui) {
     v.override_text_color = Some(UI_TEXT);
 }
 
+// ── 方案B M1：config.json / watchlist.json 热重载（Slint 设置窗自动保存后主窗立即生效）──
+static CFG_RELOAD_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static CFG_MTIME_SEEN_MS: AtomicU64 = AtomicU64::new(0);
+static WL_RELOAD_TICK_MS: AtomicU64 = AtomicU64::new(0);
+static WL_MTIME_SEEN_MS: AtomicU64 = AtomicU64::new(0);
+
+/// 单调时钟毫秒（仅用于「每秒最多一次」节流）。
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 文件 mtime 毫秒。用毫秒而非秒：步进器连点两次若落在同一秒，秒精度会漏掉第二次。
+fn file_mtime_ms(path: &Path) -> u64 {
+    path.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 每秒最多一次检查 config.json 的 mtime；文件变化则重新 `config::load()`。
+/// 首帧只记录基线（避免把既有 mtime 当成「刚被外部修改」而误刷一次）。
+/// 返回 true 表示 `*cfg` 已被更新，调用方需重新下发（taskbar::configure 等）。
+/// TODO(M2)：worker 线程 breadth/dark 间隔、quant 周期仍读启动快照，热重载未覆盖。
+fn reload_config_if_changed(cfg: &mut AppConfig) -> bool {
+    let now = now_ms();
+    if now.saturating_sub(CFG_RELOAD_TICK_MS.load(Ordering::Relaxed)) < 1000 {
+        return false;
+    }
+    CFG_RELOAD_TICK_MS.store(now, Ordering::Relaxed);
+    let mtime = file_mtime_ms(&config::config_path());
+    let seen = CFG_MTIME_SEEN_MS.load(Ordering::Relaxed);
+    if seen == 0 {
+        CFG_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
+        return false;
+    }
+    if mtime == seen {
+        return false;
+    }
+    CFG_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
+    *cfg = config::load();
+    true
+}
+
+/// Slint 设置窗增删/拖拽自选股写 watchlist.json → 主窗每秒最多一次重载并下发后台线程。
+/// 与 config 各自独立的 mtime 基线：只改自选股、不动配置时也能立即生效。
+fn reload_watchlist_if_changed(current: &mut Vec<String>) -> bool {
+    let now = now_ms();
+    if now.saturating_sub(WL_RELOAD_TICK_MS.load(Ordering::Relaxed)) < 1000 {
+        return false;
+    }
+    WL_RELOAD_TICK_MS.store(now, Ordering::Relaxed);
+    let mtime = file_mtime_ms(&watchlist_path());
+    let seen = WL_MTIME_SEEN_MS.load(Ordering::Relaxed);
+    if seen == 0 {
+        WL_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
+        return false;
+    }
+    if mtime == seen {
+        return false;
+    }
+    WL_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
+    *current = load_watchlist();
+    true
+}
+
 impl eframe::App for StockApp {
     /// 【第二十九轮】eframe 默认 clear_color 是 71% 不透明深灰：点击 / 激活
     /// 触发的「只清屏未绘制」帧会把这块灰底亮出来，表现为主界面闪白一下。
@@ -1198,6 +1268,22 @@ impl eframe::App for StockApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // 方案B M1：Slint 设置窗子进程写 config.json → 主窗每秒最多一次检查
+        // mtime，变化则重载 app_cfg、刷新间隔并重新下发行情条配置。
+        #[cfg(windows)]
+        {
+            if reload_config_if_changed(&mut self.app_cfg) {
+                self.cfg
+                    .interval
+                    .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
+                taskbar::configure(&self.app_cfg);
+                crate::trace_log("config hot-reloaded (mtime changed)");
+            }
+            if reload_watchlist_if_changed(&mut self.watchlist) {
+                self.commit_watchlist();
+                crate::trace_log("watchlist hot-reloaded (mtime changed)");
+            }
+        }
         // 【第十一轮】winit 0.30 的「无边框」窗口仍带 WS_BORDER / WS_EX_WINDOWEDGE，
         // DWM 按样式画 1px 边框；改 resizable 只动 WS_SIZEBOX，去不掉它。
         // HWND 要等窗口创建完才有，失败时下帧重试。
@@ -1466,7 +1552,13 @@ impl eframe::App for StockApp {
                 eprintln!("[bar] show_viewport_immediate 行={}", self.rows.len());
             }
             ctx.show_viewport_immediate(taskbar::viewport_id(), taskbar::builder(), |bar_ui, _| {
-                taskbar::bar_ui(&mut self.bar, bar_ui, &self.rows, self.breadth, self.has_seal);
+                taskbar::bar_ui(
+                    &mut self.bar,
+                    bar_ui,
+                    &self.rows,
+                    self.breadth,
+                    self.has_seal,
+                );
             });
         }
     }

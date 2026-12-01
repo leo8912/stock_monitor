@@ -1654,9 +1654,9 @@ fn cargo_toml_dependencies_unchanged() {
         ),
         (
             "Cargo.lock",
-            // 2026-12-01 收尾任务书授权新增 winresource（仅 build-dependencies，
-            // exe 文件图标嵌入用，不进运行时依赖树）；Cargo.lock 基线随之更新。
-            "cab894bc1cd2c5c805529bd7b1658562c6d8eb1a9ef0112b9a8a4b61d86b146f",
+            // 2026-12-01 方案B M1：用户拍板新增 slint（Slint 设置窗独立进程）；
+            // Cargo.lock 基线随之更新，保持 LF（.gitattributes）。
+            "4c755e598372f2002e8024c8f04cdcd707c4103199527fe90985ac88ce6d398f",
         ),
     ];
     for (rel, expected) in whole {
@@ -1678,8 +1678,8 @@ fn cargo_toml_dependencies_unchanged() {
         ),
         (
             "stock-app/Cargo.toml",
-            // 同上：新增 [build-dependencies] winresource（仅构建期）。
-            "8bb96d682c4201a25058f531ab73e9ba993fddad29b1756f08a1fffc553055d4",
+            // 方案B M1：新增 [dependencies] slint（设置窗渲染栈）。
+            "eb25164865a5c53cc9853ee9b1dd3a130fad5e16a527337e9059449d64d17dda",
         ),
         (
             "easyquotation/Cargo.toml",

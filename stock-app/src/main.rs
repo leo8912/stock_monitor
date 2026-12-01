@@ -26,6 +26,7 @@ mod model;
 mod quant_jobs;
 mod render;
 mod settings_logic;
+mod settings_slint;
 mod settings_ui;
 #[cfg(windows)]
 mod taskbar;
@@ -55,6 +56,7 @@ const HELP_TEXT: &str = "\
   --quant-dry-run      阶段 4：量化闭环 dry-run（防抖 + 合并 + payload 预览）
   --quant-parity-emit  阶段 4：重新发射 parity 的 Rust 产物
   --quant-log          阶段 4：显式触发 quant_alerts_log 内存库回读验证（默认关闭）
+  --settings-ui        打开 Slint 设置窗（独立进程；修改自动保存、立即生效）
   --help / -h          显示本帮助
 
 选项：
@@ -84,6 +86,8 @@ pub enum CliAction {
     QuantDryRun,
     QuantParityEmit,
     QuantLog,
+    // ── 方案B M1：独立 Slint 设置窗进程（docs/SLINT_MIGRATION_PLAN.md §3b）──
+    SettingsUi,
 }
 
 /// CLI 参数（阶段 3 / S3-06）。
@@ -137,6 +141,7 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
             "--quant-dry-run" => out.action = CliAction::QuantDryRun,
             "--quant-parity-emit" => out.action = CliAction::QuantParityEmit,
             "--quant-log" => out.action = CliAction::QuantLog,
+            "--settings-ui" => out.action = CliAction::SettingsUi,
             "--codes" => {
                 if let Some(raw) = args.get(i + 1) {
                     out.codes = Some(
@@ -173,7 +178,11 @@ pub(crate) fn trace_log(line: &str) {
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("trace.log")))
         .unwrap_or_else(|| std::env::temp_dir().join("stock-app-trace.log"));
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
         use std::io::Write as _;
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -189,8 +198,7 @@ fn install_panic_logger() {
     std::panic::set_hook(Box::new(|info| {
         let mut msg = format!(
             "[panic] {info}\n  at: {}\n",
-            info
-                .location()
+            info.location()
                 .map(|l| format!("{}:{}", l.file(), l.line()))
                 .unwrap_or_else(|| "unknown".to_string()),
         );
@@ -202,7 +210,11 @@ fn install_panic_logger() {
             .ok()
             .and_then(|e| e.parent().map(|d| d.join("crash.log")))
             .unwrap_or_else(|| std::env::temp_dir().join("stock-app-crash.log"));
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
             use std::io::Write as _;
             let _ = writeln!(f, "{msg}");
         }
@@ -369,7 +381,7 @@ mod win_console {
 /// 纯函数：只有 GUI 动作需要释放控制台；所有 CLI 动作保留 stdout/stderr。
 /// 抽成函数让「CLI 零回退」成为可离线断言的事实。
 fn should_detach_console(action: CliAction) -> bool {
-    action == CliAction::Gui
+    matches!(action, CliAction::Gui | CliAction::SettingsUi)
 }
 
 /// Windows 单实例：命名互斥锁（Local 命名空间，仅当前用户会话）。
@@ -481,6 +493,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::QuantDryRun => run_quant_dry_run(&cli),
         CliAction::QuantParityEmit => run_quant_parity_emit(&cli),
         CliAction::QuantLog => run_quant_log(&cli),
+        // 方案B M1：独立 Slint 设置窗进程，阻塞到窗口关闭；不进单实例 Guard。
+        CliAction::SettingsUi => settings_slint::run(),
         CliAction::Gui => {
             // GUI 控制台已释放，panic 信息会写进 NUL 无人可见；
             // 这里把 panic 落盘到 exe 同目录 crash.log，供实机排查（点设置即退这类）。
@@ -1023,6 +1037,8 @@ mod tests {
     fn console_detach_only_for_gui_action() {
         // 第九轮实机修复：GUI 无控制台，但所有 CLI 动作必须保留 stdout。
         assert!(should_detach_console(CliAction::Gui));
+        // 方案B M1：Slint 设置窗同样是 GUI 动作（无控制台）。
+        assert!(should_detach_console(CliAction::SettingsUi));
         for a in [
             CliAction::Once,
             CliAction::Stats,
@@ -1077,6 +1093,15 @@ mod tests {
         let cli2 = parse_cli(&[a("--push-dry-run")]);
         assert_eq!(cli2.action, CliAction::PushDryRun);
         assert!(!cli2.push);
+    }
+
+    #[test]
+    fn parse_cli_settings_ui() {
+        let cli = parse_cli(&[a("--settings-ui")]);
+        assert_eq!(cli.action, CliAction::SettingsUi);
+        assert!(HELP_TEXT.contains("--settings-ui"));
+        // 既有动作映射零回退
+        assert_eq!(parse_cli(&[a("--once")]).action, CliAction::Once);
     }
 
     #[test]

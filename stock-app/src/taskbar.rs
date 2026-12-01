@@ -344,7 +344,13 @@ fn converge_page(page: usize, pages: usize) -> (usize, bool) {
 }
 
 /// 行情条渲染，由 app.rs 的主 ui 通过 show_viewport_immediate 驱动。
-pub fn bar_ui(state: &mut BarState, ui: &mut egui::Ui, all: &[model::Row], breadth: Breadth, has_seal: bool) {
+pub fn bar_ui(
+    state: &mut BarState,
+    ui: &mut egui::Ui,
+    all: &[model::Row],
+    breadth: Breadth,
+    has_seal: bool,
+) {
     let rect = ui.max_rect();
     let painter = ui.painter().clone();
 
@@ -960,7 +966,11 @@ unsafe extern "system" fn enum_main_window(hwnd: Hwnd, lparam: isize) -> i32 {
 }
 
 fn scan_main_windows(hide: bool) -> MainWindowScan {
-    let mut s = MainWindowScan { hide, found: 0, visible: 0 };
+    let mut s = MainWindowScan {
+        hide,
+        found: 0,
+        visible: 0,
+    };
     unsafe { EnumWindows(enum_main_window, &mut s as *mut _ as isize) };
     s
 }
@@ -1107,6 +1117,25 @@ const BAR_MENU_REQUEST: u32 = WM_APP + 2;
 /// 1) 菜单唯一（egui 那份已删除）；
 /// 2) TrackPopupMenu(TPM_RETURNCMD) 之后 PostMessage(WM_NULL) 让菜单正确消散；
 /// 3) 命令 ID 用守卫臂精确匹配，SHOW 项在 bar_mode 下不会出现也不会被误派发。
+/// 方案B M1：拉起自身 `--settings-ui` 子进程（独立 Slint 事件循环，与主进程
+/// eframe 的 winit loop 互斥，必须分进程）。失败只写 trace_log，不影响主窗。
+fn spawn_settings_ui() {
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            crate::trace_log(&format!("settings spawn failed (current_exe): {e}"));
+            return;
+        }
+    };
+    match std::process::Command::new(exe).arg("--settings-ui").spawn() {
+        Ok(child) => {
+            crate::trace_log(&format!("settings child spawned pid={}", child.id()));
+            // 不 join：子进程生命周期独立，主进程继续跑 egui 事件循环。
+        }
+        Err(e) => crate::trace_log(&format!("settings spawn failed: {e}")),
+    }
+}
+
 unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
     crate::trace_log(&format!("popup enter bar_mode={bar_mode}"));
     let menu = CreatePopupMenu();
@@ -1122,7 +1151,12 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
     if !bar_mode {
         AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_SHOW, label_show.as_ptr());
     }
-    AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_SETTINGS, label_settings.as_ptr());
+    AppendMenuW(
+        menu,
+        MF_OWNERDRAW,
+        TRAY_MENU_SETTINGS,
+        label_settings.as_ptr(),
+    );
     // 不可选自绘占位项（item_data=0）画分隔线：即使误点第二行也不会触发退出。
     AppendMenuW(menu, MF_OWNERDRAW | MF_DISABLED, 0, std::ptr::null());
     AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_EXIT, label_exit.as_ptr());
@@ -1156,11 +1190,9 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
             }
             TRAY_MENU_SETTINGS => {
                 crate::trace_log("dispatch SETTINGS");
-                // 只置设置请求位；绝不发送 Close（退出只由 TRAY_MENU_EXIT 触发）。
-                SETTINGS.store(true, Ordering::Relaxed);
-                if let Some(c) = egui_ctx() {
-                    c.request_repaint();
-                }
+                // 方案B M1：设置窗改为独立 Slint 进程（--settings-ui）。
+                // 绝不发送 Close / 退出；egui 主窗渲染零改动。
+                spawn_settings_ui();
             }
             TRAY_MENU_EXIT => {
                 crate::trace_log("dispatch EXIT");
@@ -1244,7 +1276,10 @@ unsafe extern "system" fn tray_wndproc(
         // 自绘菜单的尺寸 / 绘制：系统默认菜单是白底，与暗色 UI 不符。
         WM_MEASUREITEM => {
             let m = &mut *(lparam as *mut MeasureItemStruct);
-            crate::trace_log(&format!("MEASURE ctl_type={} item_id={}", m.ctl_type, m.item_id));
+            crate::trace_log(&format!(
+                "MEASURE ctl_type={} item_id={}",
+                m.ctl_type, m.item_id
+            ));
             if m.ctl_type == ODT_MENU {
                 m.item_width = 168;
                 m.item_height = 26;
@@ -1255,7 +1290,16 @@ unsafe extern "system" fn tray_wndproc(
         }
         WM_DRAWITEM => {
             let d = &*(lparam as *const DrawItemStruct);
-            crate::trace_log(&format!("DRAW ctl_type={} item_id={} data={} rect={},{},{},{}", d.ctl_type, d.item_id, d.item_data, d.rc_item.left, d.rc_item.top, d.rc_item.right, d.rc_item.bottom));
+            crate::trace_log(&format!(
+                "DRAW ctl_type={} item_id={} data={} rect={},{},{},{}",
+                d.ctl_type,
+                d.item_id,
+                d.item_data,
+                d.rc_item.left,
+                d.rc_item.top,
+                d.rc_item.right,
+                d.rc_item.bottom
+            ));
             if d.ctl_type == ODT_MENU {
                 draw_dark_menu_item(d);
                 1

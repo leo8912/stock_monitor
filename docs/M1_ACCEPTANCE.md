@@ -39,6 +39,14 @@
 - 对照样图 `out/probe/mockup_v4_watchlist.png`
 - 托盘点「设置」后主进程仍存活（trace.log 有 `dispatch SETTINGS`，无 Close）
 
+## 5b. M1 集成验收结果（2026-12-01，lead 复核）
+
+- `cargo fmt --all` ✅；`cargo test -p stock-app` **144 passed / 0 failed**（原 142 + 新增 2）✅；`cargo build -p stock-app --release` ✅（3 条既有 win32 警告）
+- `cargo test -p stock-core --test stage4_signals --test stage5_longtail` 9/9 ✅；`scripts/parity_stage4_signals.py` **673/0** ✅；`scripts/check_publish_ready.py` **39 断言 / 0 FAIL** ✅（4 处既有 BLOCKED-BY-USER）
+- **集成期修复**（lead 审查发现）：① Slint 设置窗写 watchlist.json 后主窗原先不重载，导致增删/拖拽自选股不生效 → 新增 `reload_watchlist_if_changed()` + `commit_watchlist()` 下发；② 热重载 mtime 改毫秒精度，避免同秒连点漏刷；③ ✕ 字形缺字改「×」/「行尾删除」。
+- **已知既有真源漂移（非 M1 引入，本轮不修）**：`parity_stage5_longtail.py` 的 `C-19/release/global_replace_defect` 失败：Python 真源 `gen_stage5_golden.py:1362` 输入 `"1.0.dev1"` 期望 `'1.0.de1'`（全局替换掉 dev 里的 v），Rust `updater::normalize_tag_name` 按单测「只剥首个前导 v、dev 段保留」得 `'1.0.dev1'`。该 golden 与本轮改动零交集；Rust 侧 `stage5_longtail` 9/9 全绿。处置：**保留为真源缺陷记录**，另起任务裁决是否修 Python 真源，M1 不因此阻塞。
+- **M2 遗留**：worker 的 breadth/dark/quant 周期仍读启动快照；`font_family` 落盘但 egui 渲染未接线；拖拽无实时幽灵预览；侧栏搜索框为视觉占位；连续删除 toast 计时不重启；自动保存失败仅写 trace_log。
+
 ## 6. 提交纪律
 
 - M1 子任务不提交；由 lead 审查 diff 后统一提交

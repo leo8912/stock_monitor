@@ -18,6 +18,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
+# 方案B M1：独立 Slint 设置窗进程（docs/SLINT_MIGRATION_PLAN.md §3b）。
+# UI 内联在 settings_slint.rs 的 slint::slint! 宏里，不需要 build.rs / slint-build。
+slint = "1.19"
+
 # 仅构建期：把 assets/app_icon.ico 嵌入 exe 资源表（资源管理器 / 任务栏文件图标）。
 # 不进最终二进制依赖树，不影响 win32.rs「零运行时依赖」原则。
 [build-dependencies]
