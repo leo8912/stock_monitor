@@ -578,6 +578,8 @@ pub struct StockApp {
     last_main_click: Option<f64>,
     /// 设置窗口打开期间主行情窗是否已降为普通层级（z 序切换状态锁）
     settings_z_lowered: bool,
+    /// 设置窗口刚打开（托盘 / 行情条菜单触发尤其如此）：视口创建后补一次前置聚焦
+    settings_focus_pending: bool,
     /// 上一次实际下发的窗口尺寸
     last_size: Vec2,
     /// 上一次下发尺寸的时间（限流）
@@ -672,6 +674,7 @@ impl StockApp {
             settings_draft: None,
             last_main_click: None,
             settings_z_lowered: false,
+            settings_focus_pending: false,
             last_size: Vec2::ZERO,
             last_resize: None,
             max_window_height,
@@ -1212,6 +1215,8 @@ impl eframe::App for StockApp {
                 egui::ViewportCommand::WindowLevel(level),
             );
             self.settings_z_lowered = self.show_settings;
+            // 打开时记录待聚焦；关闭时清掉，避免陈旧聚焦。
+            self.settings_focus_pending = self.show_settings;
         }
 
         // 行情条右键菜单点过「设置」
@@ -1403,6 +1408,13 @@ impl eframe::App for StockApp {
                     SettingsAction::None => {}
                 }
             }
+        }
+
+        // 设置窗口刚打开时可能被系统压到后台（托盘 / 行情条菜单触发时尤其
+        // 如此，属焦点转移限制）：此刻视口已创建完毕，补一次前置聚焦。
+        if self.settings_focus_pending {
+            ctx.send_viewport_cmd_to(settings_viewport_id(), egui::ViewportCommand::Focus);
+            self.settings_focus_pending = false;
         }
 
         // 任务栏行情条：egui 二级视口（几何与 z 序由 taskbar 协调线程独占管理）

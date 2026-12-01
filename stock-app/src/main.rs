@@ -166,6 +166,32 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
     out
 }
 
+/// GUI panic 落盘：exe 同目录 crash.log（取不到路径时回落 %TEMP%）。
+/// 追加写、带位置与强制回溯；写失败静默（不影响原 panic 流程）。
+fn install_panic_logger() {
+    std::panic::set_hook(Box::new(|info| {
+        let mut msg = format!(
+            "[panic] {info}\n  at: {}\n",
+            info
+                .location()
+                .map(|l| format!("{}:{}", l.file(), l.line()))
+                .unwrap_or_else(|| "unknown".to_string()),
+        );
+        msg.push_str(&format!(
+            "  backtrace:\n{}\n\n",
+            std::backtrace::Backtrace::force_capture()
+        ));
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("crash.log")))
+            .unwrap_or_else(|| std::env::temp_dir().join("stock-app-crash.log"));
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            use std::io::Write as _;
+            let _ = writeln!(f, "{msg}");
+        }
+    }));
+}
+
 fn runtime() -> Result<tokio::runtime::Runtime, Box<dyn std::error::Error>> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -436,6 +462,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::QuantParityEmit => run_quant_parity_emit(&cli),
         CliAction::QuantLog => run_quant_log(&cli),
         CliAction::Gui => {
+            // GUI 控制台已释放，panic 信息会写进 NUL 无人可见；
+            // 这里把 panic 落盘到 exe 同目录 crash.log，供实机排查（点设置即退这类）。
+            install_panic_logger();
             // 单实例锁：仅 GUI 模式；CLI（--help / --once / --stats / 导出）不受影响。
             #[cfg(windows)]
             let _single_instance = match single_instance::Guard::acquire() {

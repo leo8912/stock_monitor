@@ -731,9 +731,6 @@ use crate::win32::*;
 // 线程专用 WH_GETMESSAGE 钩子只读截获，不替换 / 不打断 winit 的消息链。
 const WH_GETMESSAGE: i32 = 3;
 
-const GA_ROOT: u32 = 2;
-const WS_EX_TOPMOST: u32 = 0x0000_0008;
-
 extern "system" {
     fn SetWindowsHookExW(
         id_hook: i32,
@@ -743,10 +740,6 @@ extern "system" {
     ) -> isize;
     fn CallNextHookEx(hhook: isize, code: i32, wparam: usize, lparam: isize) -> isize;
     fn GetCurrentThreadId() -> u32;
-    /// 命中测试：屏幕坐标处的最上层窗口（is_bar_covered 判遮挡用）。
-    fn WindowFromPoint(point: Point) -> Hwnd;
-    /// 取窗口的根（顶层）窗口；GA_ROOT=2。
-    fn GetAncestor(hwnd: Hwnd, flags: u32) -> Hwnd;
 }
 
 /// 只读截获行情条 HWND 的鼠标消息：WM_LBUTTONUP 置位翻页请求；WM_RBUTTONUP
@@ -1297,48 +1290,23 @@ pub(crate) fn show_seal_alert(title: &str, body: &str) {
     }
 }
 
-/// 静默重抢 topmost。仅当行情条缺失 TOPMOST 或几何中心确实被其它窗口遮挡时，
-/// 才做 NOTOPMOST→TOPMOST 重抢；其余情况零 Win32 写调用、零 DWM 重排——
-/// 此前每次前台切换 / 每 2s 都无条件双跳 z 序，透明窗口被反复重排，表现为
-/// 点击桌面 / 切换前台时行情条「闪白一下」（第二十七轮实机修复）。
+/// 静默重抢 topmost：**单次** `HWND_TOPMOST` 重申，不 NOTOPMOST→TOPMOST 双跳。
+/// 依据：每 2s 的 `reposition_and_pin` 一直就是这样重申的，实机从未闪屏；而
+/// 双跳会让透明窗口瞬间掉出 topmost 带，DWM 重排表现为点击桌面 / 切换前台时
+/// 「闪白一下」（第二十七轮），条件化跳过又会使行情条被任务栏沉浸层压住后
+/// 不再回来（第二十八轮）。单次重申兼得「不闪屏」与「点击任务栏后必回来」。
 fn silent_repin() {
+    const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
     unsafe {
         let hwnd = find_bar_window();
         if hwnd == 0 {
             return;
         }
-        if is_topmost(hwnd) && !is_bar_covered(hwnd) {
-            return; // 已置顶且未被遮挡：纯空操作，不打 DWM 合成
-        }
-        const FLAGS: u32 = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, FLAGS);
         SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, FLAGS);
     }
     if let Some(ctx) = egui_ctx() {
         ctx.request_repaint();
     }
-}
-
-/// 行情条是否带 WS_EX_TOPMOST。
-fn is_topmost(hwnd: Hwnd) -> bool {
-    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
-}
-
-/// 行情条几何中心命中的根窗口是否不是自己（被其它窗口覆盖）。
-/// 纯只读命中测试，无副作用；取不到矩形 / 命中失败时按「未遮挡」处理。
-fn is_bar_covered(hwnd: Hwnd) -> bool {
-    let Some((x1, y1, x2, y2)) = window_rect(hwnd) else {
-        return false;
-    };
-    let pt = Point {
-        x: (x1 + x2) / 2,
-        y: (y1 + y2) / 2,
-    };
-    let hit = unsafe { WindowFromPoint(pt) };
-    if hit == 0 {
-        return false;
-    }
-    unsafe { GetAncestor(hit, GA_ROOT) != hwnd }
 }
 
 /// 重新定位（几何变化才需要真正动窗口），随后静默重抢
