@@ -6,7 +6,9 @@
 > （artifact: http://127.0.0.1:3425/a/4de6opwwpxgcg4fymxl5t42lty/）。
 > 现状截图对照：`out/probe/settings_real.png`（当前设置窗实机）。
 
-## 0. 架构裁决：为什么继续用 egui
+> **2026-12-01 二次更新：用户拍板方案B（Slint 迁移），本节 egui 结论降级为历史记录。**现行标准见 [docs/UI_STYLE_SPEC.md](UI_STYLE_SPEC.md)，迁移计划见 [docs/SLINT_MIGRATION_PLAN.md](SLINT_MIGRATION_PLAN.md)，设置功能搭配见 [docs/SETTINGS_IA_PROPOSAL.md](SETTINGS_IA_PROPOSAL.md)。
+
+## 0. 架构裁决：为什么继续用 egui（历史，已被方案B取代）
 
 | 项 | 说明 |
 |---|---|
