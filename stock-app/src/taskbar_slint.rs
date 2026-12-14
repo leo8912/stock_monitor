@@ -39,8 +39,8 @@ use slint::{ModelRc, SharedString, VecModel};
 
 use crate::app::{BarSnapshot, StockApp};
 use crate::taskbar;
-use crate::taskbar_data::{BarColumn, BarConfig};
 use crate::taskbar_data;
+use crate::taskbar_data::{BarColumn, BarConfig};
 
 slint::slint! {
     #[edition = "1.19"]
@@ -261,7 +261,9 @@ pub fn run(app: Arc<StdMutex<StockApp>>) -> Result<(), Box<dyn std::error::Error
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_millis(30));
             let Some(ui) = ui.upgrade() else { break };
-            let Ok(guard) = app_thread.lock() else { continue };
+            let Ok(guard) = app_thread.lock() else {
+                continue;
+            };
             let snap = guard.bar_snapshot();
             render(&ui, &snap);
         });
@@ -413,7 +415,10 @@ fn render(ui: &BarWindow, snap: &BarSnapshot) {
     }
 
     // 协调线程共享量：内容逻辑宽度 / DPR / has_seal（每帧回写）
-    taskbar::push_bar_logical_size(taskbar_data::content_width(&cols), ui.window().size().height as f32 / ui.window().scale_factor());
+    taskbar::push_bar_logical_size(
+        taskbar_data::content_width(&cols),
+        ui.window().size().height as f32 / ui.window().scale_factor(),
+    );
     taskbar::set_bar_has_seal(snap.has_seal);
     taskbar::set_bar_dpr(ui.window().scale_factor());
 }

@@ -408,7 +408,8 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
         let weak = weak.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
-                ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+                ui.window()
+                    .dispatch_event(slint::platform::WindowEvent::CloseRequested);
             }
         }
     });
@@ -516,7 +517,8 @@ fn sync_window_size(ui: &MainWindowUi, tick: &SlintTick, win: &mut WinState) {
     }
     win.last_resize = Some(Instant::now());
     win.last_size = want;
-    ui.window().set_size(slint::LogicalSize::new(want.0, want.1));
+    ui.window()
+        .set_size(slint::LogicalSize::new(want.0, want.1));
 }
 
 /// 主窗移动后防抖保存位置（1s；负坐标保留，副屏合法）

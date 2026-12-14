@@ -24,19 +24,27 @@ powershell -NoProfile -Command "iwr https://win.rustup.rs/x86_64 -OutFile rustup
 :: 2) 安装 stable 工具链（仓库 rust-toolchain.toml 已固定 channel = "stable"，保持一致）
 rustup-init.exe -y --default-toolchain stable
 
-:: 3) 补 CI 需要的组件
-cargo +stable component add clippy rustfmt
+:: 3) 补 CI 需要的组件（rustup 管理组件，不是 cargo）
+rustup component add clippy rustfmt
 ```
 
-**安装后验证**（新开终端，PATH 才会刷新）：
+**安装后验证**（新开终端，PATH 才会刷新；以下为 bat 语法，请在 cmd 里跑；PowerShell 里 `::` 注释会报解析错误，且 `where` 是 Where-Object 别名，请改用 Get-Command cargo）：
 
 ```bat
 cargo --version      :: 有输出版本号即成功
 rustc --version
-where cargo          :: 应输出 %USERPROFILE%\.cargo\bin\cargo.exe
+where cargo          :: cmd 语法；PowerShell 用 Get-Command cargo
 ```
 
 PATH 未刷新时可直接全路径调用：`%USERPROFILE%\.cargo\bin\cargo.exe --version`（scripts\build_bridge.ps1 内部就是这么假定 cargo 位置的）。
+
+**前置（2026-12-14 实测补充）**：rustup 只装编译器，Windows 上编译链接还需要 MSVC 链接器 link.exe——本机未装 Visual Studio Build Tools 时 cargo build 报 `linker `link.exe` not found`。补装：
+
+```bat
+winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--quiet --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+装完新开终端再 cargo build（winget 安装较慢，约数 GB）。
 
 **离线 / 镜像注意**：
 - rustup 默认从 static.rust-lang.org 下载工具链，国内网络慢时可换镜像：`set RUSTUP_DIST_SERVER=https://mirrors.ustc.edu.cn/rust-static`（或 rsproxy/sjtug 镜像）后再跑 rustup-init。

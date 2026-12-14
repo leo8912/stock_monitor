@@ -901,7 +901,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let codes = crate::app::load_watchlist();
 
     // 股票库只读打开：候选 / 名称解析。失败静默降级（候选不可用，代码直输仍可添加）。
-    let store = stock_core::StockStore::open_read_only(crate::config::data_dir().join("stocks.db")).ok();
+    let store =
+        stock_core::StockStore::open_read_only(crate::config::data_dir().join("stocks.db")).ok();
     let names: HashMap<String, String> = store
         .as_ref()
         .and_then(|s| s.all().ok())

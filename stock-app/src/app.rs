@@ -27,8 +27,7 @@ use stock_core::{SealAlertEvent, SealAlertTracker, StockRecord, StockStore};
 use crate::config::{self, AppConfig};
 use crate::export_jobs;
 use crate::model::{
-    fetch, fetch_breadth, fetch_dark_index_for_display,
-    Breadth, DarkIndex, Row, Snapshot,
+    fetch, fetch_breadth, fetch_dark_index_for_display, Breadth, DarkIndex, Row, Snapshot,
 };
 use crate::quant_jobs;
 use crate::render::now_hhmm;
@@ -855,8 +854,8 @@ pub fn default_watchlist() -> Vec<String> {
 // ── 设置界面离线单测（零网络 / 零写盘 / 零环境变量污染 / 零文件扫描）──────
 #[cfg(test)]
 mod settings_tests {
-    use crate::settings_logic::*;
     use super::*;
+    use crate::settings_logic::*;
 
     fn sample_watchlist() -> Vec<String> {
         vec!["sz000559".to_string(), "sh600879".to_string()]
