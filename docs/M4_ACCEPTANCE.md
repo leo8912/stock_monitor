@@ -5,6 +5,8 @@
 
 ## 1. 构建与测试（CI 必须全绿）
 
+> 本地门禁实测（2026-12-14，本机已装 Rust 1.100.1 + MSVC BuildTools）：1 ✅ fmt；2 ✅ stock-app 134 单测零回退；3 ✅ stock-core 全阶段零回退；4 ✅ workspace build exit=0；7 ✅ 发布就绪 39 断言 0 FAIL。5、6 ⏸ 未跑：venv 基解释器失效（parity/桥验证修复 venv 后执行；UI 迁移不动数据层，预期零变化）。CI push 后复核。
+
 1. `cargo fmt --all -- --check`
 2. `cargo test -p stock-app`（全量单测零回退；M4 只加纯函数 resolve_font_family，无新增单测，CI 冒烟覆盖）
 3. `cargo test -p stock-core`（全阶段既有门禁零回退：stage4_signals / stage5_longtail 等）

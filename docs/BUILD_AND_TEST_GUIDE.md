@@ -8,7 +8,7 @@
 
 | 事实 | 现状 | 影响 |
 |---|---|---|
-| Rust/cargo | **本机未安装**：cargo/rustc/rustup 均不在 PATH，C:\Users\leo89\.cargo 与 .rustup 均不存在 | 本地跑任何 cargo 命令前必须先装 Rust（见 §1.1） |
+| Rust/cargo | **已安装（2026-12-14 实测）**：cargo/rustc 1.100.1；MSVC BuildTools 14.44 已补装（link.exe 就绪，§1.1 前置） | 本地 cargo 命令可直接跑；fmt/clippy/test 门禁已本地全绿 |
 | Python 对拍环境 | D:\code\stock\.venv 存在，但 pyvenv.cfg 指向的基解释器 C:\Users\leo89\AppData\Local\Programs\Python\Python313\python.exe **已不存在** → venv 的 python.exe 启动报 "did not find executable" | parity*.py / verify_bridge.py 目前跑不通，需先修复 venv（见 §1.3） |
 | 系统 Python | PATH 的 python 为 Microsoft Store 3.15.3（无项目依赖） | 只够跑纯标准库门禁脚本（check_contract.py / check_publish_ready.py 需 3.11+） |
 | CI | .github/workflows/ci.yml 是唯一 workflow（push main/master + pull_request 触发） | **构建/验证以 CI 为门禁**；本地没跑通不算过 |
