@@ -5,7 +5,7 @@
 
 ## 1. 构建与测试（CI 必须全绿）
 
-> 本地门禁实测（2026-12-14，本机已装 Rust 1.100.1 + MSVC BuildTools）：1 ✅ fmt；2 ✅ stock-app 134 单测零回退；3 ✅ stock-core 全阶段零回退；4 ✅ workspace build exit=0；7 ✅ 发布就绪 39 断言 0 FAIL。5、6 ⏸ 未跑：venv 基解释器失效（parity/桥验证修复 venv 后执行；UI 迁移不动数据层，预期零变化）。CI push 后复核。
+> 本地门禁实测（2026-12-14，本机已装 Rust 1.100.1 + MSVC BuildTools）：1 ✅ fmt；2 ✅ stock-app 134 单测零回退；3 ✅ stock-core 全阶段零回退；4 ✅ workspace build exit=0；5 ✅ parity stage3/4/5 全过（stage4 基线哈希随 M4 依赖清理更新后 673 项零失败）；6 ✅ check_contract + verify_bridge 联网对拍 25 项全过；7 ✅ 发布就绪 39 断言 0 FAIL。CI push 后复核。
 
 1. `cargo fmt --all -- --check`
 2. `cargo test -p stock-app`（全量单测零回退；M4 只加纯函数 resolve_font_family，无新增单测，CI 冒烟覆盖）
@@ -17,13 +17,13 @@
 
 ## 2. 依赖清理核验
 
-- [ ] stock-app/Cargo.toml 已删 eframe / egui 两行；slint、winresource 及其他依赖不动
-- [ ] 全 stock-app/src grep：egui/eframe 仅存于注释（历史说明），零代码级引用
+- [x] stock-app/Cargo.toml 已删 eframe / egui 两行；slint、winresource 及其他依赖不动
+- [x] 全 stock-app/src grep：egui/eframe 仅存于注释（历史说明），零代码级引用
 - [ ] Cargo.lock 不手改：cargo build 时自动更新（eframe/egui 相关条目消失）
 
 ## 3. font_family 接线核验（M1 遗留 TODO(M2)）
 
-- [ ] 主窗字体族 = STOCK_APP_FONT env 覆盖 > app_cfg.font_family 配置位（docs/DECISIONS_2026-11-11.md §6 为权威）
+- [x] 主窗字体族 = STOCK_APP_FONT env 覆盖 > app_cfg.font_family 配置位（docs/DECISIONS_2026-11-11.md §6 为权威）
 - [ ] env 沿用既有约定（值为字体文件路径）：msyhbd/simhei/Deng 映射到系统族名，未知文件回落配置位
 - [ ] Slint 未装族名时自动回落系统默认字体（不改模板，Text 统一走窗口 default-font-family）
 - [ ] 设置窗改字体族 → 主窗下一拍（30ms）生效（渲染线程每拍 set，热重载链路同 font_size）

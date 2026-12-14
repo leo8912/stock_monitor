@@ -66,13 +66,15 @@ Q23_REQUIRED_CASES = (
 # 基线于阶段 5 A28 合法补 `readme = "README.md"`（[package] 空行替换、净增 0 行）后
 # 重新取值：仅 stock-core / stock-app 两份整文件哈希随已裁决的元数据变更更新，
 # 根 Cargo.toml 与 Cargo.lock 仍为阶段 4 原值；断言条数与强度不变。
+# 2026-12-14 方案B M4：stock-app 移除 eframe/egui、整栈 Slint 化（用户已裁决），
+# Cargo.lock 与 stock-app/Cargo.toml 整文件哈希随之更新；根 Cargo.toml 未变。
 CARGO_BASELINE = {
     "Cargo.toml": "5fd2ac6207d43338c4937c185c7575da9db7af51a5aaf2abe936711ea2c40ca8",
     # 2026-12-01 方案B M1：用户拍板新增 slint（Slint 设置窗独立进程），
     # Cargo.lock 与 stock-app/Cargo.toml 整文件哈希随之更新；根 Cargo.toml 未变。
-    "Cargo.lock": "4c755e598372f2002e8024c8f04cdcd707c4103199527fe90985ac88ce6d398f",
+    "Cargo.lock": "799f5d13de31d3c90410bff5e1d96bfa60d2de5530ff523dc79132726e0751f9",
     "stock-core/Cargo.toml": "39412f433c533bfefb7adb67c49467fb661865c192935fb5c1f8f5f0086f8e8a",
-    "stock-app/Cargo.toml": "76d285707550fdf03cf80325877e6eb39dd5814163db43efce962542f9b64ec1",
+    "stock-app/Cargo.toml": "be9df7777548ef35cff106e5ed1cc1c2fbbdbfc6edaf485b11966c9c0bd95b80",
 }
 
 TOLERANCE = 1e-9
