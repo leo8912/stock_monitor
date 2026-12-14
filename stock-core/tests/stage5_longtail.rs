@@ -1654,9 +1654,9 @@ fn cargo_toml_dependencies_unchanged() {
         ),
         (
             "Cargo.lock",
-            // 2026-12-01 方案B M1：用户拍板新增 slint（Slint 设置窗独立进程）；
+            // 2026-12-14 方案B M2–M4：egui/eframe 依赖已整体移除（Slint 迁移完成）；
             // Cargo.lock 基线随之更新，保持 LF（.gitattributes）。
-            "4c755e598372f2002e8024c8f04cdcd707c4103199527fe90985ac88ce6d398f",
+            "799f5d13de31d3c90410bff5e1d96bfa60d2de5530ff523dc79132726e0751f9",
         ),
     ];
     for (rel, expected) in whole {
@@ -1678,8 +1678,8 @@ fn cargo_toml_dependencies_unchanged() {
         ),
         (
             "stock-app/Cargo.toml",
-            // 方案B M1：新增 [dependencies] slint（设置窗渲染栈）。
-            "eb25164865a5c53cc9853ee9b1dd3a130fad5e16a527337e9059449d64d17dda",
+            // 方案B M2–M4：Slint 迁移完成，egui/eframe 依赖已移除。
+            "c92081c297e160d2011dd78b63fd08516756da640c56d4c9723659fbbbe0e170",
         ),
         (
             "easyquotation/Cargo.toml",

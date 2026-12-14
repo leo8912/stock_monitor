@@ -1,4 +1,5 @@
-//! 股票监控 GUI 原型（egui/eframe）+ 阶段 3 收盘导出 CLI。
+//! 股票监控 GUI（方案B M2：主行情窗 Slint 渲染；设置窗独立 Slint 进程）
+//! + 阶段 3 收盘导出 CLI。
 //!
 //! ```sh
 //! cargo run -p stock-app                          # 打开窗口
@@ -15,26 +16,30 @@
 //! 设计要点（原型阶段）：
 //! - 取数与渲染分离：后台线程用 tokio 拉数据，界面线程只消费通道消息
 //! - 数据/计算全部来自 `easyquotation` + `stock-core`，不依赖 Python
-//! - 中文字体从系统加载（egui 自带字体没有 CJK）
+//! - 中文字体从系统加载（Slint 默认字体不含 CJK；STOCK_APP_FONT 接线留 M3/M4）
 //! - 阶段 3：所有组表 / 状态机 / 消息 / payload 纯逻辑下沉 `stock-core`，
 //!   `stock-app` 只做参数解析、IO 与网络薄壳（H6：不命名 chrono/rusqlite 类型）
 
 mod app;
 mod config;
 mod export_jobs;
+mod main_window_slint;
 mod model;
 mod quant_jobs;
 mod render;
 mod settings_logic;
 mod settings_slint;
-mod settings_ui;
 #[cfg(windows)]
 mod taskbar;
+mod taskbar_data;
+#[cfg(windows)]
+mod taskbar_slint;
 #[cfg(windows)]
 mod win32;
 mod window;
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use app::StockApp;
 
@@ -232,10 +237,13 @@ fn resolve_codes(cli: &CliArgs) -> Vec<String> {
     cli.codes.clone().unwrap_or_else(app::load_watchlist)
 }
 
-/// GUI 初始视口：默认尺寸 + 高度上限（屏幕工作区 80% 的保守值），
-/// 并注入配置里的 window_pos。位置解析失败时不设置，交给 winit 默认居中。
+/// 当前 exe 路径（设置窗独立进程 / 子进程调用用；解析失败回落空串）
+pub fn current_exe_path() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_default()
+}
+
 /// lbh 2026-11-30：桌面主窗口不显示任务栏按钮。
-/// eframe 没有「跳过任务栏」开关，等窗口创建后用 Win32 补 WS_EX_TOOLWINDOW；
+/// Slint/winit 同样没有「跳过任务栏」开关，等窗口创建后用 Win32 补 WS_EX_TOOLWINDOW；
 /// 用进程 id 校验归属，避免误改其他进程的同名窗口。窗口重建（极少数路径）
 /// 后样式可能丢失，此处只保证常规启动路径生效。
 #[cfg(windows)]
@@ -291,33 +299,6 @@ fn spawn_hide_taskbar_button() {
             }
         }
     });
-}
-
-fn main_viewport_builder(rows: usize, cfg: &config::AppConfig) -> egui::ViewportBuilder {
-    let (w, h) = model::window_size_capped(rows.max(1), false, 720.0);
-    let mut builder = egui::ViewportBuilder::default()
-        .with_inner_size([w, h])
-        .with_decorations(false)
-        .with_transparent(true)
-        .with_always_on_top()
-        // 【第二十九轮】双击收起后记住状态：启动时若上次是隐藏，ROOT 直接
-        // 不可见（托盘图标 / 行情条仍可用），不再「下次启动又出现」。
-        .with_visible(!cfg.main_hidden)
-        // 【第十轮】无边框浮窗改为 resizable=false：Windows 上
-        // resizable=true 会附加 WS_THICKFRAME，DWM 画出一圈 resize 边框 / 阴影。
-        .with_resizable(false)
-        .with_title("A股行情监控")
-        // 自定义窗口图标：嵌入的 64x64 RGBA（深蓝玻璃 + 红绿K线 + 上升箭头），
-        // 与托盘图标同源，替代系统默认的空白图标。
-        .with_icon(std::sync::Arc::new(egui::IconData {
-            rgba: include_bytes!("../../assets/app_icon_64.rgba").to_vec(),
-            width: 64,
-            height: 64,
-        }));
-    if let Some((x, y)) = window::parse_window_pos(&cfg.window_pos) {
-        builder = builder.with_position(egui::pos2(x as f32, y as f32));
-    }
-    builder
 }
 
 /// Q-D 覆盖优先级：CLI `--output` > `AppConfig::export_dir` > 默认 `analysis_reports`。
@@ -515,16 +496,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
             #[cfg(windows)]
             spawn_hide_taskbar_button();
-            let native_options = eframe::NativeOptions {
-                viewport: main_viewport_builder(codes.len(), &app_cfg),
-                ..Default::default()
-            };
-            let result = eframe::run_native(
-                "stock-app",
-                native_options,
-                Box::new(move |cc| Ok(Box::new(StockApp::new(cc, codes, app_cfg)))),
-            );
-            trace_log(&format!("run_native exited: ok={}", result.is_ok()));
+            // StockApp 实例先绑定到 Arc：主窗渲染线程与行情条渲染线程共享
+            // （通道消费权归主窗 tick()，行情条只读快照，见 BarSnapshot）。
+            let app = Arc::new(Mutex::new(StockApp::new(codes, app_cfg)));
+            // 方案B M3：任务栏行情条 Slint 渲染线程（STOCK_APP_TASKBAR=0 关闭）。
+            // 独立线程跑第二个 Slint 事件循环；eframe 已退役，无共存冲突。
+            #[cfg(windows)]
+            if taskbar::enabled() {
+                let app_taskbar = app.clone();
+                std::thread::Builder::new()
+                    .name("taskbar-bar".into())
+                    .spawn(move || {
+                        let _ = taskbar_slint::run(app_taskbar);
+                    })
+                    .ok();
+            }
+            // 方案B M2：主行情窗由 Slint 渲染（main_window_slint::run），
+            // 业务逻辑（热重载/轮播/托盘联动/尺寸同步）仍在 StockApp::tick()。
+            let result = main_window_slint::run(Arc::clone(&app));
+            trace_log(&format!("main_window_slint exited: ok={}", result.is_ok()));
             result?;
             Ok(())
         }
@@ -998,25 +988,13 @@ mod tests {
     }
 
     #[test]
-    fn gui_viewport_restores_position_and_caps_height() {
-        let cfg = config::AppConfig::default();
-        let builder = main_viewport_builder(100, &cfg);
-        let size = builder.inner_size.expect("必须显式给初始尺寸");
-        assert!(size.y <= 720.0, "列表很长时高度必须封顶");
-        assert_eq!(builder.position, None);
-
-        let cfg2 = config::AppConfig {
-            window_pos: vec![120, -30],
-            ..config::AppConfig::default()
-        };
-        let builder2 = main_viewport_builder(2, &cfg2);
-        assert_eq!(builder2.position, Some(egui::pos2(120.0, -30.0)));
-        // 非法位置不注入，交给 winit 默认位置
-        let cfg3 = config::AppConfig {
-            window_pos: vec![1, 2, 3],
-            ..config::AppConfig::default()
-        };
-        assert_eq!(main_viewport_builder(2, &cfg3).position, None);
+    fn gui_initial_size_caps_height() {
+        // 方案B M2：初始尺寸改由 main_window_slint::run 设置，
+        // 这里验证其依赖的封顶语义（列表很长时高度封顶 720）。
+        let (_w, h) = model::window_size_capped(100, false, 720.0);
+        assert!(h <= 720.0, "列表很长时高度必须封顶");
+        let (_w2, h2) = model::window_size_capped(2, false, 720.0);
+        assert!(h2 < h, "行少时高度应更矮");
     }
 
     #[cfg(windows)]

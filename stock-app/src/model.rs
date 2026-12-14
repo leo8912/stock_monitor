@@ -68,6 +68,7 @@ pub struct Row {
 
 impl Row {
     /// 整行背景（lbh 2026-11-30：涨停/跌停不再用粉色底色高亮，固定 None）
+    #[allow(dead_code)]
     pub fn bg_hex(&self) -> Option<&'static str> {
         None
     }

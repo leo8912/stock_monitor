@@ -1,40 +1,19 @@
-//! 主窗口复刻（egui 自绘），布局/配色/字号逐项对齐 stock_monitor 的 PyQt 主界面。
+//! 主行情窗业务层（方案B M2：渲染已迁 Slint，见 `main_window_slint.rs`）。
 //!
-//! # 对齐依据
-//!
-//! `scripts/dev/measure_main_window.py` 实测（DPR=1.5）：
-//!
-//! - 窗口 309×218（7 行），无边框 + 置顶 + 半透明
-//! - 顶部 3px 涨跌家数条：红(上涨) - 灰(平盘) - 绿(下跌) 按家数比例分段
-//! - 行高 30px，无表头/网格/滚动条
-//! - 列宽：名称 90 / 价格 66 / 涨跌幅 70 / (封单 70) / 暗盘 78，另留 5px
-//! - 字体 13px 粗体，名称左对齐，其余右对齐
-//!
-//! # 设置界面
-//!
-//! 独立 OS 视口 860×620，schema 3 的 3 个页签（行情条 / 自选股 / 外观），
-//! 苹果玻璃拟态深蓝灰三层 + 系统蓝强调色，红绿只给行情数值。
-//! 第十九轮起设置窗为**普通层级**：不再置顶，打开期间把主行情窗从
-//! `AlwaysOnTop` 临时降为 `Normal`（否则置顶浮窗会盖住设置窗），关闭后恢复。
-//!
-//! draft（草稿）语义：取消 / ✕ 一律回滚，保存才校验 → 落盘 → 下发。
-//! 字段真源见 `ui/settings.spec.js`，令牌见 `ui/tokens.css`，
-//! 架构与迁移步骤见 `docs/UI_ARCHITECTURE.md`。
+//! 本模块只保留与渲染无关的业务逻辑：
+//! - config.json / watchlist.json mtime 热重载（Slint 设置窗自动保存后主窗立即生效）
+//! - 后台取数 worker（行情 / 涨跌家数 / 暗盘 / 收盘导出 / 量化扫描调度）
+//! - drain() 通道消费：快照、目录、封单骤减预警弹窗
+//! - 轮播翻页（main_page_bounds）、托盘隐藏/恢复联动、窗口位置写盘
 //!
 //! # 主界面收起
 //!
-//! 双击主行情窗（或右键「收起主界面」）→ `ViewportCommand::Minimized(true)`：
-//! 窗口从屏幕消失、数据照常在后台刷新，系统任务栏按钮是 100% 可靠的恢复
-//! 入口；任务栏行情条右键「显示主界面」是辅助入口，恢复动作顺序见
-//! [`restore_steps`]。**不用 `Visible(false)` 真隐藏**：实机验证发现 ROOT
-//! 隐藏后 egui 子视口的右键菜单不再可靠弹出，把唯一恢复入口挂在一个
-//! 会消失的菜单上，等于把界面藏死。
-//!
-//! 第十七轮：自选股页合并为「一个查询入口 + 一个有名称的列表」，见
-//! [`WatchlistView`] 与 `settings_watchlist_page`；候选名称由只读 `StockStore`
-//! 解析，目录未就绪时仍允许按代码直接添加。
-//!
-//! 可测逻辑集中在 [`settings_logic`] 纯函数模块，离线单测见文件末 `settings_tests`。
+//! 双击主行情窗（或右键「收起主界面」）→ 隐藏到系统托盘：窗口从屏幕消失、
+//! 数据照常在后台刷新；行情条右键「显示主界面」与托盘是恢复入口，
+// 方案B迁移过渡：egui 时代部分流程（还原/双击/设置持久化）尚未接线，
+// dead_code 告警先放行；接线或删除后移除本允许项。
+#![allow(dead_code)]
+//! 恢复顺序见 [`restore_steps`]（先 Show 再 Focus，否则 Focus 静默失效）。
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -43,49 +22,18 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{
-    Align, Align2, Color32, CornerRadius, FontFamily, Frame, Layout, Margin, Pos2, Rect, RichText,
-    Sense, Stroke, Vec2,
-};
 use stock_core::{SealAlertEvent, SealAlertTracker, StockRecord, StockStore};
 
 use crate::config::{self, AppConfig};
 use crate::export_jobs;
 use crate::model::{
-    columns_for_font, fetch, fetch_breadth, fetch_dark_index_for_display, window_size_capped,
-    Breadth, DarkIndex, Row, Snapshot, ROW_HEIGHT, STATUS_BAR_HEIGHT,
+    fetch, fetch_breadth, fetch_dark_index_for_display,
+    Breadth, DarkIndex, Row, Snapshot,
 };
 use crate::quant_jobs;
-use crate::render::{bg_color, hex, now_hhmm, row_font};
+use crate::render::now_hhmm;
 #[cfg(windows)]
 use crate::taskbar;
-use crate::window::encode_window_pos;
-
-// ── 设置界面视觉令牌（第十四轮：交易终端 · 单色仪表）────────────────────
-// 设计审核结论：旧版 17 个令牌里蓝 / 绿 / 黄 / 红四种彩色徽章同时出现，
-// 且每张卡片都带描边，实机糊成一团。现收敛为「中性灰阶 + 唯一琥珀强调色」：
-// 琥珀只用于选中态、开关、滑块与主按钮；红 / 绿只用于行情数值（A 股涨红跌绿）。
-// 只在设置视口的 Ui 上生效（style_mut 是 Ui 本地副本），主行情窗 / 行情条零改动。
-// 玻璃拟态（第十八轮）：冷蓝灰三层递进 —— 底 / 面板 / 半透明卡片，
-// 1px 冷光描边模拟玻璃边缘高光，唯一强调色为系统蓝 #0A84FF。
-// 这组常量只在设置窗口的绘制函数里引用（主行情窗 / 行情条有自己的色板），
-// 因此可以安全地整体换肤而不影响红涨绿跌的数值语义。
-pub(crate) const UI_BG: Color32 = Color32::from_rgb(16, 20, 28);
-pub(crate) const UI_PANEL: Color32 = Color32::from_rgb(22, 27, 38);
-pub(crate) const UI_SURFACE: Color32 = Color32::from_rgb(28, 34, 47);
-pub(crate) const UI_LINE: Color32 = Color32::from_rgb(58, 70, 92);
-pub(crate) const UI_INPUT: Color32 = Color32::from_rgb(33, 40, 55);
-pub(crate) const UI_TEXT: Color32 = Color32::from_rgb(242, 246, 252);
-pub(crate) const UI_SUB: Color32 = Color32::from_rgb(198, 208, 224);
-pub(crate) const UI_MUTED: Color32 = Color32::from_rgb(142, 155, 176);
-pub(crate) const UI_FAINT: Color32 = Color32::from_rgb(100, 112, 132);
-pub(crate) const UI_ACCENT: Color32 = Color32::from_rgb(10, 132, 255);
-pub(crate) const UI_ACCENT_DIM: Color32 = Color32::from_rgb(18, 42, 72);
-pub(crate) const UI_ERR: Color32 = Color32::from_rgb(255, 105, 97);
-pub(crate) const UI_ERR_DIM: Color32 = Color32::from_rgb(58, 30, 34);
-// 行情数值仍按 A 股习惯：涨红跌绿，不跟随主题强调色。
-pub(crate) const UI_UP: Color32 = Color32::from_rgb(240, 84, 76);
-pub(crate) const UI_DOWN: Color32 = Color32::from_rgb(53, 178, 122);
 
 // ── 主界面收起 / 恢复（第十九轮）──────────────────────────────────────
 
@@ -231,12 +179,7 @@ fn emit_seal_alerts(events: &[SealAlertEvent]) {
     }
 }
 
-fn spawn_worker(
-    cfg: Arc<SharedCfg>,
-    ctx: egui::Context,
-    tx: Sender<WorkerMsg>,
-    app_cfg: AppConfig,
-) {
+fn spawn_worker(cfg: Arc<SharedCfg>, tx: Sender<WorkerMsg>, app_cfg: AppConfig) {
     std::thread::spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(3)
@@ -256,7 +199,6 @@ fn spawn_worker(
         {
             let dark_shared = Arc::clone(&dark_shared);
             let dark_cfg = Arc::clone(&cfg);
-            let dark_ctx = ctx.clone();
             let dark_tx = tx.clone();
             let dark_app_cfg = app_cfg.clone();
             std::thread::spawn(move || {
@@ -309,8 +251,8 @@ fn spawn_worker(
                         };
                         let _ = dark_tx.send(WorkerMsg::Dark(DarkStatus { date, count, note }));
                         // 新暗盘到位后立刻重取行情；只置位，不在此处做网络 IO。
+                        // 渲染唤醒：Slint 渲染线程 30ms 一拍轮询 tick，无需跨线程 repaint。
                         dark_cfg.force.store(true, Ordering::Relaxed);
-                        dark_ctx.request_repaint();
                     }
                     std::thread::sleep(Duration::from_millis(120));
                 }
@@ -349,7 +291,6 @@ fn spawn_worker(
                 }
                 let _ = tx.send(WorkerMsg::Snapshot(snapshot));
                 quotes_at = Some(Instant::now());
-                ctx.request_repaint();
             }
 
             // 收盘窗口自动导出（P0-1）：60s 轮询，默认关闭时零开销/零副作用。
@@ -370,7 +311,6 @@ fn spawn_worker(
                 let summary = run_quant_tick(&rt, &codes);
                 quant_scan.mark_scanned(now);
                 let _ = tx.send(WorkerMsg::Quant(summary));
-                ctx.request_repaint();
             }
 
             // 暗盘已拆到独立线程 + 25s 总超时；主循环只消费共享快照，
@@ -421,137 +361,43 @@ async fn fetch_breadth_if_due(
     fetch_breadth().await
 }
 
-// ── 设置窗口的纯逻辑层 ────────────────────────────────────────────────
-//
-// 全部函数零 IO / 零网络 / 零环境变量读取；env 值一律以参数注入，便于离线单测。
-// UI 只负责把控件绑到 `SettingsDraft`，把「确定」的结果交给 `validate_draft` +
-// `apply_draft`，把「取消」交给 `discard_draft`。这样「编辑只作用于草稿」是
-// 结构性的：草稿之外没有任何写 `app_cfg` / `watchlist` 的路径。
+// ── 设置纯逻辑层（settings_logic 单测零回退；Slint 设置窗直接消费）──────
 
-use crate::settings_logic::{self, SettingsDraft, SettingsTab};
-use crate::settings_ui::{
-    settings_appearance_page, settings_display_page, settings_nav_button, settings_watchlist_page,
-};
-
-/// 自选股页每帧的只读视图。在 `update()` 的 UI 闭包外算好，避免同时
-/// 借用只读 `StockStore` 与 `&mut self`；页面函数只消费它，不做 IO。
-#[derive(Debug, Default)]
-pub(crate) struct WatchlistView {
-    /// 草稿列表 `code → 名称`；目录里没有记录时不入表，UI 回落显示代码。
-    pub names: HashMap<String, String>,
-    /// 输入可被规范化成代码时的「直接添加」候选。
-    pub direct: Option<WatchlistDirect>,
-    /// 目录搜索命中（已过滤已在列表 / 与 direct 重复的代码）。
-    pub results: Vec<WatchlistHit>,
-    /// 目录是否已有数据：区分「没匹配」与「目录还没准备好」。
-    /// 取自启动期缓存而非每帧查库。
-    pub catalog_ready: bool,
+/// Slint 主窗每帧消费的渲染快照（纯数据，窗口层只搬运不计算）
+#[derive(Debug, Clone)]
+pub struct SlintTick {
+    pub app_cfg: AppConfig,
+    pub rows: Vec<Row>,
+    pub breadth: Breadth,
+    pub has_seal: bool,
+    /// 主界面轮播当前页（0-based；配合 main_per_page 分页渲染）
+    pub main_page: usize,
+    /// 行情条右键「显示主界面」请求（本帧消费一次）
+    pub show_main: bool,
+    /// 启动恢复隐藏态未完成（窗口层据此持续隐藏直到 OS 确认）
+    pub hide_pending: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WatchlistDirect {
-    pub code: String,
-    pub name: Option<String>,
-    pub added: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct WatchlistHit {
-    pub code: String,
-    pub name: String,
-    pub market: &'static str,
-    /// 已在草稿自选列表：仍显示命中，但不可重复添加（UI 显示「已在自选」）。
-    pub added: bool,
-}
-
-/// 市场徽标：纯前缀判断，目录缺失时也能显示，零依赖且可离线断言。
-pub(crate) fn market_badge(code: &str) -> &'static str {
-    if code.starts_with("hk") {
-        "港"
-    } else if code.starts_with("sh000") || code.starts_with("sz399") {
-        "指数"
-    } else if code.starts_with("sh") {
-        "沪"
-    } else if code.starts_with("sz") {
-        "深"
-    } else if code.starts_with("bj") {
-        "京"
-    } else {
-        "A"
-    }
-}
-
-/// 构造自选股页的只读视图。`store` 为 None 或目录为空时仍支持按代码直接添加。
-fn build_watchlist_view(
-    store: Option<&StockStore>,
-    draft: Option<&SettingsDraft>,
-    catalog_names: &HashMap<String, String>,
-) -> WatchlistView {
-    let Some(d) = draft else {
-        return WatchlistView::default();
-    };
-    let mut view = WatchlistView {
-        catalog_ready: !catalog_names.is_empty(),
-        ..Default::default()
-    };
-
-    // 名称一律取自启动期缓存，零逐帧 SQLite 查询；缓存没有就回落显示代码。
-    for code in &d.watchlist {
-        if let Some(name) = catalog_names.get(code) {
-            view.names.insert(code.clone(), name.clone());
-        }
-    }
-
-    let query = d.query.trim();
-    if query.is_empty() {
-        return view;
-    }
-
-    if let Some((code, added)) = settings_logic::direct_add_candidate(query, &d.watchlist) {
-        let name = catalog_names.get(&code).cloned();
-        view.direct = Some(WatchlistDirect { code, name, added });
-    }
-
-    if let Some(rows) = store.and_then(|s| s.search(query, 5).ok()) {
-        for r in rows {
-            if view.direct.as_ref().map(|x| x.code.as_str()) == Some(r.code.as_str()) {
-                continue;
-            }
-            if view.results.iter().any(|h| h.code == r.code) {
-                continue;
-            }
-            // 已在自选的命中也保留：显示「已在自选」而非静默过滤，
-            // 否则用户搜一只已存在的股票会得到「没找到」的错觉。
-            view.results.push(WatchlistHit {
-                market: market_badge(&r.code),
-                added: d.watchlist.contains(&r.code),
-                code: r.code,
-                name: r.name,
-            });
-        }
-    }
-    view
-}
-
-/// 设置窗口底部按钮栏的动作（在 UI 闭包里收集，闭包外执行副作用）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SettingsAction {
-    None,
-    Confirm,
-    Cancel,
+/// 行情条渲染线程的只读快照（方案B M3：bar 线程不 drain 通道，
+/// 通道由主窗 tick() 独占消费，避免同一条消息被两边重复处理）。
+#[derive(Debug, Clone)]
+pub struct BarSnapshot {
+    pub rows: Vec<Row>,
+    pub breadth: Breadth,
+    pub has_seal: bool,
 }
 
 pub struct StockApp {
     cfg: Arc<SharedCfg>,
     rx: Receiver<WorkerMsg>,
-    app_cfg: AppConfig,
+    pub(crate) app_cfg: AppConfig,
     /// 股票目录库（schema 与 Python 版 stocks.db 一致）；打开失败时降级为 None
     store: Option<StockStore>,
     /// 阶段 2：启动期一次性只读导入的拼音表（code → pinyin/abbr）。
     /// 库不存在 / 打不开时静默降级为空 Map，主界面零影响。
     pinyin_map: stock_core::PinyinMap,
     /// 股票目录 `code → 名称` 缓存：启动时从库里一次性装入，Catalog 消息
-    /// 增量更新。设置页每帧要显示自选股名称，避免逐只做 SQLite 查询。
+    /// 增量更新。
     catalog_names: HashMap<String, String>,
 
     rows: Vec<Row>,
@@ -564,51 +410,21 @@ pub struct StockApp {
     dark_note: Option<String>,
     errors: Vec<String>,
     last_update: Option<String>,
-    /// P0-2 第二步：最近一次量化扫描的汇总（仅统计，供设置页如实展示）。
+    /// P0-2 第二步：最近一次量化扫描的汇总（仅统计）
     quant_summary: Option<quant_jobs::ScanSummary>,
 
     watchlist: Vec<String>,
-    show_settings: bool,
-    /// 当前选中的设置页签（UI 状态，不属于草稿）
-    settings_tab: SettingsTab,
-    /// 设置草稿：`Some` 仅当设置窗口打开；取消 / ✕ / 确定成功后一律丢弃
-    settings_draft: Option<SettingsDraft>,
-    /// 上一次在主行情窗上的左键点击时间（秒，取 egui `input.time`）。
-    /// 只用于自己判定双击，见 [`is_double_click`]。
-    last_main_click: Option<f64>,
-    /// 设置窗口打开期间主行情窗是否已降为普通层级（z 序切换状态锁）
-    settings_z_lowered: bool,
-    /// 设置窗口刚打开（托盘 / 行情条菜单触发尤其如此）：视口创建后补一次前置聚焦
-    settings_focus_pending: bool,
     /// 启动恢复隐藏态的剩余重试帧数；OS 报告已隐藏 / 用户恢复主窗即归零。
     pending_initial_hide: u16,
-    /// 上一次实际下发的窗口尺寸
-    last_size: Vec2,
-    /// 上一次下发尺寸的时间（限流）
-    last_resize: Option<Instant>,
-    /// 主窗高度上限：取屏幕工作区高度的 80%（CreationContext 注入，纯字段）。
-    max_window_height: f32,
-    /// 窗口位置防抖保存时间（1s），避免拖动时每帧写盘。
-    last_pos_save: Option<Instant>,
-    /// 任务栏行情条状态（仅 Windows）
-    #[cfg(windows)]
-    bar: taskbar::BarState,
+    /// 主界面轮播当前页（0-based；配合 main_per_page 分页渲染）。
+    main_page: usize,
+    /// 主界面轮播上次翻页时间（用于按 main_carousel_interval 定时翻页）。
+    main_last_flip: Option<Instant>,
 }
 
 impl StockApp {
-    pub fn new(
-        cc: &eframe::CreationContext<'_>,
-        codes: Vec<String>,
-        mut app_cfg: AppConfig,
-    ) -> Self {
-        install_fonts(&cc.egui_ctx);
-        cc.egui_ctx.set_visuals(egui::Visuals::dark());
-        cc.egui_ctx.all_styles_mut(|s| {
-            s.spacing.item_spacing = Vec2::new(8.0, 6.0);
-        });
+    pub fn new(codes: Vec<String>, mut app_cfg: AppConfig) -> Self {
         app_cfg.sanitize();
-        let max_window_height = (cc.egui_ctx.viewport_rect().height() * 0.8)
-            .max(ROW_HEIGHT * 3.0 + STATUS_BAR_HEIGHT + 10.0);
 
         // 6 个 taskbar_* 配置位进程级下发。注意：这不改变 taskbar::enabled()
         // 的视口开关语义（STOCK_APP_TASKBAR=0 关闭、未设置时默认开启视口）。
@@ -621,9 +437,9 @@ impl StockApp {
             interval: AtomicU64::new(app_cfg.refresh_secs),
         });
         let (tx, rx) = channel();
-        spawn_worker(cfg.clone(), cc.egui_ctx.clone(), tx, app_cfg.clone());
+        spawn_worker(cfg.clone(), tx, app_cfg.clone());
 
-        // 与 Python 版 stocks.db 同 schema 的本地股票库，用于设置窗口搜索。
+        // 与 Python 版 stocks.db 同 schema 的本地股票库，供 Slint 设置窗候选解析。
         // 打开失败不阻断主界面（搜索功能降级为不可用）。
         let store = match StockStore::open(config::data_dir().join("stocks.db")) {
             Ok(s) => Some(s),
@@ -634,7 +450,6 @@ impl StockApp {
         };
 
         // 启动期一次性装入 code → 名称；Catalog 到达时再增量更新。
-        // 设置页每帧都要给自选股标名字，不能逐只查库。
         let catalog_names: HashMap<String, String> = store
             .as_ref()
             .and_then(|s| s.all().ok())
@@ -645,9 +460,11 @@ impl StockApp {
         // 失败静默降级为空 Map，不阻断主界面；真正的填充在 drain() 的 Catalog 分支。
         let pinyin_map = stock_core::import_pinyin_from(app_cfg.resolve_pinyin_db_path());
 
+        // M3：行情条 egui 视口随 eframe 一起退役；协调线程（托盘/热键/边框剥离/
+        // 显隐兜底）保留，bar_ui 渲染在 M3 用 Slint 重写。
         #[cfg(windows)]
         if taskbar::enabled() {
-            taskbar::spawn_coordinator(cc.egui_ctx.clone(), app_cfg.main_hidden);
+            taskbar::spawn_coordinator(app_cfg.main_hidden);
         }
 
         Self {
@@ -668,38 +485,14 @@ impl StockApp {
             last_update: None,
             quant_summary: None,
             watchlist: codes,
-            // STOCK_APP_OPEN_SETTINGS=1：启动直接进设置页（也用于自动化截图验收）。
-            show_settings: settings_logic::open_settings_on_start(
-                std::env::var("STOCK_APP_OPEN_SETTINGS").ok().as_deref(),
-            ),
-            settings_tab: SettingsTab::default(),
-            settings_draft: None,
-            last_main_click: None,
-            settings_z_lowered: false,
-            settings_focus_pending: false,
             pending_initial_hide: if app_cfg.main_hidden { 600 } else { 0 },
-            last_size: Vec2::ZERO,
-            last_resize: None,
-            max_window_height,
-            // 启动后先等 1s 再允许保存位置：避开 winit 尚未应用 with_position 的过渡帧。
-            last_pos_save: Some(Instant::now()),
-            #[cfg(windows)]
-            bar: taskbar::BarState::new(),
+            main_page: 0,
+            main_last_flip: None,
         }
     }
 
-    /// 双击主界面 / 右键「收起主界面」：隐藏主窗到右下角系统托盘。
-    /// 用 `Visible(false)` 而非 `Minimized(true)`：后者会在任务栏留下按钮、
-    /// 缩到任务栏中间；隐藏则完全不占任务栏，只留托盘图标（原生菜单 + 热键
-    /// + 行情条右键三条恢复入口均可唤起）。幂等无状态。
-    fn minimize_main(&mut self, ctx: &egui::Context) {
-        self.set_main_hidden(true);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-    }
-
-    /// 显隐状态写盘：下次启动 main_viewport_builder 的 with_visible 据此复原。
-    /// config::save 是原子写且失败静默（不影响本次隐藏 / 恢复动作）。
-    fn set_main_hidden(&mut self, hidden: bool) {
+    /// 显隐状态写盘：下次启动据 main_hidden 复原。原子写且失败静默。
+    pub fn set_main_hidden(&mut self, hidden: bool) {
         if self.app_cfg.main_hidden == hidden {
             return;
         }
@@ -707,24 +500,117 @@ impl StockApp {
         let _ = config::save(&self.app_cfg);
     }
 
-    /// 行情条右键「显示主界面」→ 取消最小化并聚焦（顺序见 [`restore_steps`]）。
-    fn restore_main(&mut self, ctx: &egui::Context) {
-        self.set_main_hidden(false);
-        self.pending_initial_hide = 0; // 用户主动恢复：停止启动期的隐藏重试
-        #[cfg(windows)]
-        crate::taskbar::cancel_startup_hide();
-        for step in restore_steps() {
-            let cmd = match step {
-                RestoreStep::Show => egui::ViewportCommand::Visible(true),
-                RestoreStep::Focus => egui::ViewportCommand::Focus,
-            };
-            ctx.send_viewport_cmd(cmd);
+    /// 窗口位置写盘（负坐标保留，副屏合法）。Slint 窗口层防抖后调用。
+    pub fn set_window_pos(&mut self, x: i32, y: i32) {
+        let encoded = vec![i64::from(x), i64::from(y)];
+        if self.app_cfg.window_pos == encoded {
+            return;
         }
-        // 最小化期间 eframe 会把 ROOT 降到 100ms 节流循环；恢复时主动请求
-        // 一次完整重绘，让输入事件与画面立刻回到正常节奏。
-        ctx.request_repaint();
+        self.app_cfg.window_pos = encoded;
+        let _ = config::save(&self.app_cfg);
     }
 
+    /// 拉起 Slint 设置窗子进程（--settings-ui；自动保存、立即生效）。
+    /// M4 整体切换完成后回收该独立进程模式。
+    pub fn open_settings_process(&mut self) {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt as _;
+            let _ = std::process::Command::new(crate::current_exe_path())
+                .arg("--settings-ui")
+                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：不闪控制台
+                .spawn();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = std::process::Command::new(crate::current_exe_path())
+                .arg("--settings-ui")
+                .spawn();
+        }
+    }
+
+    /// Slint 渲染线程每帧调用：消费通道 + 热重载 + 轮播收敛，产出渲染快照。
+    pub fn tick(&mut self) -> SlintTick {
+        // 方案B M1/M2：Slint 设置窗写 config.json / watchlist.json → 主窗
+        // 每秒最多一次检查 mtime，变化则重载 app_cfg、刷新间隔并重新下发行情条配置。
+        #[cfg(windows)]
+        {
+            if reload_config_if_changed(&mut self.app_cfg) {
+                self.cfg
+                    .interval
+                    .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
+                taskbar::configure(&self.app_cfg);
+                crate::trace_log("config hot-reloaded (mtime changed)");
+            }
+            if reload_watchlist_if_changed(&mut self.watchlist) {
+                self.commit_watchlist();
+                crate::trace_log("watchlist hot-reloaded (mtime changed)");
+            }
+        }
+        self.drain();
+        self.advance_main_page();
+
+        // 行情条右键「显示主界面」：取消隐藏并聚焦（由窗口层执行 Show→Focus）
+        let show_main = consume_show_main_request();
+        if show_main {
+            self.set_main_hidden(false);
+            self.pending_initial_hide = 0;
+            #[cfg(windows)]
+            crate::taskbar::cancel_startup_hide();
+        }
+
+        // 启动恢复隐藏态：OS 尚未确认隐藏前，窗口层保持隐藏。
+        // 递减每帧都发生（非 Windows 无 taskbar 兜底，直接按帧收敛）；
+        // Windows 侧靠 force_hide 重试 + main_window_is_hidden 确认来清零。
+        let hide_pending = self.pending_initial_hide > 0;
+        if hide_pending {
+            self.pending_initial_hide -= 1;
+            #[cfg(windows)]
+            {
+                crate::taskbar::force_hide_main_window();
+                if crate::taskbar::main_window_is_hidden() {
+                    self.pending_initial_hide = 0;
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                self.pending_initial_hide = 0;
+            }
+        }
+
+        SlintTick {
+            app_cfg: self.app_cfg.clone(),
+            rows: self.rows.clone(),
+            breadth: self.breadth,
+            has_seal: self.has_seal,
+            main_page: self.main_page,
+            show_main,
+            hide_pending,
+        }
+    }
+
+    /// 行情条渲染线程每拍调用：只读快照（不消费通道、不推进状态）。
+    pub fn bar_snapshot(&self) -> BarSnapshot {
+        BarSnapshot {
+            rows: self.rows.clone(),
+            breadth: self.breadth,
+            has_seal: self.has_seal,
+        }
+    }
+}
+
+/// 行情条右键「显示主界面」请求（一次性 swap，避免同一次请求重复恢复）
+#[cfg(windows)]
+fn consume_show_main_request() -> bool {
+    crate::taskbar::take_show_main_request()
+}
+
+#[cfg(not(windows))]
+fn consume_show_main_request() -> bool {
+    false
+}
+
+impl StockApp {
     fn drain(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
@@ -795,398 +681,28 @@ impl StockApp {
         self.cfg.force.store(true, Ordering::Relaxed);
     }
 
-    /// 让 OS 窗口尺寸跟随内容（对应 Python 的 `adjust_window_height`）。
-    ///
-    /// 注意：窗口创建时 DPI 可能还是 1.0，进入事件循环后才变成 1.5，
-    /// 所以不能只在“期望尺寸变化”时下发，必须比对**实际** inner_rect 才稳。
-    /// 字号大于 22px 时行高会抬高，此处按行数补上高度差；默认 13px 时
-    /// `effective_row_height == ROW_HEIGHT`，补值为 0，既有 309×218 布局零变化。
-    fn sync_window_size(&mut self, ctx: &egui::Context) {
-        let n = self.rows.len().max(1);
-        let (w, h) = window_size_capped(n, self.has_seal, self.max_window_height);
-        let extra =
-            (settings_logic::effective_row_height(self.app_cfg.font_size) - ROW_HEIGHT) * n as f32;
-        let want = Vec2::new(w, (h + extra.max(0.0)).min(self.max_window_height));
-
-        let current = ctx.input(|i| i.viewport().inner_rect.map(|r| r.size()));
-        let needs = match current {
-            Some(c) => (c - want).length() > 0.5,
-            None => true,
-        };
-        if std::env::var("STOCK_APP_DEBUG").is_ok() {
-            let ppp = ctx.pixels_per_point();
-            eprintln!(
-                "[size] ppp={ppp:.2} inner_rect={:?} want={:?} needs={needs}",
-                current, want
-            );
+    /// 主界面轮播推进：每帧收敛页数并把越界页夹回，按 main_carousel_interval
+    /// 秒到点后翻到下一页（仅当 >1 页）。渲染线程 30ms 一拍轮询，
+    /// 翻页后下一拍即生效，无需跨线程 repaint。
+    fn advance_main_page(&mut self) {
+        let per_page = self.app_cfg.main_per_page.max(1) as usize;
+        let total = self.rows.len();
+        let (page, pages) = main_page_bounds(total, per_page, self.main_page);
+        if page != self.main_page {
+            self.main_page = page;
+            self.main_last_flip = Some(Instant::now());
         }
-        if !needs {
+        if pages <= 1 {
             return;
         }
-        // 限流：避免尺寸收敛期间每帧都下发
-        if let Some(t) = self.last_resize {
-            if t.elapsed() < Duration::from_millis(150) {
-                return;
-            }
-        }
-        self.last_resize = Some(Instant::now());
-        self.last_size = want;
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(want));
-    }
-
-    /// 主窗移动 / 释放后防抖保存窗口位置（1s）。位置取 eframe 注入的
-    /// viewport outer_rect 左上角（逻辑坐标），负坐标保留（副屏合法）。
-    fn maybe_save_window_pos(&mut self, ctx: &egui::Context) {
-        let Some(rect) = ctx.input(|i| i.viewport().outer_rect) else {
-            return;
-        };
-        let encoded = window_pos_from_rect(rect);
-        if self.app_cfg.window_pos == encoded {
-            return;
-        }
-        if self
-            .last_pos_save
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
-            return;
-        }
-        self.app_cfg.window_pos = encoded;
-        self.last_pos_save = Some(Instant::now());
-        // config::save 走同目录临时文件 + 原子 rename，失败静默（不影响行情）。
-        let _ = config::save(&self.app_cfg);
-    }
-
-    /// 关闭设置窗口并丢弃草稿（取消 / 右上角 ✕）。零写盘、零 commit、零回滚需求：
-    /// 编辑期从未写过 `app_cfg` / `watchlist`。
-    fn close_settings(&mut self) {
-        settings_logic::discard_draft(&mut self.settings_draft);
-        self.show_settings = false;
-        self.settings_tab = SettingsTab::default();
-    }
-
-    /// 「确定」：校验 → `sanitize()` → 落盘 → 下发真生效项 → commit 自选股 → 关闭。
-    /// 校验或写盘失败：窗口内红字、保持打开、不改任何生效状态。
-    fn confirm_settings(&mut self) {
-        let Some(d) = self.settings_draft.as_ref() else {
-            self.show_settings = false;
-            return;
-        };
-        // C-03：非法刷新频率 / 非法 HH:MM 在此被拒绝，`try_apply_draft` 返回 Err，
-        // 不会产生任何待落盘的 cfg；下面的写盘与 interval.store 都只在 Ok 分支。
-        let outcome: Result<(AppConfig, Vec<String>), String> = settings_logic::try_apply_draft(d);
-
-        match outcome {
-            Err(msg) => {
-                if let Some(d) = self.settings_draft.as_mut() {
-                    d.error = Some(msg);
-                }
-                // 校验失败：保持窗口打开，不写盘、不改 app_cfg / watchlist
-            }
-            Ok((cfg, watchlist)) => {
-                // 事务语义：config + watchlist 都成功落盘后才改生效状态 / 关窗口。
-                // 第二步失败时 persist_settings 会回滚 config，草稿保留错误红字。
-                let cfg_path = config::config_path();
-                let wl_path = watchlist_path();
-                if let Err(e) = persist_settings(&cfg_path, &wl_path, &cfg, &watchlist) {
-                    if let Some(d) = self.settings_draft.as_mut() {
-                        d.error = Some(format!("保存失败（已回滚）: {e}"));
-                    }
-                    return;
-                }
-                self.app_cfg = cfg;
-                // 真生效项 ①：行情刷新间隔下发到后台线程
-                self.cfg
-                    .interval
-                    .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
-                // 封单骤减预警：配置变更后热更新状态机参数
-                self.seal_tracker
-                    .configure(self.app_cfg.seal_alert_config());
-                // 真生效项 ②：任务栏 6 项下发（仅 Windows）
-                #[cfg(windows)]
-                taskbar::configure(&self.app_cfg);
-                // 真生效项 ③：字号 / 透明度由渲染直接读 self.app_cfg，无需额外
-                // 下发；下一次 ui() 立即生效。字体族按 C-06 仅记录偏好、不参与渲染。
-                self.watchlist = watchlist;
-                self.commit_watchlist();
-                self.cfg.force.store(true, Ordering::Relaxed);
-                self.close_settings();
-            }
+        let due = self.main_last_flip.is_none_or(|t| {
+            t.elapsed() >= Duration::from_secs(self.app_cfg.main_carousel_interval)
+        });
+        if due {
+            self.main_page = (self.main_page + 1) % pages;
+            self.main_last_flip = Some(Instant::now());
         }
     }
-
-    /// 设置窗口整体（第十四轮重构：交易终端 · 单色仪表）。
-    ///
-    /// 设计审核结论：第十二轮四区卡片版实机仍「满屏文字 + 满屏描边」——
-    /// 17 个令牌里蓝 / 绿 / 黄 / 红彩色徽章同时出现，每张卡片都有标题 +
-    /// 副标题 + 大段灰字说明，底栏 104px 挤了 8 个控件（含 disabled 假按钮），
-    /// 左栏还占 178px 放两整段图例。现收敛为：中性灰阶 + 唯一琥珀强调色、
-    /// 行式表单、细线分区、未启用能力默认折叠，并新增行情条实时预览。
-    /// `Panel` 精确占位、草稿语义、31 个配置位、既有校验与单测全部不变。
-    fn draw_settings(
-        &mut self,
-        ui: &mut egui::Ui,
-        watchlist_view: &WatchlistView,
-    ) -> SettingsAction {
-        settings_apply_theme(ui);
-        ui.set_min_width(420.0);
-
-        // 把草稿临时取出为独占值：4 个 Panel 的闭包都要可变借用草稿，
-        // 直接借 self 会与 settings_tab / errors 等字段冲突。返回前放回。
-        let Some(mut draft) = self.settings_draft.take() else {
-            return SettingsAction::Cancel;
-        };
-
-        let tab = self.settings_tab;
-        let mut clicked_tab: Option<SettingsTab> = None;
-        let mut action = SettingsAction::None;
-
-        // 渲染期只读快照（闭包外取，避免借用冲突）。
-        let last_update = self.last_update.clone().unwrap_or_else(|| "--".to_string());
-        let runtime_errors = self.errors.clone();
-        let dark_date = self
-            .dark_date
-            .clone()
-            .unwrap_or_else(|| "未取到".to_string());
-        let dark_note = self
-            .dark_note
-            .as_ref()
-            .map(|n| format!("（{n}）"))
-            .unwrap_or_default();
-        let status_line = format!(
-            "刷新 {}s · 上次 {} · 暗盘 {} · {} 条{}",
-            draft.cfg.refresh_secs, last_update, dark_date, self.dark_count, dark_note
-        );
-        let error_text = draft.error.clone();
-        let quant_summary = self.quant_summary.clone();
-
-        // ① 顶栏 56px：只放身份信息，不放长句说明（说明归内容区页标题下）。
-        egui::Panel::top("settings_header")
-            .exact_size(56.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(UI_PANEL)
-                    .inner_margin(Margin::symmetric(20, 17)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("设置").size(18.0).strong().color(UI_TEXT));
-                    ui.label(RichText::new("/").size(13.0).color(UI_LINE));
-                    ui.label(RichText::new("A 股行情监控").size(11.0).color(UI_FAINT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new("未保存").size(11.0).color(UI_ACCENT));
-                    });
-                });
-            });
-
-        // ② 底栏 60px：状态一行 + 取消 / 保存设置。
-        // 旧版把「开机启动 / 刷新频率 / 版本号 / 检查更新(disabled)」全塞在这里，
-        // 8 个控件挤 104px；刷新频率移入显示设置页，假按钮删除，版本移到左栏底。
-        egui::Panel::bottom("settings_footer")
-            .exact_size(60.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(UI_PANEL)
-                    .inner_margin(Margin::symmetric(20, 14)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(status_line.as_str())
-                            .size(11.0)
-                            .color(UI_FAINT),
-                    );
-                    if !runtime_errors.is_empty() {
-                        ui.label(
-                            RichText::new(runtime_errors.join(" / "))
-                                .size(11.0)
-                                .color(UI_ERR),
-                        );
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // right_to_left：先放的靠右 → 视觉顺序「取消 | 保存设置」。
-                        let save = egui::Button::new(
-                            RichText::new("保存设置").size(12.5).strong().color(UI_BG),
-                        )
-                        .fill(UI_ACCENT)
-                        .stroke(Stroke::NONE)
-                        .corner_radius(CornerRadius::same(6));
-                        if ui.add_sized(Vec2::new(104.0, 32.0), save).clicked() {
-                            action = SettingsAction::Confirm;
-                        }
-                        let cancel =
-                            egui::Button::new(RichText::new("取消").size(12.5).color(UI_SUB))
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, UI_LINE))
-                                .corner_radius(CornerRadius::same(6));
-                        if ui.add_sized(Vec2::new(76.0, 32.0), cancel).clicked() {
-                            action = SettingsAction::Cancel;
-                        }
-                    });
-                });
-            });
-
-        // ③ 左栏 148px：只放 3 个页签 + 版本号。
-        // 旧版在这里放「标记说明」两整段图例（生效 / 仅配置位），占掉 178px
-        // 却没有任何交互价值；现改为「未启用能力」在对应页内用一处折叠说明。
-        egui::Panel::left("settings_nav")
-            .exact_size(148.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(UI_PANEL)
-                    .inner_margin(Margin::symmetric(0, 14)),
-            )
-            .show(ui, |ui| {
-                for t in SettingsTab::ALL {
-                    if settings_nav_button(ui, t.label(), t == tab) {
-                        clicked_tab = Some(t);
-                    }
-                    ui.add_space(2.0);
-                }
-                ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        // 与导航文字左边缘（rect.left()+18）对齐，别贴着窗口边。
-                        ui.add_space(18.0);
-                        ui.label(RichText::new("v0.1.0").size(11.0).color(UI_FAINT));
-                    });
-                });
-            });
-
-        // ④ 内容区：页标题 + 细线分区 + 行式表单（无卡片描边）。
-        egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(UI_BG)
-                    .inner_margin(Margin::symmetric(24, 18)),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new(tab.label())
-                                .size(20.0)
-                                .strong()
-                                .color(UI_TEXT),
-                        );
-                        ui.add_space(3.0);
-                        ui.label(
-                            RichText::new("保存后生效，关闭窗口即放弃修改")
-                                .size(11.0)
-                                .color(UI_FAINT),
-                        );
-                        ui.add_space(12.0);
-                        if let Some(e) = error_text.as_deref() {
-                            Frame::new()
-                                .fill(UI_ERR_DIM)
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.label(
-                                        RichText::new(format!("输入有误：{e}"))
-                                            .size(12.0)
-                                            .color(UI_ERR),
-                                    );
-                                });
-                            ui.add_space(10.0);
-                        }
-                        match tab {
-                            SettingsTab::Watchlist => {
-                                settings_watchlist_page(ui, &mut draft, watchlist_view)
-                            }
-                            SettingsTab::Display => settings_display_page(ui, &mut draft),
-                            SettingsTab::Appearance => {
-                                settings_appearance_page(ui, &mut draft, quant_summary.as_ref())
-                            }
-                        }
-                        ui.add_space(10.0);
-                    });
-            });
-
-        if let Some(t) = clicked_tab {
-            settings_logic::select_tab(&mut self.settings_tab, t);
-        }
-        self.settings_draft = Some(draft);
-        action
-    }
-}
-
-/// 设置窗口的独立视口 id（与主窗口 ROOT、任务栏视口互不相同）。
-/// 从 eframe 注入的 viewport 矩形提取窗口位置（逻辑坐标，四舍五入）。
-fn window_pos_from_rect(rect: egui::Rect) -> Vec<i64> {
-    encode_window_pos((rect.min.x.round() as i32, rect.min.y.round() as i32))
-}
-
-fn settings_viewport_id() -> egui::ViewportId {
-    egui::ViewportId::from_hash_of("stock-app-settings")
-}
-
-/// 设置窗口的独立 OS 视口：默认 860×620、最小 700×460、带系统标题栏与 ✕、
-/// 可缩放、**普通层级**、激活。
-/// **必须显式 `with_transparent(false)`**：eframe 会让子视口继承 ROOT 的
-/// `transparent=true`（主行情窗是半透明浮窗），不覆盖的话设置窗口也会变成
-/// 半透明，后面窗口内容直接透上来。`window_level` 则不会被继承，因此这里
-/// 不给 `with_always_on_top()` 就是普通窗口；打开期间主行情窗会在 `ui()` 里
-/// 临时降为 `Normal`，否则置顶浮窗会盖住设置窗。
-/// `ViewportBuilder::patch()` 只在值变化时下发命令，每帧重复传同一 builder
-/// 不会把用户手动调整过的窗口尺寸拉回默认值。
-fn settings_viewport_builder() -> egui::ViewportBuilder {
-    egui::ViewportBuilder::default()
-        .with_title("A 股行情监控设置")
-        .with_decorations(true)
-        // 第十四轮：更宽更矮，行式表单的标签 / 控件 / 数值三栏不再互相挤压。
-        .with_inner_size([860.0, 620.0])
-        .with_min_inner_size([700.0, 460.0])
-        .with_resizable(true)
-        .with_transparent(false)
-        // 第十九轮：用户要求设置窗不再置顶。切到别的程序时它会被正常遮住，
-        // 这是普通窗口该有的行为；不要再补任何 z 序抢救逻辑。
-        .with_active(true)
-}
-
-// ── 设置界面视觉组件（纯 UI，零状态、零副作用）─────────────────────────
-
-/// 只作用于设置视口的 Ui：间距、圆角、输入底色、选中色。
-/// `style_mut()` 修改的是该 Ui 自己的 Style 副本，主窗口 / 行情条不受影响。
-fn settings_apply_theme(ui: &mut egui::Ui) {
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-    ui.style_mut().spacing.item_spacing = Vec2::new(10.0, 7.0);
-    // 第十八轮：10px 的左/右 padding 会把 38px 的行内按钮挤到只剩 18px，
-    // 两个中文字（上移 / 下移 / 移除）会折成竖排 —— 实机截图发现的真 bug。
-    // 收紧到 7px，并给控件加 1px 冷光描边，兼作玻璃边缘高光。
-    ui.style_mut().spacing.button_padding = Vec2::new(7.0, 4.0);
-    // 默认 floating 滚动样式用 fg_stroke.color（近白）画 handle，在深色玻璃面上
-    // 会变成一条刺眼的白色粗条。solid 样式改用 bg_fill，并独占宽度不浮在内容上。
-    ui.style_mut().spacing.scroll = egui::style::ScrollStyle::solid();
-    let v = &mut ui.style_mut().visuals;
-    // TextEdit / 行内代码 / 滚动条轨道都取 extreme_bg_color；默认是近黑
-    // from_gray(10)，会与蓝灰卡片割裂成一块纯黑。统一到窗口底色即"凹陷"感。
-    v.extreme_bg_color = UI_BG;
-    v.code_bg_color = UI_BG;
-    v.widgets.inactive.weak_bg_fill = UI_INPUT;
-    v.widgets.inactive.bg_fill = UI_INPUT;
-    v.widgets.inactive.corner_radius = CornerRadius::same(7);
-    v.widgets.hovered.corner_radius = CornerRadius::same(7);
-    v.widgets.active.corner_radius = CornerRadius::same(7);
-    v.widgets.noninteractive.corner_radius = CornerRadius::same(7);
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, UI_LINE);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, UI_ACCENT);
-    v.widgets.inactive.fg_stroke.color = UI_TEXT;
-    v.widgets.noninteractive.fg_stroke.color = UI_TEXT;
-    v.widgets.active.bg_fill = UI_ACCENT;
-    v.widgets.active.fg_stroke.color = UI_BG;
-    // egui 0.37 的 Slider 已填充段取 `selection.bg_fill`（slider_core.rs:419），
-    // 设成琥珀才能让滑块与开关 / 主按钮形成同一强调色，而不是一条暗灰线。
-    v.selection.bg_fill = UI_ACCENT;
-    v.selection.stroke = Stroke::new(1.0, UI_ACCENT);
-    v.override_text_color = Some(UI_TEXT);
 }
 
 // ── 方案B M1：config.json / watchlist.json 热重载（Slint 设置窗自动保存后主窗立即生效）──
@@ -1259,360 +775,15 @@ fn reload_watchlist_if_changed(current: &mut Vec<String>) -> bool {
     true
 }
 
-impl eframe::App for StockApp {
-    /// 【第二十九轮】eframe 默认 clear_color 是 71% 不透明深灰：点击 / 激活
-    /// 触发的「只清屏未绘制」帧会把这块灰底亮出来，表现为主界面闪白一下。
-    /// 主窗每帧都自己铺玻璃底色，清屏只需全透明（glow 按 premultiplied alpha）。
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [0.0, 0.0, 0.0, 0.0]
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // 方案B M1：Slint 设置窗子进程写 config.json → 主窗每秒最多一次检查
-        // mtime，变化则重载 app_cfg、刷新间隔并重新下发行情条配置。
-        #[cfg(windows)]
-        {
-            if reload_config_if_changed(&mut self.app_cfg) {
-                self.cfg
-                    .interval
-                    .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
-                taskbar::configure(&self.app_cfg);
-                crate::trace_log("config hot-reloaded (mtime changed)");
-            }
-            if reload_watchlist_if_changed(&mut self.watchlist) {
-                self.commit_watchlist();
-                crate::trace_log("watchlist hot-reloaded (mtime changed)");
-            }
-        }
-        // 【第十一轮】winit 0.30 的「无边框」窗口仍带 WS_BORDER / WS_EX_WINDOWEDGE，
-        // DWM 按样式画 1px 边框；改 resizable 只动 WS_SIZEBOX，去不掉它。
-        // HWND 要等窗口创建完才有，失败时下帧重试。
-        #[cfg(windows)]
-        {
-            use std::sync::atomic::{AtomicBool, Ordering};
-            static ROOT_FRAME_FIXED: AtomicBool = AtomicBool::new(false);
-            if !ROOT_FRAME_FIXED.load(Ordering::Relaxed)
-                && crate::taskbar::strip_main_window_frame()
-            {
-                ROOT_FRAME_FIXED.store(true, Ordering::Relaxed);
-            }
-            if self.show_settings {
-                crate::taskbar::tint_settings_border();
-                // 玻璃方案 B：Win11 系统亚克力（真模糊，STOCK_APP_GLASS=0 可关闭）。
-                crate::taskbar::apply_settings_backdrop();
-            }
-        }
-        self.drain();
-        let ctx = ui.ctx().clone();
-        // 上次退出时主窗被收起：HWND/标题可能晚于首帧才就绪，故持续重试到
-        // OS 真正报告「不可见」为止；eframe 0.37 builder/单次命令均不生效。
-        #[cfg(windows)]
-        if self.pending_initial_hide > 0 {
-            if self.pending_initial_hide == 600 {
-                crate::trace_log("startup: replay saved hidden state");
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            crate::taskbar::force_hide_main_window();
-            if crate::taskbar::main_window_is_hidden() {
-                self.pending_initial_hide = 0;
-            } else {
-                self.pending_initial_hide -= 1;
-            }
-        }
-        // 行情条右键「显示主界面」：取消最小化并聚焦。
-        #[cfg(windows)]
-        if taskbar::enabled() && taskbar::take_show_main_request() {
-            self.restore_main(&ctx);
-        }
-        self.sync_window_size(&ctx);
-        self.maybe_save_window_pos(&ctx);
-
-        // 设置窗口（第十九轮起为普通层级）打开期间，把 always_on_top 的主行情窗
-        // 临时降为 Normal，否则 309×218 的置顶浮窗会盖在设置窗上；
-        // 关闭设置后恢复置顶。只在状态变化时下发命令，避免每帧刷 z 序。
-        if self.show_settings != self.settings_z_lowered {
-            let level = if self.show_settings {
-                egui::WindowLevel::Normal
-            } else {
-                egui::WindowLevel::AlwaysOnTop
-            };
-            ctx.send_viewport_cmd_to(
-                egui::ViewportId::ROOT,
-                egui::ViewportCommand::WindowLevel(level),
-            );
-            self.settings_z_lowered = self.show_settings;
-            // 打开时记录待聚焦；关闭时清掉，避免陈旧聚焦。
-            self.settings_focus_pending = self.show_settings;
-        }
-
-        // 行情条右键菜单点过「设置」
-        #[cfg(windows)]
-        if taskbar::enabled() && taskbar::take_settings_request() {
-            crate::trace_log("SETTINGS consumed -> show_settings=true");
-            self.show_settings = true;
-        }
-
-        let rect = ui.max_rect();
-        let painter = ui.painter().clone();
-
-        // 背景（半透明，对应 #1e1e1e + alpha）
-        painter.rect_filled(rect, 0.0, bg_color(self.app_cfg.transparency));
-
-        crate::render::paint_breadth(&painter, rect, self.breadth);
-
-        // 行：字号 / 行高按当前生效配置构造（默认 13px 与旧版逐值一致）；
-        // 字体族恒为 cjk_bold（C-06：font_family 仅配置位、不参与渲染）
-        let cols = columns_for_font(self.has_seal, self.app_cfg.font_size);
-        let font = row_font(&self.app_cfg);
-        let row_h = settings_logic::effective_row_height(self.app_cfg.font_size);
-        let content_h = (row_h * self.rows.len() as f32).max(row_h);
-        let mut right_edge = rect.left();
-        let mut col_rights = Vec::with_capacity(cols.len());
-        for w in &cols {
-            right_edge += *w;
-            col_rights.push(right_edge);
-        }
-
-        // 主窗高度封顶（屏幕工作区 80%）：超出的行放滚动区，不再无限长高。
-        // 绘制仍在 egui 的裁剪矩形内，滚动时 painter 自动跟随 content rect。
-        egui::ScrollArea::vertical()
-            .max_height((self.max_window_height - STATUS_BAR_HEIGHT - 10.0).max(row_h))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.set_min_width(rect.width());
-                let top = ui.cursor().top() + STATUS_BAR_HEIGHT;
-                ui.allocate_exact_size(Vec2::new(rect.width(), content_h), egui::Sense::hover());
-                let rows_painter = ui.painter().clone();
-                for (i, row) in self.rows.iter().enumerate() {
-                    let y = top + i as f32 * row_h;
-                    let row_rect = Rect::from_min_size(
-                        Pos2::new(rect.left(), y),
-                        Vec2::new(rect.width(), row_h),
-                    );
-                    if let Some(bg) = row.bg_hex() {
-                        rows_painter.rect_filled(row_rect, 0.0, hex(bg));
-                    }
-                    let cy = y + row_h / 2.0;
-
-                    rows_painter.text(
-                        Pos2::new(rect.left() + 4.0, cy),
-                        Align2::LEFT_CENTER,
-                        &row.name_text,
-                        font.clone(),
-                        hex(row.color_hex),
-                    );
-                    let price_color = hex(row.color_hex);
-                    rows_painter.text(
-                        Pos2::new(col_rights[1] - 4.0, cy),
-                        Align2::RIGHT_CENTER,
-                        &row.price_text,
-                        font.clone(),
-                        price_color,
-                    );
-                    rows_painter.text(
-                        Pos2::new(col_rights[2] - 4.0, cy),
-                        Align2::RIGHT_CENTER,
-                        &row.change_text,
-                        font.clone(),
-                        price_color,
-                    );
-
-                    let dark_right = col_rights[col_rights.len() - 1] - 4.0;
-                    if self.has_seal {
-                        let seal_color = match row.seal_kind {
-                            Some(stock_core::SealKind::Up) => hex(row.color_hex),
-                            Some(stock_core::SealKind::Down) => hex("#27ae60"),
-                            None => hex("#888888"),
-                        };
-                        rows_painter.text(
-                            Pos2::new(col_rights[3] - 4.0, cy),
-                            Align2::RIGHT_CENTER,
-                            &row.seal_text,
-                            font.clone(),
-                            seal_color,
-                        );
-                    }
-                    rows_painter.text(
-                        Pos2::new(dark_right, cy),
-                        Align2::RIGHT_CENTER,
-                        &row.dark_text,
-                        font.clone(),
-                        hex(row.dark_color),
-                    );
-                }
-            });
-
-        // 交互：拖拽移动窗口 + 双击收起 + 右键菜单
-        let resp = ui.interact(
-            rect,
-            ui.scope_id().with("main_root"),
-            Sense::click_and_drag(),
-        );
-        if resp.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-        }
-        let mut hide_requested = false;
-        if resp.clicked() {
-            let now = ctx.input(|i| i.time);
-            if is_double_click(now, self.last_main_click, DOUBLE_CLICK_SECS) {
-                hide_requested = true;
-                self.last_main_click = None; // 三击不重复收起
-            } else {
-                self.last_main_click = Some(now);
-            }
-        }
-        resp.context_menu(|ui| {
-            if ui.button("设置…").clicked() {
-                self.show_settings = true;
-                ui.close();
-            }
-            if ui.button("收起主界面（双击同效）").clicked() {
-                hide_requested = true;
-                ui.close();
-            }
-            ui.separator();
-            if ui.button("退出").clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        });
-        if hide_requested {
-            self.minimize_main(&ctx);
-        }
-
-        // 草稿生命周期：窗口关闭时清理残留；打开且无草稿时从生效状态初始化。
-        if !self.show_settings && self.settings_draft.is_some() {
-            settings_logic::discard_draft(&mut self.settings_draft);
-        }
-        if self.show_settings && self.settings_draft.is_none() {
-            self.settings_draft = Some(settings_logic::new_draft(&self.app_cfg, &self.watchlist));
-            self.settings_tab = SettingsTab::default();
-        }
-
-        // 自选股页的只读视图在 UI 闭包外算好：避免在闭包里同时借用只读
-        // store 与 &mut self；代码 → 名称解析每帧只在这里做一轮。
-        let watchlist_view = if self.show_settings {
-            build_watchlist_view(
-                self.store.as_ref(),
-                self.settings_draft.as_ref(),
-                &self.catalog_names,
-            )
-        } else {
-            WatchlistView::default()
-        };
-
-        if self.show_settings {
-            let mut action = SettingsAction::None;
-            let mut close_requested = false;
-            // 【实机修复】不能用 egui::Window：主窗口 ROOT 视口被
-            // sync_window_size() 每帧强制压到 309×218 逻辑像素，画在 ROOT 内的
-            // 浮动窗口会被裁剪/挤压，560px 的设置面板全部堆在 300×200 里。
-            // 改为独立二级视口（与任务栏行情条同一机制），拥有自己的 OS 窗口、
-            // 标题栏、可调尺寸与完整可用区域。
-            ctx.show_viewport_immediate(
-                settings_viewport_id(),
-                settings_viewport_builder(),
-                |settings_ui, _| {
-                    // OS 标题栏 ✕ 与「取消」同语义。
-                    if settings_ui.input(|i| i.viewport().close_requested()) {
-                        crate::trace_log("settings viewport close_requested");
-                        close_requested = true;
-                    }
-                    // CentralPanel 铺满整个视口并绘制不透明 panel_fill；裸 root Ui
-                    // 只画控件，窗口边缘会透出桌面（eframe 继承 ROOT 透明 GL 底色）。
-                    egui::CentralPanel::default()
-                        .frame(Frame::new().fill(UI_BG))
-                        .show(settings_ui, |panel_ui| {
-                            action = self.draw_settings(panel_ui, &watchlist_view);
-                        });
-                },
-            );
-
-            if close_requested {
-                self.close_settings();
-            } else {
-                match action {
-                    SettingsAction::Confirm => self.confirm_settings(),
-                    SettingsAction::Cancel => self.close_settings(),
-                    SettingsAction::None => {}
-                }
-            }
-        }
-
-        // 设置窗口刚打开时可能被系统压到后台（托盘 / 行情条菜单触发时尤其
-        // 如此，属焦点转移限制）：此刻视口已创建完毕，补一次前置聚焦。
-        if self.settings_focus_pending {
-            ctx.send_viewport_cmd_to(settings_viewport_id(), egui::ViewportCommand::Focus);
-            self.settings_focus_pending = false;
-        }
-
-        // 任务栏行情条：egui 二级视口（几何与 z 序由 taskbar 协调线程独占管理）
-        #[cfg(windows)]
-        if taskbar::enabled() {
-            if std::env::var("STOCK_APP_DEBUG").is_ok() {
-                eprintln!("[bar] show_viewport_immediate 行={}", self.rows.len());
-            }
-            ctx.show_viewport_immediate(taskbar::viewport_id(), taskbar::builder(), |bar_ui, _| {
-                taskbar::bar_ui(
-                    &mut self.bar,
-                    bar_ui,
-                    &self.rows,
-                    self.breadth,
-                    self.has_seal,
-                );
-            });
-        }
-    }
-}
-
-// ── 设置窗口各页（只绑草稿，不触碰 self.app_cfg / self.watchlist）────────
-
-/// 加载中文粗体字体（C-06 / §6 S1：本轮**不注册多字体族**）。
-///
-/// 优先级：`STOCK_APP_FONT` 指定文件 > 微软雅黑 Bold > 黑体 > 等线
-/// （TTF/TTC，egui 可直接解析）。链首由 [`settings_logic::font_candidates`]
-/// 保证，env 只在启动期此处读一次，**不**在每帧 `row_font()` 里读（渲染热路径）。
-/// `font_family` 只是配置位：真正决定主窗口行文本字形的是 `cjk_bold` 的字体文件，
-/// 而该文件优先由 `STOCK_APP_FONT` 指定、重启后生效；`row_font()` 恒用 `cjk_bold`，
-/// 因此与 `b0d7f03` 的既有用法逐字一致、零回退（§6 S2）。
-///
-/// 注：`msyhbd.ttc` 是字体集合（TTC），epaint 取 index 0，阶段 5 已验证可解析；
-/// 重设 `FontDefinitions` 注册多族的风险高且无像素级离线基准，按 §6 S1 一律不做。
-fn install_fonts(ctx: &egui::Context) {
-    let env_font = std::env::var("STOCK_APP_FONT").ok();
-    let bold_candidates = settings_logic::font_candidates(env_font.as_deref());
-    let mut fonts = egui::FontDefinitions::default();
-
-    let mut bold_bytes: Option<Vec<u8>> = None;
-    for path in bold_candidates {
-        if path.is_empty() {
-            continue;
-        }
-        if let Ok(bytes) = std::fs::read(&path) {
-            bold_bytes = Some(bytes);
-            break;
-        }
-    }
-
-    if let Some(bytes) = bold_bytes {
-        fonts.font_data.insert(
-            "cjk_bold".to_owned(),
-            Arc::new(egui::FontData::from_owned(bytes)),
-        );
-        // 粗体族：只用于表格行
-        fonts.families.insert(
-            FontFamily::Name("cjk_bold".into()),
-            vec!["cjk_bold".to_owned()],
-        );
-        // 常规族也挂上，保证设置窗口里的中文可显示
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            fonts
-                .families
-                .entry(family)
-                .or_default()
-                .push("cjk_bold".to_owned());
-        }
-    }
-    ctx.set_fonts(fonts);
+/// 主界面轮播分页纯函数：返回收敛后的页码与总页数。
+/// 与任务栏 `converge_page` 同语义：`pages` 缩小（自选股减少 / 每页个数变大）时
+/// 越界的 `page` 收敛回 `pages-1`，避免渲染空页。
+/// `per_page` 已由 sanitize 收敛到 [1,20]，此处仍以 `.max(1)` 防御除零。
+fn main_page_bounds(total: usize, per_page: usize, page: usize) -> (usize, usize) {
+    let per_page = per_page.max(1);
+    let pages = total.div_ceil(per_page).max(1);
+    let page = page.min(pages - 1);
+    (page, pages)
 }
 
 // ── 自选股持久化 ────────────────────────────────────────────
@@ -1684,10 +855,8 @@ pub fn default_watchlist() -> Vec<String> {
 // ── 设置界面离线单测（零网络 / 零写盘 / 零环境变量污染 / 零文件扫描）──────
 #[cfg(test)]
 mod settings_tests {
-    use super::settings_logic::*;
+    use crate::settings_logic::*;
     use super::*;
-    use crate::model::FONT_SIZE;
-    use egui::FontFamily;
 
     fn sample_watchlist() -> Vec<String> {
         vec!["sz000559".to_string(), "sh600879".to_string()]
@@ -1739,12 +908,6 @@ mod settings_tests {
             serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
         assert_eq!(restored.refresh_secs, 7, "第二步失败必须回滚 config");
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn window_pos_from_rect_rounds_and_keeps_negative() {
-        let r = Rect::from_min_size(Pos2::new(100.4, -20.6), Vec2::new(300.0, 200.0));
-        assert_eq!(window_pos_from_rect(r), vec![100, -21]);
     }
 
     #[test]
@@ -1967,37 +1130,8 @@ mod settings_tests {
         assert_eq!(wl.len(), 2);
     }
 
-    #[test]
-    fn w04_view_without_store_still_allows_code_add() {
-        let mut names = std::collections::HashMap::new();
-        names.insert("sh600519".to_string(), "贵州茅台".to_string());
-        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
-        d.query = "600519".to_string();
-
-        let view = build_watchlist_view(None, Some(&d), &names);
-        assert!(view.catalog_ready);
-        let direct = view.direct.as_ref().expect("精确代码候选应存在");
-        assert_eq!(direct.code, "sh600519");
-        assert_eq!(direct.name.as_deref(), Some("贵州茅台"));
-        assert!(!direct.added);
-        assert!(view.results.is_empty());
-
-        // 已在列表里的代码：候选标记 added，UI 不渲染可点按钮。
-        d.query = "000559".to_string();
-        let view2 = build_watchlist_view(None, Some(&d), &names);
-        assert!(view2.direct.as_ref().is_some_and(|x| x.added));
-        assert_eq!(view2.names.get("sz000559"), None);
-    }
-
-    #[test]
-    fn w05_market_badge_covers_all_prefixes() {
-        assert_eq!(market_badge("sh600519"), "沪");
-        assert_eq!(market_badge("sz000559"), "深");
-        assert_eq!(market_badge("hk00700"), "港");
-        assert_eq!(market_badge("bj430047"), "京");
-        assert_eq!(market_badge("sh000001"), "指数");
-        assert_eq!(market_badge("sz399001"), "指数");
-    }
+    // w04/w05（原设置窗自选股视图/市场徽章测试）随设置窗 Slint 化于 M1 删除：
+    // build_watchlist_view / market_badge 已迁入 settings_slint 模板，不再有纯函数可测。
 
     #[test]
     fn t08_parse_report_times_keeps_valid_and_drops_invalid() {
@@ -2048,22 +1182,6 @@ mod settings_tests {
     }
 
     #[test]
-    fn t12_tab_default_and_switch() {
-        assert_eq!(SettingsTab::default(), SettingsTab::Display);
-        assert_eq!(SettingsTab::ALL.len(), 3);
-        assert_eq!(SettingsTab::ALL[0].label(), "行情条");
-        assert_eq!(SettingsTab::ALL[1].label(), "自选股");
-        assert_eq!(SettingsTab::ALL[2].label(), "外观");
-        let mut tab = SettingsTab::default();
-        select_tab(&mut tab, SettingsTab::Appearance);
-        assert_eq!(tab, SettingsTab::Appearance);
-        select_tab(&mut tab, SettingsTab::Display);
-        assert_eq!(tab, SettingsTab::Display);
-        select_tab(&mut tab, SettingsTab::Watchlist);
-        assert_eq!(tab, SettingsTab::Watchlist);
-    }
-
-    #[test]
     fn t13_credentials_stay_none_after_apply() {
         // H4：即使有人手改 config.json 注入非空凭据，apply → sanitize 后仍全为 None。
         let cfg = AppConfig {
@@ -2087,30 +1205,6 @@ mod settings_tests {
         assert!(!serde_json::to_string(&out)
             .unwrap()
             .contains("fake-hook-placeholder"));
-    }
-
-    #[test]
-    fn t14_font_family_is_config_only_and_row_font_only_uses_size() {
-        // C-06：字体族仅配置位，row_font() 恒用 cjk_bold，只按字号变化。
-        let base = row_font(&AppConfig::default());
-        assert_eq!(base.size, FONT_SIZE);
-        assert_eq!(base.family, FontFamily::Name("cjk_bold".into()));
-
-        let cfg = AppConfig {
-            font_family: "黑体".to_string(),
-            font_size: 20,
-            ..AppConfig::default()
-        };
-        let f = row_font(&cfg);
-        assert_eq!(f.size, 20.0);
-        assert_eq!(f.family, FontFamily::Name("cjk_bold".into()));
-
-        assert_eq!(DEFAULT_FONT_SIZE, AppConfig::default().font_size);
-        assert_eq!(DEFAULT_FONT_SIZE as f32, FONT_SIZE);
-        // 默认字号下零布局回退；大字号才抬高行高。
-        assert_eq!(effective_row_height(13), ROW_HEIGHT);
-        assert_eq!(effective_row_height(8), ROW_HEIGHT);
-        assert_eq!(effective_row_height(32), 40.0);
     }
 
     #[test]
@@ -2196,7 +1290,8 @@ mod settings_tests {
         assert_eq!(c[1], r"C:\Windows\Fonts\msyhbd.ttc");
         assert_eq!(c[2], r"C:\Windows\Fonts\simhei.ttf");
         assert_eq!(c[3], r"C:\Windows\Fonts\Deng.ttf");
-        // 自定义路径存在与否由 install_fonts() 读取时决定，读取失败继续回落下一项；
+        // 自定义路径存在与否由字体加载实现读取时决定（Slint 侧加载，
+        // STOCK_APP_FONT 接线留 M3/M4），读取失败继续回落下一项；
         // 纯函数只保证「优先级顺序」，零 IO、零环境变量污染。
         let with_spaces = font_candidates(Some("  "));
         assert_eq!(with_spaces.len(), 3);
@@ -2217,61 +1312,7 @@ mod settings_tests {
         assert_eq!(font_candidates(None), font_candidates(Some("")));
     }
 
-    #[test]
-    fn t20_row_font_stays_cjk_bold_for_any_font_family() {
-        // 主窗口行文本恒用 cjk_bold：无论页面里 font_family 填什么、字号多少，
-        // 都不会改走别的族，因此 STOCK_APP_FONT 决定的 cjk_bold 字体文件始终生效。
-        for name in ["微软雅黑", "黑体", "等线", "Consolas", "任意未知族", ""] {
-            let cfg = AppConfig {
-                font_family: name.to_string(),
-                ..AppConfig::default()
-            };
-            assert_eq!(
-                row_font(&cfg).family,
-                FontFamily::Name("cjk_bold".into()),
-                "{name:?} 不应改变行文本字体族"
-            );
-        }
-        let big = AppConfig {
-            font_family: "黑体".to_string(),
-            font_size: 32,
-            ..AppConfig::default()
-        };
-        assert_eq!(row_font(&big).size, 32.0);
-        assert_eq!(row_font(&big).family, FontFamily::Name("cjk_bold".into()));
-
-        // 字号为 0 时回落默认值，字体族依旧不受 font_family 影响。
-        let zero = AppConfig {
-            font_size: 0,
-            ..AppConfig::default()
-        };
-        assert_eq!(row_font(&zero).size, DEFAULT_FONT_SIZE as f32);
-        assert_eq!(row_font(&zero).family, FontFamily::Name("cjk_bold".into()));
-    }
-
     // ── 第九轮实机修复的离线锁 ──
-
-    #[test]
-    fn t21_settings_is_independent_os_viewport_not_embedded_window() {
-        // 设置窗口不能画在 ROOT 视口内：ROOT 被 sync_window_size() 压到
-        // 309×218，任何 egui::Window 都会被裁剪挤压（用户反馈「完全堆积」）。
-        let b = settings_viewport_builder();
-        assert_eq!(b.title.as_deref(), Some("A 股行情监控设置"));
-        assert_eq!(b.decorations, Some(true));
-        // eframe 子视口会继承 ROOT 的 transparent=true，必须显式关掉
-        assert_eq!(b.transparent, Some(false));
-        assert_eq!(b.active, Some(true));
-        // 第十九轮：设置窗改为普通层级。主行情窗仍是 always_on_top，
-        // 因此 ui() 在设置打开期间临时把 ROOT 降为 Normal，关闭后恢复。
-        assert_eq!(b.window_level, None);
-        let size = b
-            .inner_size
-            .expect("必须显式给出初始尺寸，否则 eframe 用 800×600 缺省");
-        assert!(size.x >= 700.0 && size.y >= 560.0);
-        let min = b.min_inner_size.expect("必须给出最小可用尺寸");
-        assert!(min.x >= 560.0 && min.y >= 420.0);
-        assert_ne!(settings_viewport_id(), egui::ViewportId::ROOT);
-    }
 
     // ── 第十九轮：主界面收起 / 恢复 ──
 

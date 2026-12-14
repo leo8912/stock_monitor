@@ -3,6 +3,8 @@
 //! 全部为手写 `extern "system"` 声明，**零新依赖**（Cargo.toml/lock 有 SHA-256
 //! 基线断言，不能加 crate）。这里只放类型 / 常量 / extern / 宽字符工具，
 //! 不含任何业务逻辑；调用方仍是 `taskbar.rs`。
+// 方案B迁移过渡：部分 Win32 常量未随 Slint 迁移使用，dead_code 先放行。
+#![allow(dead_code)]
 // ── Win32 FFI（手写声明，零新依赖） ────────────────────────
 
 pub(crate) type Hwnd = isize;
@@ -337,7 +339,7 @@ unsafe extern "system" {
     pub(crate) fn Shell_NotifyIconW(message: u32, data: *const NotifyIconDataW) -> i32;
 }
 
-/// 自绘暗色菜单需要的 GDI 原语（零新 crate）。
+// 自绘暗色菜单需要的 GDI 原语（零新 crate）。
 #[link(name = "gdi32")]
 unsafe extern "system" {
     pub(crate) fn CreateSolidBrush(color: u32) -> isize;

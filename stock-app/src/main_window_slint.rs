@@ -1,0 +1,573 @@
+//! 方案B M2：主行情窗 Slint 化（替换 eframe/egui 主窗渲染，docs/SLINT_MIGRATION_PLAN.md §4）。
+//!
+//! - 渲染：`slint::slint!` 内联宏（与 settings_slint.rs 同模式，不引入 build.rs/slint-build）
+//! - 风格：docs/UI_STYLE_SPEC.md v3（Fluent 暗色令牌；行情红绿只给数字）
+//! - 保留业务逻辑：config/watchlist 热重载、轮播翻页、托盘隐藏/恢复联动、
+//!   窗口尺寸/位置同步、win32 无框/边框剥离，全部留在 `app.rs`（tick 驱动）
+//! - 涨跌色语义照抄 model.rs：A股红涨绿跌（color_hex / dark_color / seal 色）
+//!
+//! 窗口控制（显隐/置顶/拖拽/尺寸）走 Slint API + win32 FFI 兜底：
+//! - 拖拽：WindowMoveArea（no-frame 窗口按下并拖过阈值才移动，纯点击不移动）
+//! - 显隐：window().set_visible + taskbar::force_hide_main_window（win32 按标题兜底）
+//! - 启动恢复隐藏：app.tick() 返回 hide_pending，窗口层持续隐藏直到 OS 确认
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::app::{SlintTick, StockApp};
+use crate::model::{columns_for_font, window_size_capped, ROW_HEIGHT};
+use crate::settings_logic;
+
+slint::slint! {
+    #[edition = "1.19"]
+    export global Bridge {
+        callback open-settings();
+        callback hide-main();
+        callback quit();
+        callback menu-closed();
+    }
+
+    export struct QuoteRow {
+        name: string,
+        price: string,
+        change: string,
+        seal: string,
+        dark: string,
+        color: color,
+        seal-color: color,
+        dark-color: color,
+    }
+
+    export component MainWindowUi inherits Window {
+        in property <int> main-per-page: 10;
+        in property <float> row-height: 30px / 1px;
+        in property <bool> has-seal: false;
+        in property <color> bg-color: #1e1e1e99;
+        // 列右缘（逻辑像素，与 model::columns_for_font 同口径）
+        in property <float> col-name-right: 90px / 1px;
+        in property <float> col-price-right: 156px / 1px;
+        in property <float> col-change-right: 226px / 1px;
+        in property <float> col-seal-right: 296px / 1px;
+        in property <float> col-dark-right: 374px / 1px;
+        // 字体族（M4 接线：配置位 app_cfg.font_family + STOCK_APP_FONT env 覆盖；
+        // 未装族名时 Slint 自动回落系统字体）
+        in property <string> font-family: "Microsoft YaHei UI";
+        // 顶部 3px 涨跌家数条分段宽度
+        in property <float> breadth-up-w: 0px / 1px;
+        in property <float> breadth-flat-w: 0px / 1px;
+        in property <float> breadth-down-w: 0px / 1px;
+        in property <[QuoteRow]> quote-rows;
+        // 右键菜单（行内反馈，不进全局错误区）
+        in-out property <bool> menu-open: false;
+        in-out property <float> menu-x: 0px / 1px;
+        in-out property <float> menu-y: 0px / 1px;
+
+        title: "A股行情监控";
+        // 玻璃观感：窗口本身透明，底色由 bg-color 的 alpha（transparency 配置）决定
+        background: transparent;
+        default-font-family: root.font-family;
+
+        Rectangle {
+            x: 0;
+            y: 0;
+            width: parent.width;
+            height: parent.height;
+            background: root.bg-color;
+
+            // ── 顶部 3px 涨跌家数条：红(涨) - 灰(平) - 绿(跌) 按家数比例分段 ──
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: root.breadth-up-w * 1px;
+                height: 3px;
+                background: #ff4500;
+            }
+            Rectangle {
+                x: root.breadth-up-w * 1px;
+                y: 0;
+                width: root.breadth-flat-w * 1px;
+                height: 3px;
+                background: #808080;
+            }
+            Rectangle {
+                x: (root.breadth-up-w + root.breadth-flat-w) * 1px;
+                y: 0;
+                width: root.breadth-down-w * 1px;
+                height: 3px;
+                background: #27ae60;
+            }
+
+            // ── 拖拽移动窗口（WindowMoveArea：no-frame 窗口，按下并拖过阈值才移动，
+            // 纯点击不移动，子元素照常交互；行情条/设置窗不在此列）──
+            WindowMoveArea {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+
+                // ── 行情行（一屏一页：main_per_page 行）──
+                Flickable {
+                x: 0;
+                y: 3px;
+                width: parent.width;
+                height: parent.height - 3px;
+                content-width: parent.width;
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 0;
+                    for row in root.quote-rows: Rectangle {
+                        width: parent.width;
+                        height: root.row-height * 1px;
+                        // 名称：左对齐（x=4，与旧版一致）
+                        Text {
+                            x: 4px;
+                            y: (parent.height - self.height) / 2;
+                            text: row.name;
+                            color: row.color;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                        // 价格：右缘 col-price-right
+                        Text {
+                            x: root.col-name-right * 1px;
+                            y: (parent.height - self.height) / 2;
+                            width: (root.col-price-right - root.col-name-right) * 1px;
+                            text: row.price;
+                            color: row.color;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                        }
+                        // 涨跌幅：右缘 col-change-right
+                        Text {
+                            x: root.col-price-right * 1px;
+                            y: (parent.height - self.height) / 2;
+                            width: (root.col-change-right - root.col-price-right) * 1px;
+                            text: row.change;
+                            color: row.color;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                        }
+                        if root.has-seal: Text {
+                            x: root.col-change-right * 1px;
+                            y: (parent.height - self.height) / 2;
+                            width: (root.col-seal-right - root.col-change-right) * 1px;
+                            text: row.seal;
+                            color: row.seal-color;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                        }
+                        // 暗盘流：右缘 col-dark-right
+                        Text {
+                            x: (root.has-seal ? root.col-seal-right : root.col-change-right) * 1px;
+                            y: (parent.height - self.height) / 2;
+                            width: (root.col-dark-right - (root.has-seal ? root.col-seal-right : root.col-change-right)) * 1px;
+                            text: row.dark;
+                            color: row.dark-color;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: right;
+                        }
+                    }
+                }
+                }
+            }
+
+            // ── 交互层：双击收起 + 右键菜单（嵌在 WindowMoveArea 内，纯点击照常互动）──
+            TouchArea {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                clicked => {
+                    // 左键点任意处：关闭右键菜单（行内反馈，不弹确认）
+                    Bridge.menu-closed();
+                }
+                double-clicked => {
+                    // 双击收起主界面（与菜单「收起主界面」同路径）
+                    Bridge.hide-main();
+                }
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                        // PointerEvent 无坐标字段，用 TouchArea 的 mouse-x/mouse-y（逻辑像素）
+                        root.menu-x = self.mouse-x / 1px;
+                        root.menu-y = self.mouse-y / 1px;
+                        root.menu-open = true;
+                    }
+                }
+            }
+
+            // ── 右键菜单（设置… / 收起主界面 / 退出）──
+            if root.menu-open: Rectangle {
+                x: root.menu-x * 1px;
+                y: root.menu-y * 1px;
+                width: 160px;
+                height: 102px;
+                background: #2d2d2d;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #3d3d3d;
+                VerticalLayout {
+                    // 顶层兄弟（WindowMoveArea 之外）：菜单按钮点击不被拖拽区吞掉
+                    padding: 4px;
+                    spacing: 2px;
+                    Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 12px;
+                            y: (parent.height - self.height) / 2;
+                            text: "设置…";
+                            color: #ffffff;
+                            font-size: 13px;
+                        }
+                        TouchArea {
+                            clicked => {
+                                Bridge.open-settings();
+                                root.menu-open = false;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 12px;
+                            y: (parent.height - self.height) / 2;
+                            text: "收起主界面（双击同效）";
+                            color: #c8c8c8;
+                            font-size: 13px;
+                        }
+                        TouchArea {
+                            clicked => {
+                                Bridge.hide-main();
+                                root.menu-open = false;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 12px;
+                            y: (parent.height - self.height) / 2;
+                            text: "退出";
+                            color: #c8c8c8;
+                            font-size: 13px;
+                        }
+                        TouchArea {
+                            clicked => {
+                                Bridge.quit();
+                                root.menu-open = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// M4：主窗字体族 = `STOCK_APP_FONT` env 覆盖 > `app_cfg.font_family` 配置位。
+/// env 沿用既有约定（docs/DECISIONS_2026-11-11.md §6 S2：值为字体文件路径）：
+/// 按文件名映射到系统族名（msyhbd / simhei / Deng），未知文件回落配置位；
+/// Slint 未装族名时自动回落系统默认字体。
+fn resolve_font_family(cfg: &crate::config::AppConfig) -> String {
+    let cfg_family = cfg.font_family.trim();
+    let Some(path) = std::env::var_os("STOCK_APP_FONT").filter(|s| !s.is_empty()) else {
+        return cfg_family.to_string();
+    };
+    let lower = path.to_string_lossy().to_lowercase();
+    let family = if lower.contains("msyh") {
+        "Microsoft YaHei UI"
+    } else if lower.contains("simhei") {
+        "SimHei"
+    } else if lower.contains("deng") {
+        "DengXian"
+    } else {
+        return cfg_family.to_string();
+    };
+    family.to_string()
+}
+
+/// 渲染线程状态（窗口尺寸同步 / 位置保存限流，与旧 sync_window_size 同语义）
+struct WinState {
+    last_size: (f32, f32),
+    last_resize: Option<Instant>,
+    last_pos_save: Option<Instant>,
+    /// 上一次已写盘的窗口位置（防重复写盘；None = 尚未保存过）
+    last_saved_pos: Option<(i32, i32)>,
+}
+
+/// 主行情窗入口：阻塞到窗口关闭。由 main 的 CliAction::Gui 分支调用。
+pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> {
+    crate::trace_log("main_window_slint: start");
+    let ui = MainWindowUi::new()?;
+
+    // 初始尺寸：按每页行数给一个合理起点（首帧 tick 会收敛到精确值）
+    {
+        // 锁内只读配置出初始尺寸；锁随块结束释放，不跨 ui 调用持有
+        let (per_page, main_per_page, win_pos) = {
+            let Ok(app) = app.lock() else { return Ok(()) };
+            (
+                app.app_cfg.main_per_page.max(1) as usize,
+                app.app_cfg.main_per_page,
+                crate::window::parse_window_pos(&app.app_cfg.window_pos),
+            )
+        };
+        let (w, h) = window_size_capped(per_page, false, 720.0);
+        ui.window().set_size(slint::LogicalSize::new(w, h));
+        ui.set_main_per_page(main_per_page as i32);
+        // 上次退出位置恢复（负坐标合法，副屏；非法长度不注入走系统默认）
+        if let Some((x, y)) = win_pos {
+            ui.window()
+                .set_position(slint::LogicalPosition::new(x as f32, y as f32));
+        }
+    }
+
+    // 主窗置顶：Slint 1.19 无 set_always_on_top API，置顶由任务栏协调线程
+    // 250ms 重抢 TOPMOST 兜底（同旧版降级路径消失后的行为）。
+
+    // 上次退出时主窗被收起：启动即隐藏，tick 持续重试到 OS 确认
+    let start_hidden = app.lock().map(|a| a.app_cfg.main_hidden).unwrap_or(false);
+    if start_hidden {
+        let _ = ui.window().hide();
+        crate::taskbar::force_hide_main_window();
+    }
+
+    let mut win = WinState {
+        last_size: (0.0, 0.0),
+        last_resize: None,
+        last_pos_save: None,
+        last_saved_pos: None,
+    };
+
+    // ── 渲染线程：30ms 一拍（行情刷新由 app 内部 worker 节流，这里只消费通道）──
+    {
+        let ui = ui.as_weak();
+        let app2 = Arc::clone(&app);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(30));
+                // 渲染线程只持 Weak：每拍升级一次（窗口已关则退出线程），
+                // 避免跨线程借用强引用（同 settings_slint 的 upgrade 模式）
+                let Some(ui) = ui.upgrade() else { break };
+                let tick = match app2.lock() {
+                    Ok(mut a) => a.tick(),
+                    Err(_) => continue,
+                };
+                render(&ui, &tick, &mut win);
+                apply_tick(&ui, &tick);
+                sync_window_size(&ui, &tick, &mut win);
+                maybe_save_window_pos(&ui, &mut win, &app2);
+            }
+        });
+    }
+
+    register_callbacks(&ui, &app);
+
+    let result = ui.run();
+    crate::trace_log(&format!("main_window_slint: exit ok={}", result.is_ok()));
+    result?;
+    Ok(())
+}
+
+/// 注册 Bridge 回调（全部跑在 Slint 主线程，与渲染线程通过 Mutex 串行）。
+/// 闭包只持有 Weak<MainWindowUi>（参照 settings_slint.rs 的 upgrade 模式），
+/// 避免同时借用 ui 与捕获 ui 的自引用借用错误。
+fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
+    let weak = ui.as_weak();
+    ui.global::<Bridge>().on_open_settings({
+        let weak = weak.clone();
+        let app = app.clone();
+        move || {
+            if weak.upgrade().is_some() {
+                if let Ok(mut a) = app.lock() {
+                    a.open_settings_process();
+                }
+            }
+        }
+    });
+    ui.global::<Bridge>().on_hide_main({
+        let weak = weak.clone();
+        let app = app.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                let _ = ui.window().hide();
+                #[cfg(windows)]
+                crate::taskbar::force_hide_main_window();
+                if let Ok(mut a) = app.lock() {
+                    a.set_main_hidden(true);
+                }
+            }
+        }
+    });
+    ui.global::<Bridge>().on_quit({
+        let weak = weak.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }
+        }
+    });
+    ui.global::<Bridge>().on_menu_closed({
+        let weak = weak.clone();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_menu_open(false);
+            }
+        }
+    });
+}
+
+/// 把 tick 结果渲染到 Slint 属性/模型（纯数据搬运，颜色语义照抄 model.rs）
+fn render(ui: &MainWindowUi, tick: &SlintTick, _win: &mut WinState) {
+    let per_page = tick.app_cfg.main_per_page.max(1) as usize;
+    let rows = &tick.rows;
+    let (page, _pages) = main_page_bounds_local(rows.len(), per_page, tick.main_page);
+    let page_rows = &rows[page * per_page..(page * per_page + per_page).min(rows.len())];
+
+    let mut model: Vec<QuoteRow> = Vec::with_capacity(page_rows.len());
+    for row in page_rows {
+        model.push(QuoteRow {
+            name: SharedString::from(row.name_text.clone()),
+            price: SharedString::from(row.price_text.clone()),
+            change: SharedString::from(row.change_text.clone()),
+            seal: SharedString::from(row.seal_text.clone()),
+            dark: SharedString::from(row.dark_text.clone()),
+            color: hex_color(row.color_hex),
+            seal_color: seal_color(row),
+            dark_color: hex_color(row.dark_color),
+        });
+    }
+    ui.set_quote_rows(ModelRc::from(Rc::new(VecModel::from(model))));
+
+    // 列宽 / 行高按生效配置（与旧 ui() 同口径）
+    let cols = columns_for_font(tick.has_seal, tick.app_cfg.font_size);
+    let mut right = 0.0;
+    let mut col_rights = Vec::with_capacity(cols.len());
+    for w in &cols {
+        right += *w;
+        col_rights.push(right);
+    }
+    ui.set_col_name_right(col_rights[0]);
+    ui.set_col_price_right(col_rights[1]);
+    ui.set_col_change_right(col_rights[2]);
+    if col_rights.len() > 3 {
+        ui.set_col_seal_right(col_rights[3]);
+    }
+    ui.set_col_dark_right(col_rights[col_rights.len() - 1]);
+    ui.set_row_height(settings_logic::effective_row_height(tick.app_cfg.font_size));
+    ui.set_has_seal(tick.has_seal);
+
+    // M4：字体族接线（配置位 + STOCK_APP_FONT env 覆盖；每拍设置，热重载立即生效）
+    ui.set_font_family(SharedString::from(resolve_font_family(&tick.app_cfg)));
+
+    // 玻璃底色：alpha = 128 + 127 * transparency/100（compute_background_alpha 同式）
+    let alpha = (128.0 + 127.0 * tick.app_cfg.transparency as f32 / 100.0).clamp(128.0, 255.0);
+    ui.set_bg_color(slint::Color::from_argb_u8(alpha as u8, 30, 30, 30));
+
+    // 涨跌家数条分段宽度（无数据时整条红，与 render::paint_breadth 同语义）
+    let b = tick.breadth;
+    if b.total == 0 {
+        ui.set_breadth_up_w(ui.window().size().width as f32 / ui.window().scale_factor());
+        ui.set_breadth_flat_w(0.0);
+        ui.set_breadth_down_w(0.0);
+    } else {
+        let total = b.total as f32;
+        let w = ui.window().size().width as f32 / ui.window().scale_factor();
+        ui.set_breadth_up_w(w * b.up as f32 / total);
+        ui.set_breadth_flat_w(w * b.flat as f32 / total);
+        ui.set_breadth_down_w(w * b.down as f32 / total);
+    }
+}
+
+/// tick 驱动的窗口状态变更：行情条右键「显示主界面」→ 取消隐藏并聚焦
+fn apply_tick(ui: &MainWindowUi, tick: &SlintTick) {
+    if tick.show_main {
+        let _ = ui.window().show();
+        // Slint 1.19 无 focus API：显示后由 OS 激活窗口（顺序同 restore_steps 先 Show）
+        ui.window().request_redraw();
+    }
+    if tick.hide_pending {
+        let _ = ui.window().hide();
+    }
+}
+
+/// 窗口尺寸跟随当前页内容（分页后窗口不再随自选股总数长高；限流 150ms）
+fn sync_window_size(ui: &MainWindowUi, tick: &SlintTick, win: &mut WinState) {
+    let per_page = tick.app_cfg.main_per_page.max(1) as usize;
+    let n = tick.rows.len().min(per_page).max(1);
+    let (w, h) = window_size_capped(n, tick.has_seal, 720.0);
+    let extra =
+        (settings_logic::effective_row_height(tick.app_cfg.font_size) - ROW_HEIGHT) * n as f32;
+    let want = (w, (h + extra.max(0.0)).min(720.0));
+
+    let needs = (want.0 - win.last_size.0).abs() > 0.5 || (want.1 - win.last_size.1).abs() > 0.5;
+    if !needs {
+        return;
+    }
+    if let Some(t) = win.last_resize {
+        if t.elapsed() < Duration::from_millis(150) {
+            return;
+        }
+    }
+    win.last_resize = Some(Instant::now());
+    win.last_size = want;
+    ui.window().set_size(slint::LogicalSize::new(want.0, want.1));
+}
+
+/// 主窗移动后防抖保存位置（1s；负坐标保留，副屏合法）
+fn maybe_save_window_pos(ui: &MainWindowUi, win: &mut WinState, app: &Arc<Mutex<StockApp>>) {
+    let pos = ui.window().position();
+    let scale = ui.window().scale_factor().max(0.001);
+    let x = pos.x as f32 / scale;
+    let y = pos.y as f32 / scale;
+    let encoded = (x.round() as i32, y.round() as i32);
+    if win.last_saved_pos == Some(encoded) {
+        return;
+    }
+    if win
+        .last_pos_save
+        .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+    {
+        return;
+    }
+    win.last_pos_save = Some(Instant::now());
+    win.last_saved_pos = Some(encoded);
+    if let Ok(mut a) = app.lock() {
+        a.set_window_pos(encoded.0, encoded.1);
+    }
+}
+
+/// 主界面轮播分页（与 app::main_page_bounds 同语义，窗口层切片用）
+fn main_page_bounds_local(total: usize, per_page: usize, page: usize) -> (usize, usize) {
+    let per_page = per_page.max(1);
+    let pages = total.div_ceil(per_page).max(1);
+    let page = page.min(pages - 1);
+    (page, pages)
+}
+
+/// 封单色：涨封现价色 / 跌封绿 / 无封板灰（照抄 app.rs 旧口径与 taskbar BarRow）
+fn seal_color(row: &crate::model::Row) -> slint::Color {
+    use stock_core::SealKind;
+    match row.seal_kind {
+        Some(SealKind::Up) => hex_color(row.color_hex),
+        Some(SealKind::Down) => hex_color("#27ae60"),
+        None => hex_color("#888888"),
+    }
+}
+
+/// hex 字符串 → slint::Color（解析失败回落中性灰，与 render::hex 同容错）
+fn hex_color(h: &str) -> slint::Color {
+    let s = h.trim_start_matches('#');
+    if s.len() < 6 {
+        return slint::Color::from_rgb_u8(136, 136, 136);
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(136);
+    let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(136);
+    let b = u8::from_str_radix(&s[4..6], 16).unwrap_or(136);
+    slint::Color::from_rgb_u8(r, g, b)
+}

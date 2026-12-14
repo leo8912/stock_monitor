@@ -32,6 +32,8 @@
 //!
 //! 本模块零网络（取数由调用方注入）、零凭据、零后台线程，可离线单测。
 
+// 方案B迁移过渡：部分访问器未接线，dead_code 先放行。
+#![allow(dead_code)]
 use std::collections::HashMap;
 
 use easyquotation::KlineBar;

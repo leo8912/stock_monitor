@@ -1,0 +1,41 @@
+# M4 验收清单 · Slint 迁移收尾（方案B）
+
+> 迁移计划见 docs/SLINT_MIGRATION_PLAN.md §4；风格见 docs/UI_STYLE_SPEC.md；字体族裁决以 docs/DECISIONS_2026-11-11.md §6 为权威。
+> 进度：M1（设置窗）/ M2（主行情窗）/ M3（行情条）已完成（2026-12-11，代码级；编译门禁在 CI）。M4 = 依赖清理 + font_family 接线 + 本验收文档。
+
+## 1. 构建与测试（CI 必须全绿）
+
+1. `cargo fmt --all -- --check`
+2. `cargo test -p stock-app`（全量单测零回退；M4 只加纯函数 resolve_font_family，无新增单测，CI 冒烟覆盖）
+3. `cargo test -p stock-core`（全阶段既有门禁零回退：stage4_signals / stage5_longtail 等）
+4. `cargo build --workspace`（删 eframe/egui 后依赖树收缩；**Cargo.lock 由 cargo 自动更新**，集成方构建时生效，勿手改）
+5. `scripts/parity*.py`（用 `D:\code\stock\.venv` 的 python）——**UI 迁移不动数据层，parity 预期零变化**，作为回归门禁
+6. pyeasyquotation 桥：`python scripts/check_contract.py`（静态门禁）+ `D:\code\stock\.venv\Scripts\python.exe scripts\verify_bridge.py`（联网对拍）
+7. `python scripts/check_publish_ready.py`
+
+## 2. 依赖清理核验
+
+- [ ] stock-app/Cargo.toml 已删 eframe / egui 两行；slint、winresource 及其他依赖不动
+- [ ] 全 stock-app/src grep：egui/eframe 仅存于注释（历史说明），零代码级引用
+- [ ] Cargo.lock 不手改：cargo build 时自动更新（eframe/egui 相关条目消失）
+
+## 3. font_family 接线核验（M1 遗留 TODO(M2)）
+
+- [ ] 主窗字体族 = STOCK_APP_FONT env 覆盖 > app_cfg.font_family 配置位（docs/DECISIONS_2026-11-11.md §6 为权威）
+- [ ] env 沿用既有约定（值为字体文件路径）：msyhbd/simhei/Deng 映射到系统族名，未知文件回落配置位
+- [ ] Slint 未装族名时自动回落系统默认字体（不改模板，Text 统一走窗口 default-font-family）
+- [ ] 设置窗改字体族 → 主窗下一拍（30ms）生效（渲染线程每拍 set，热重载链路同 font_size）
+
+## 4. 实机清单
+
+- [ ] 主窗截图（行情行 / 涨跌色 / 玻璃底色 / 右键菜单 / 轮播翻页）
+- [ ] 行情条截图对照 docs/UI_STYLE_SPEC.md（红涨绿跌仅数字、overlay 观感）
+- [ ] 托盘联动：隐藏主界面 / 恢复 / 退出 / 设置拉起
+- [ ] 设置窗热重载：改配置 1 秒内主窗生效（font_family / font_size / transparency）
+- [ ] 单实例：第二实例启动不重复开窗；--settings-ui 子进程不占单实例锁
+
+## 5. 提交纪律
+
+- M4 子任务不提交；由 lead 审查 diff 后统一提交
+- 改 .rs 后 LastWriteTime 可能不变（ops_edit_file 特性）：集成方先 touch 源文件或核对 exe 时间戳再 cargo build
+- 发布前核对 Slint Royalty-free 全文义务（docs/SLINT_MIGRATION_PLAN.md §1）

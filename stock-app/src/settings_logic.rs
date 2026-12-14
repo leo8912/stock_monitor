@@ -10,6 +10,8 @@
 //! [`apply_draft`]，把「取消」交给 [`discard_draft`]。这样「编辑只作用于草稿」是
 //! 结构性的：草稿之外没有任何写 `app_cfg` / `watchlist` 的路径。
 
+// 方案B迁移过渡：设置窗 Slint 版接线前本模块函数仅测试引用，dead_code 先放行。
+#![allow(dead_code)]
 use crate::config::AppConfig;
 use crate::model::{normalize_code, FONT_SIZE, ROW_HEIGHT};
 

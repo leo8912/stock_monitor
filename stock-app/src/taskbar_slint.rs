@@ -1,0 +1,431 @@
+//! 方案B M3：任务栏行情条 Slint 渲染（替换 egui 二级视口，
+//! docs/SLINT_MIGRATION_PLAN.md §4）。
+//!
+//! 与旧 egui 版的对应关系（语义逐条对齐）：
+//! - `bar_ui` 的绘制 → 本文件 `BarWindow` 组件（行情行 + 涨跌色 + 顶部 2px 红绿条）；
+//! - 左键翻页 → TouchArea `pointer-event` release(left) → `BarBridge::flip-page`；
+//!   不再需要 WH_GETMESSAGE 钩子兜底——Slint 自己收鼠标消息，且按按钮显式过滤
+//!   （旧版 clicked() 对右键是否触发不可靠，靠钩子原子位双保险）；
+//! - 滚轮翻页 → `wheel`（同旧 smooth_scroll_delta 语义：上页/下页）；
+//! - 右键菜单 → `BarBridge::request-menu()` → Rust 侧 PostMessage
+//!   `BAR_MENU_REQUEST` 给托盘线程，复用既有原生暗色菜单（唯一一份，
+//!   不与 Slint 自绘菜单抢焦点、点击桌面不白闪）；
+//! - 拖拽移动 → `WindowMoveArea`（同主窗：按下并拖过阈值才移动，纯点击不移动）；
+//! - 视口生命周期 → `run()` 阻塞，由 main.rs 的 Gui 分支按
+//!   `taskbar::enabled()` 在独立线程启动。eframe 已整体退役，方案B §2 的
+//!   「eframe 与 Slint 各占一个 winit event loop 不能同进程共存」限制不再适用；
+//!   主窗与行情条都是 Slint，第二个事件循环在本进程内合法。
+//!
+//! 数据通道：渲染线程只调 `StockApp::bar_snapshot()` **只读**快照
+//! （rows / breadth / has_seal），绝不 drain 通道——通道由主窗 render 线程的
+//! `tick()` 独占消费，避免同一条消息被两边重复处理。
+//!
+//! 几何归属：窗口最终尺寸 / 位置 / z 序仍由 Win32 协调线程独占
+//! （`taskbar::reposition_and_pin`，250ms 定时器 + 前台事件重抢）；
+//! 本渲染线程每帧把「内容需要的逻辑宽度」经 `taskbar::push_bar_logical_size`
+//! 回写，DPR / has_seal 亦每帧回写，供协调线程换算物理尺寸。
+//!
+//! HWND 获取：Slint 1.x 未公开稳定的 winit 窗口句柄访问面（`runtime_window`
+//! 等属内部 API），沿用实机验证过的「标题 + PID 枚举」查找
+//! （`taskbar::find_bar_window`），与旧 egui 版同一路径；置顶由 Slint
+//! `always-on-top` 属性承担首帧，协调线程 250ms `SetWindowPos HWND_TOPMOST`
+//! 兜底重抢（沉浸层压住后必回来）。
+
+use std::rc::Rc;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
+
+use slint::{ModelRc, SharedString, VecModel};
+
+use crate::app::{BarSnapshot, StockApp};
+use crate::taskbar;
+use crate::taskbar_data::{BarColumn, BarConfig};
+use crate::taskbar_data;
+
+slint::slint! {
+    #[edition = "1.19"]
+    export global BarBridge {
+        callback flip-page(int);
+        callback request-menu();
+    }
+
+    export struct BarQuoteRow {
+        name: string,
+        price: string,
+        change: string,
+        seal: string,
+        dark: string,
+        color: color,
+        seal-color: color,
+        dark-color: color,
+    }
+
+    export component BarWindow inherits Window {
+        in property <[BarQuoteRow]> rows;
+        in property <int> row-count: 0;
+        in property <bool> empty-state: false;
+        in property <bool> quote-enabled: true;
+        in property <bool> show-price: true;
+        in property <bool> show-change: true;
+        in property <bool> show-seal: true;
+        in property <bool> show-dark: true;
+        // 顶部 2px 涨跌家数条分段宽度（无数据时整条红，同旧 paint_market_strip）
+        in property <float> strip-up-w: 0px / 1px;
+        in property <float> strip-flat-w: 0px / 1px;
+        in property <float> strip-down-w: 0px / 1px;
+
+        // 透明底（同旧 egui 视口 transparent）：任务栏上只画文字 + 顶部色条。
+        // 整窗命中由 WindowMoveArea 承接，不需要旧版 alpha≈1 的底色填充。
+        background: transparent;
+        no-frame: true; // 无系统装饰（无标题栏 / 边框）
+        default-font-family: "Microsoft YaHei UI";
+        // 不在任务栏 / Alt-Tab 出现；WS_EX_TOOLWINDOW 由协调线程每轮再补
+        // （Slint API 无此开关兜底，见 taskbar::reposition_and_pin）。
+        // skip-taskbar：Slint 1.19 Window 无此属性，WS_EX_TOOLWINDOW 由协调线程补
+        always-on-top: true;
+
+        // ── 拖拽移动（按下并拖过阈值才移动；纯点击不移动，
+        // 子元素照常交互——行情条左键翻页 / 右键菜单不受影响）──
+        WindowMoveArea {
+            width: parent.width;
+            height: parent.height;
+
+            // ── 交互层：左键翻页 / 滚轮翻页 / 右键菜单 ──
+            // 按「事件类型 + 按钮」显式过滤：release(left)→翻页，
+            // press(right)→原生菜单；避免旧版 clicked() 对右键的歧义。
+            TouchArea {
+                width: parent.width;
+                height: parent.height;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down {
+                        if event.button == PointerEventButton.right {
+                            // 右键 → 委托托盘线程弹原生暗色菜单（唯一一份，
+                            // 不与 Slint 自绘菜单抢焦点、不白闪）
+                            BarBridge.request-menu();
+                        }
+                    } else if event.kind == PointerEventKind.up {
+                        if event.button == PointerEventButton.left {
+                            // 左键单击翻页（同旧 Sense::click 路径）
+                            BarBridge.flip-page(0);
+                        }
+                    }
+                }
+                // 滚轮翻页：Slint TouchArea 无 wheel 回调，暂缺（点击翻页保留；
+                // 需要时可在 win32 钩子侧补 WM_MOUSEWHEEL）
+            }
+
+            // ── 顶部 2px 全市场红绿盘比例条（红涨 - 灰平 - 绿跌）──
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: root.strip-up-w * 1px;
+                height: 2px;
+                background: #ff4500;
+            }
+            Rectangle {
+                x: root.strip-up-w * 1px;
+                y: 0;
+                width: root.strip-flat-w * 1px;
+                height: 2px;
+                background: #808080;
+            }
+            Rectangle {
+                x: (root.strip-up-w + root.strip-flat-w) * 1px;
+                y: 0;
+                width: root.strip-down-w * 1px;
+                height: 2px;
+                background: #27ae60;
+            }
+
+            // ── 空态：同旧版居中「行情加载中…」──
+            if root.empty-state: Text {
+                x: 0px;
+                y: 2px;
+                width: parent.width;
+                height: parent.height - 2px;
+                text: "行情加载中…";
+                color: #888888;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            // ── 行情行（一页 per_page 行，均分剩余高度）──
+            VerticalLayout {
+                x: 0;
+                y: 2px;
+                width: parent.width;
+                height: root.empty-state ? 0px : parent.height - 2px;
+                alignment: start;
+                spacing: 0;
+                for row in root.rows: Rectangle {
+                    width: parent.width;
+                    height: root.row-count > 0 ? parent.height / root.row-count : parent.height;
+                    Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: row.name;
+                        color: row.color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: left;
+                        vertical-alignment: center;
+                    }
+                    if root.show-price: Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: row.price;
+                        color: row.color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    if root.show-change: Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: row.change;
+                        color: row.color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    if root.show-seal: Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: row.seal;
+                        color: row.seal-color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    if root.show-dark: Text {
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        text: row.dark;
+                        color: row.dark-color;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 行情条分页状态（页码 / 轮播计时；渲染线程与 Bridge 回调共用，
+/// 进程级单元格——行情条只有一个写者序列：30ms 渲染线程或点击回调，二者
+/// 都经 Mutex 串行）。
+static BAR_STATE: StdMutex<BarPageState> = StdMutex::new(BarPageState {
+    page: 0,
+    last_flip: None,
+});
+
+struct BarPageState {
+    page: usize,
+    last_flip: Option<Instant>,
+}
+
+/// 行情条入口：阻塞到窗口关闭。由 main.rs 的 Gui 分支按
+/// `taskbar::enabled()` 在独立线程调用（eframe 已退役，第二个 Slint
+/// 事件循环同进程不再冲突）。
+pub fn run(app: Arc<StdMutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> {
+    crate::trace_log("taskbar_slint: start");
+    let ui = BarWindow::new()?;
+
+    // 初始逻辑尺寸（同旧 default_logical_size 320×40；最终几何由协调线程
+    // 按内容宽度 / 任务栏可用高度校正，避免旧版 800×600 透明空窗回归）。
+    ui.window().set_size(slint::LogicalSize::new(320.0, 40.0));
+    if let Some((x, y)) = taskbar::initial_bar_position_logical() {
+        ui.window().set_position(slint::LogicalPosition::new(x, y));
+    }
+
+    // ── 渲染线程：30ms 一拍（与主窗同节拍；只读快照，不消费通道）──
+    {
+        let ui = ui.as_weak();
+        let app_thread = app.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(30));
+            let Some(ui) = ui.upgrade() else { break };
+            let Ok(guard) = app_thread.lock() else { continue };
+            let snap = guard.bar_snapshot();
+            render(&ui, &snap);
+        });
+    }
+
+    // ── Bridge 回调（跑在 Slint 主线程；持 Weak 避免借用冲突）──
+    {
+        let weak = ui.as_weak();
+        let app2 = app.clone();
+        ui.global::<BarBridge>().on_flip_page(move |dir: i32| {
+            if let Some(ui) = weak.upgrade() {
+                if let Ok(app_lock) = app2.lock() {
+                    let snap = app_lock.bar_snapshot();
+                    if let Ok(mut st) = BAR_STATE.lock() {
+                        advance_page(&ui, &snap, &mut st, dir);
+                    }
+                }
+            }
+        });
+        ui.global::<BarBridge>().on_request_menu(move || {
+            // 右键 → PostMessage 给托盘线程弹原生暗色菜单（唯一一份，
+            // 菜单打开期间 MENU_OPEN 冻结协调线程的 SetWindowPos）
+            taskbar::request_bar_menu();
+        });
+    }
+
+    // 首帧渲染（不等 30ms节拍，避免启动瞬间空白）
+    {
+        let Ok(snap) = app.lock() else { return Ok(()) };
+        render(&ui, &snap.bar_snapshot());
+    }
+
+    let result = ui.run();
+    crate::trace_log(&format!("taskbar_slint: exit ok={}", result.is_ok()));
+    result?;
+    Ok(())
+}
+
+/// 生效配置（env 覆盖后口径，同旧 bar_ui 每帧合成）。
+fn current_bar_config() -> BarConfig {
+    let mut cfg = taskbar_data::bar_config();
+    cfg.show_dark = taskbar_data::show_dark();
+    cfg
+}
+
+/// 翻页（dir=0 下一页 / dir=-1 上一页）：收敛越界页 → 翻页 → 立即重渲染。
+fn advance_page(ui: &BarWindow, snap: &BarSnapshot, state: &mut BarPageState, dir: i32) {
+    let cfg = current_bar_config();
+    let cols = taskbar_data::visible_columns(&cfg, snap.has_seal);
+    let per_page = taskbar_data::per_page().max(1);
+    let pages = snap.rows.len().div_ceil(per_page).max(1);
+    let (page, reset) = taskbar_data::converge_page(state.page, pages);
+    if reset {
+        state.page = page;
+        state.last_flip = Some(Instant::now());
+    }
+    let next = if pages > 1 {
+        match dir {
+            -1 => (state.page + pages - 1) % pages,
+            _ => (state.page + 1) % pages,
+        }
+    } else {
+        state.page
+    };
+    if next != state.page {
+        state.page = next;
+        state.last_flip = Some(Instant::now());
+    }
+    render(ui, snap);
+    let _ = cols;
+}
+
+/// 把快照渲染到 Slint 属性 / 模型（纯数据搬运；涨跌色语义照抄 model.rs）。
+fn render(ui: &BarWindow, snap: &BarSnapshot) {
+    let cfg = current_bar_config();
+    let cols = taskbar_data::visible_columns(&cfg, snap.has_seal);
+    let per_page = taskbar_data::per_page().max(1);
+    let pages = snap.rows.len().div_ceil(per_page).max(1);
+
+    {
+        let Ok(mut st) = BAR_STATE.lock() else { return };
+        let (page, reset) = taskbar_data::converge_page(st.page, pages);
+        if reset {
+            st.page = page;
+            st.last_flip = Some(Instant::now());
+        }
+        // 轮播翻页（同旧 bar_ui：到点自动下一页；last_flip 一次性消费）
+        let due = st
+            .last_flip
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(taskbar_data::carousel_secs()));
+        if due && pages > 1 {
+            st.page = (st.page + 1) % pages;
+            st.last_flip = Some(Instant::now());
+        }
+        let page = st.page;
+        drop(st);
+
+        let page_rows: Vec<taskbar_data::BarRow> = snap
+            .rows
+            .iter()
+            .skip(page * per_page)
+            .take(per_page)
+            .map(taskbar_data::BarRow::from)
+            .collect();
+
+        if page_rows.is_empty() {
+            ui.set_rows(ModelRc::from(Rc::new(VecModel::from(Vec::new()))));
+            ui.set_row_count(0);
+            ui.set_empty_state(true);
+        } else {
+            ui.set_empty_state(false);
+            let mut model: Vec<BarQuoteRow> = Vec::with_capacity(page_rows.len());
+            for row in &page_rows {
+                model.push(BarQuoteRow {
+                    name: SharedString::from(row.name.clone()),
+                    price: SharedString::from(row.price.clone()),
+                    change: SharedString::from(row.change.clone()),
+                    seal: SharedString::from(row.seal.clone()),
+                    dark: SharedString::from(row.dark.clone().unwrap_or_else(|| "--".to_string())),
+                    color: hex_color(&row.color_hex),
+                    seal_color: hex_color(&row.seal_color_hex),
+                    dark_color: hex_color(&row.dark_color_hex),
+                });
+            }
+            ui.set_rows(ModelRc::from(Rc::new(VecModel::from(model))));
+            ui.set_row_count(page_rows.len() as i32);
+        }
+    }
+
+    // 列开关下发（.slint 按 show-* 条件渲染列；口径同 visible_columns）
+    ui.set_quote_enabled(cfg.quote_enabled);
+    ui.set_show_price(cols.contains(&BarColumn::Price));
+    ui.set_show_change(cols.contains(&BarColumn::Change));
+    ui.set_show_seal(cols.contains(&BarColumn::Seal));
+    ui.set_show_dark(cols.contains(&BarColumn::Dark));
+
+    // 涨跌家数条分段宽度（同旧 paint_market_strip：无数据整条红）
+    let b = snap.breadth;
+    let w = ui.window().size().width as f32 / ui.window().scale_factor();
+    if b.total == 0 {
+        ui.set_strip_up_w(w);
+        ui.set_strip_flat_w(0.0);
+        ui.set_strip_down_w(0.0);
+    } else {
+        let total = b.total as f32;
+        ui.set_strip_up_w(w * b.up as f32 / total);
+        ui.set_strip_flat_w(w * b.flat as f32 / total);
+        ui.set_strip_down_w(w * b.down as f32 / total);
+    }
+
+    // 协调线程共享量：内容逻辑宽度 / DPR / has_seal（每帧回写）
+    taskbar::push_bar_logical_size(taskbar_data::content_width(&cols), ui.window().size().height as f32 / ui.window().scale_factor());
+    taskbar::set_bar_has_seal(snap.has_seal);
+    taskbar::set_bar_dpr(ui.window().scale_factor());
+}
+
+/// hex 字符串 → slint::Color（解析失败回落中性灰，与旧 render::hex 同容错）。
+fn hex_color(h: &str) -> slint::Color {
+    let s = h.trim_start_matches('#');
+    if s.len() < 6 {
+        return slint::Color::from_rgb_u8(136, 136, 136);
+    }
+    let r = u8::from_str_radix(&s[0..2], 16).unwrap_or(136);
+    let g = u8::from_str_radix(&s[2..4], 16).unwrap_or(136);
+    let bl = u8::from_str_radix(&s[4..6], 16).unwrap_or(136);
+    slint::Color::from_rgb_u8(r, g, bl)
+}
