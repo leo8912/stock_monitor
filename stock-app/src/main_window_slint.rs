@@ -330,12 +330,9 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
     // 主窗置顶：Slint 1.19 无 set_always_on_top API，置顶由任务栏协调线程
     // 250ms 重抢 TOPMOST 兜底（同旧版降级路径消失后的行为）。
 
-    // 上次退出时主窗被收起：启动即隐藏，tick 持续重试到 OS 确认
-    let start_hidden = app.lock().map(|a| a.app_cfg.main_hidden).unwrap_or(false);
-    if start_hidden {
-        let _ = ui.window().hide();
-        crate::taskbar::force_hide_main_window();
-    }
+    // 启动总是显示主窗（2026-12-14 用户实机反馈：记住隐藏态会导致
+    // 「闪一下就没了」找不到窗口）。隐藏只在本次运行内有效，托盘菜单随时可隐藏，
+    // 重启后一律先见主窗。
 
     let mut win = WinState {
         last_size: (0.0, 0.0),
