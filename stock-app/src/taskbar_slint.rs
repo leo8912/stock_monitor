@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
 
 use crate::app::{BarSnapshot, StockApp};
 use crate::taskbar;
@@ -252,6 +252,13 @@ static BAR_STATE: StdMutex<BarPageState> = StdMutex::new(BarPageState {
     last_render_sig: None,
 });
 
+// T4：行情条持久 VecModel（UI 线程独享，故用 thread_local 而非 static Mutex），
+// 数据未变时只更新单元格，避免每 50ms 重建整页 ModelRc。
+thread_local! {
+    static BAR_ROWS_MODEL: Rc<VecModel<BarQuoteRow>> = Rc::new(VecModel::from(Vec::new()));
+    static BAR_CFG_CACHE: std::cell::RefCell<(u64, BarConfig)> = std::cell::RefCell::new((u64::MAX, BarConfig::default()));
+}
+
 struct BarPageState {
     page: usize,
     last_flip: Option<Instant>,
@@ -351,6 +358,7 @@ pub struct TaskbarHandle {
 pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std::error::Error>> {
     crate::trace_log("taskbar_slint: setup");
     let ui = BarWindow::new()?;
+    ui.set_rows(ModelRc::new(BAR_ROWS_MODEL.with(|m| m.clone())));
 
     // 初始逻辑尺寸（同旧 default_logical_size 320×40；最终几何由协调线程
     // 按内容宽度 / 任务栏可用高度校正，避免旧版 800×600 透明空窗回归）。
@@ -363,7 +371,7 @@ pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std:
     // P0 根因（同主窗）：原后台线程跨线程调 Weak::upgrade() 首次即返回 None
     // → render() 从未执行。Timer 回调跑在 UI 线程，Weak 可正常升级。
     let bar_timer = slint::Timer::default();
-    bar_timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
+    bar_timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), {
         let ui_weak = ui.as_weak();
         let app_tick = app.clone();
         move || {
@@ -410,9 +418,16 @@ pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std:
 
 /// 生效配置（env 覆盖后口径，同旧 bar_ui 每帧合成）。
 fn current_bar_config() -> BarConfig {
-    let mut cfg = taskbar_data::bar_config();
-    cfg.show_dark = taskbar_data::show_dark();
-    cfg
+    let version = taskbar_data::config_version();
+    BAR_CFG_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.0 != version {
+            let mut cfg = taskbar_data::bar_config();
+            cfg.show_dark = taskbar_data::show_dark();
+            *cache = (version, cfg);
+        }
+        cache.1
+    })
 }
 
 /// 翻页（dir=0 下一页 / dir=-1 上一页）：收敛越界页 → 翻页 → 立即重渲染。
@@ -483,7 +498,7 @@ fn render(ui: &BarWindow, snap: &BarSnapshot) {
             .collect();
 
         if page_rows.is_empty() {
-            ui.set_rows(ModelRc::from(Rc::new(VecModel::from(Vec::new()))));
+            BAR_ROWS_MODEL.with(|m| m.set_vec(Vec::new()));
             ui.set_row_count(0);
             ui.set_empty_state(true);
         } else {
@@ -501,7 +516,15 @@ fn render(ui: &BarWindow, snap: &BarSnapshot) {
                     dark_color: hex_color(&row.dark_color_hex),
                 });
             }
-            ui.set_rows(ModelRc::from(Rc::new(VecModel::from(model))));
+            BAR_ROWS_MODEL.with(|m| {
+                if m.row_count() == model.len() {
+                    for (i, row) in model.into_iter().enumerate() {
+                        m.set_row_data(i, row);
+                    }
+                } else {
+                    m.set_vec(model);
+                }
+            });
             ui.set_row_count(page_rows.len() as i32);
         }
     }

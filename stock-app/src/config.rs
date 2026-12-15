@@ -420,9 +420,15 @@ pub fn exe_dir() -> PathBuf {
 /// 绿色版要求——config.json / watchlist.json / holidays.json / stocks_base.db 等
 /// 全部只放在程序文件夹内，升级时直接替换 exe 即可，绝不在系统各处写文件。
 pub fn data_dir() -> PathBuf {
-    let dir = exe_dir().join("data");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    // T9：1Hz 配置热重载也会调 data_dir()，避免每拍 create_dir_all 系统调用。
+    static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    DATA_DIR
+        .get_or_init(|| {
+            let dir = exe_dir().join("data");
+            let _ = std::fs::create_dir_all(&dir);
+            dir
+        })
+        .clone()
 }
 
 /// 绿色版一次性迁移：启动时若 exe 旁 `data\` 缺少某文件，而旧版

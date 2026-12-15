@@ -41,7 +41,7 @@ pub const DARK_DOWN: &str = "#27ae60";
 pub const DARK_GRAY: &str = "#888888";
 /// 封板行背景
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     /// 股票代码（带市场前缀），用于封单骤降提醒按股票追踪
     pub code: String,
@@ -148,32 +148,37 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
         }
     }
 
-    let mut a_quotes: HashMap<String, easyquotation::TencentQuote> = HashMap::new();
-    if !a_codes.is_empty() {
-        let refs: Vec<&str> = a_codes.iter().map(String::as_str).collect();
-        match Tencent::new() {
-            Ok(client) => match client.real(&refs, true).await {
-                Ok(map) => a_quotes = map,
-                Err(e) => snapshot.errors.push(format!("A股/指数: {e}")),
-            },
-            Err(e) => snapshot.errors.push(format!("A股/指数客户端: {e}")),
+    // T8：A股与港股两路独立请求并行发出，取数耗时从 max(A,HK) 而非 A+HK。
+    let a_fetch = async {
+        if a_codes.is_empty() {
+            return Ok(HashMap::new());
         }
-    }
-
-    let mut hk_quotes: HashMap<String, easyquotation::HkQuote> = HashMap::new();
-    if !hk_codes.is_empty() {
+        let refs: Vec<&str> = a_codes.iter().map(String::as_str).collect();
+        let client = Tencent::new().map_err(|e| format!("A股/指数客户端: {e}"))?;
+        client.real(&refs, true).await.map_err(|e| format!("A股/指数: {e}"))
+    };
+    let hk_fetch = async {
+        if hk_codes.is_empty() {
+            return Ok(HashMap::new());
+        }
         let bare: Vec<String> = hk_codes
             .iter()
             .map(|c| c.trim_start_matches("hk").to_string())
             .collect();
         let refs: Vec<&str> = bare.iter().map(String::as_str).collect();
-        match HkStockClient::new() {
-            Ok(client) => match client.real(&refs, false).await {
-                Ok(map) => hk_quotes = map,
-                Err(e) => snapshot.errors.push(format!("港股: {e}")),
-            },
-            Err(e) => snapshot.errors.push(format!("港股客户端: {e}")),
-        }
+        let client = HkStockClient::new().map_err(|e| format!("港股客户端: {e}"))?;
+        client.real(&refs, false).await.map_err(|e| format!("港股: {e}"))
+    };
+    let (a_res, hk_res) = tokio::join!(a_fetch, hk_fetch);
+    let mut a_quotes: HashMap<String, easyquotation::TencentQuote> = HashMap::new();
+    match a_res {
+        Ok(map) => a_quotes = map,
+        Err(e) => snapshot.errors.push(e),
+    }
+    let mut hk_quotes: HashMap<String, easyquotation::HkQuote> = HashMap::new();
+    match hk_res {
+        Ok(map) => hk_quotes = map,
+        Err(e) => snapshot.errors.push(e),
     }
 
     for code in codes {

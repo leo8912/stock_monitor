@@ -365,8 +365,8 @@ async fn fetch_breadth_if_due(
 /// Slint 主窗每帧消费的渲染快照（纯数据，窗口层只搬运不计算）
 #[derive(Debug, Clone)]
 pub struct SlintTick {
-    pub app_cfg: AppConfig,
-    pub rows: Vec<Row>,
+    pub app_cfg: Arc<AppConfig>,
+    pub rows: Arc<Vec<Row>>,
     pub breadth: Breadth,
     pub has_seal: bool,
     /// 主界面轮播当前页（0-based；配合 main_per_page 分页渲染）
@@ -383,7 +383,7 @@ pub struct SlintTick {
 /// 通道由主窗 tick() 独占消费，避免同一条消息被两边重复处理）。
 #[derive(Debug, Clone)]
 pub struct BarSnapshot {
-    pub rows: Vec<Row>,
+    pub rows: Arc<Vec<Row>>,
     pub breadth: Breadth,
     pub has_seal: bool,
     pub version: u64,
@@ -392,7 +392,7 @@ pub struct BarSnapshot {
 pub struct StockApp {
     cfg: Arc<SharedCfg>,
     rx: Receiver<WorkerMsg>,
-    pub(crate) app_cfg: AppConfig,
+    pub(crate) app_cfg: Arc<AppConfig>,
     /// 股票目录库（schema 与 Python 版 stocks.db 一致）；打开失败时降级为 None
     store: Option<StockStore>,
     /// 阶段 2：启动期一次性只读导入的拼音表（code → pinyin/abbr）。
@@ -402,7 +402,7 @@ pub struct StockApp {
     /// 增量更新。
     catalog_names: HashMap<String, String>,
 
-    rows: Vec<Row>,
+    rows: Arc<Vec<Row>>,
     has_seal: bool,
     /// 封单骤减预警状态机（UI 线程持有，快照到达时喂入并弹窗）
     seal_tracker: SealAlertTracker,
@@ -477,11 +477,11 @@ impl StockApp {
         Self {
             cfg,
             rx,
-            app_cfg: app_cfg.clone(),
+            app_cfg: Arc::new(app_cfg.clone()),
             store,
             pinyin_map,
             catalog_names,
-            rows: Vec::new(),
+            rows: Arc::new(Vec::new()),
             has_seal: false,
             seal_tracker: SealAlertTracker::new(app_cfg.seal_alert_config()),
             breadth: Breadth::default(),
@@ -506,7 +506,7 @@ impl StockApp {
         if self.app_cfg.main_hidden == hidden {
             return;
         }
-        self.app_cfg.main_hidden = hidden;
+        Arc::make_mut(&mut self.app_cfg).main_hidden = hidden;
     }
 
     /// 窗口位置写盘（负坐标保留，副屏合法）。Slint 窗口层防抖后调用。
@@ -515,8 +515,11 @@ impl StockApp {
         if self.app_cfg.window_pos == encoded {
             return;
         }
-        self.app_cfg.window_pos = encoded;
-        self.app_cfg.window_pos_physical = true;
+        {
+            let cfg = Arc::make_mut(&mut self.app_cfg);
+            cfg.window_pos = encoded;
+            cfg.window_pos_physical = true;
+        }
         // 与设置子进程共用命名互斥：整个读-改-写是原子的，避免互相覆盖。
         let _lock = config::ConfigLock::acquire();
         // 2026-12-15 实机修复：主进程内存 cfg 可能落后于设置子进程刚写入的
@@ -533,7 +536,7 @@ impl StockApp {
                 d.sanitize();
                 d
             }
-            None => self.app_cfg.clone(),
+            None => (*self.app_cfg).clone(),
         };
         base.window_pos = self.app_cfg.window_pos.clone();
         base.window_pos_physical = true;
@@ -561,7 +564,7 @@ impl StockApp {
 
     /// 当前行情行快照（波浪图右键按行取 code 用；只读借用）。
     pub fn rows_snapshot(&self) -> &[Row] {
-        &self.rows
+        self.rows.as_slice()
     }
 
     /// 主界面轮播当前页（0-based；与 render 分页同口径）。
@@ -575,7 +578,7 @@ impl StockApp {
         // 每秒最多一次检查 mtime，变化则重载 app_cfg、刷新间隔并重新下发行情条配置。
         #[cfg(windows)]
         {
-            if reload_config_if_changed(&mut self.app_cfg) {
+            if reload_config_if_changed(Arc::make_mut(&mut self.app_cfg)) {
                 self.cfg
                     .interval
                     .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
@@ -621,8 +624,8 @@ impl StockApp {
         }
 
         SlintTick {
-            app_cfg: self.app_cfg.clone(),
-            rows: self.rows.clone(),
+            app_cfg: Arc::clone(&self.app_cfg),
+            rows: Arc::clone(&self.rows),
             breadth: self.breadth,
             has_seal: self.has_seal,
             main_page: self.main_page,
@@ -635,7 +638,7 @@ impl StockApp {
     /// 行情条渲染线程每拍调用：只读快照（不消费通道、不推进状态）。
     pub fn bar_snapshot(&self) -> BarSnapshot {
         BarSnapshot {
-            rows: self.rows.clone(),
+            rows: Arc::clone(&self.rows),
             breadth: self.breadth,
             has_seal: self.has_seal,
             version: self.render_version,
@@ -659,19 +662,25 @@ impl StockApp {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 WorkerMsg::Snapshot(s) => {
+                    // T3 快照门控：行情每 5s 拉取一次，但同一批价格/封单可能
+                    // 与上一批完全一致（休市、接口缓存）。内容未变时不递增
+                    // 渲染版本，窗口层直接跳过全量模型重建。
+                    let data_changed = s.rows != *self.rows || self.has_seal != s.has_seal;
                     self.has_seal = s.has_seal;
-                    self.rows = s.rows;
+                    self.rows = Arc::new(s.rows);
                     self.errors = s.errors;
                     if s.breadth.total > 0 {
                         self.breadth = s.breadth;
                     }
-                    self.render_version = self.render_version.wrapping_add(1);
+                    if data_changed {
+                        self.render_version = self.render_version.wrapping_add(1);
+                    }
                     self.last_update = Some(now_hhmm());
                     // 封单骤减预警：UI 线程把快照喂入状态机（纯计算 O(窗口)，不阻塞取数线程）
                     let mut alerts = s.seal_alerts;
                     if self.app_cfg.seal_alert_enabled {
                         let ts = stock_core::now_naive();
-                        for row in &self.rows {
+                        for row in self.rows.iter() {
                             // 无封板（seal_volume==0 且 seal_kind 为 None）的行也会被喂入，
                             // 状态机据此检测「封板→开板」事件。
                             alerts.extend(self.seal_tracker.update(

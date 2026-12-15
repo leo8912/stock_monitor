@@ -38,7 +38,7 @@
 
 // 方案B迁移过渡：egui 时代设置请求/边框 tint 等流程未随迁，dead_code 先放行。
 #![allow(dead_code)]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,8 @@ static BAR_LOGICAL: AtomicU64 = AtomicU64::new(0);
 static BAR_DPR: AtomicU64 = AtomicU64::new(0);
 /// 当前快照是否有涨停/跌停股（封单列显隐口径，对齐主窗口 Snapshot.has_seal）。
 static BAR_HAS_SEAL: AtomicBool = AtomicBool::new(false);
+/// T6：协调线程缓存行情条 HWND 与上次几何，未变化不再枚举窗口 / 写窗口。
+static BAR_HWND_CACHE: AtomicI64 = AtomicI64::new(0);
 /// 托盘行情轮播降级开关：任务栏行情条 setup 失败时由 main.rs 打开。
 /// 对齐 Python 真源 system_tray.TrayQuotePanel 的「任务栏不可用 → 托盘兜底」语义。
 static TRAY_QUOTE_ON: AtomicBool = AtomicBool::new(false);
@@ -1149,7 +1151,11 @@ fn reposition_embedded_child() {
 /// 原有 TOPMOST 悬浮路径（Win11 或嵌入失败时用）。
 fn reposition_overlay() {
     unsafe {
-        let hwnd = find_bar_window();
+        let mut hwnd = BAR_HWND_CACHE.load(Ordering::Relaxed) as Hwnd;
+        if hwnd == 0 || IsWindow(hwnd) == 0 {
+            hwnd = find_bar_window();
+            BAR_HWND_CACHE.store(hwnd as i64, Ordering::Relaxed);
+        }
         if hwnd == 0 {
             return;
         }
@@ -1200,6 +1206,12 @@ fn reposition_overlay() {
         let Some((x, y, w, h)) = compute_bar_rect(w_phys, h_phys) else {
             return;
         };
+        // 直接读当前矩形比对：几何未变跳过 SetWindowPos，用户拖动后仍能钉回。
+        if let Some((l, t, rr, b)) = window_rect(hwnd) {
+            if l == x && t == y && rr - l == w && b - t == h {
+                return;
+            }
+        }
         SetWindowPos(
             hwnd,
             HWND_TOPMOST,

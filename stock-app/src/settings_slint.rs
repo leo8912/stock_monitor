@@ -889,6 +889,8 @@ struct State {
     watch: Vec<String>,
     /// 最近一次候选查询命中的 code 列表（回车取第一条）
     candidates: Vec<String>,
+    /// T7：最近一次候选查询串；同串重复触发（焦点变化等）不再扫 SQLite
+    last_candidate_query: String,
     /// 最近一次删除（code, 原下标），toast 过期或撤销后清空
     undo: Option<(String, usize)>,
 }
@@ -921,6 +923,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         names,
         watch: codes,
         candidates: Vec::new(),
+        last_candidate_query: String::new(),
         undo: None,
     }));
 
@@ -941,7 +944,23 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let mut st = st.lock().unwrap_or_else(|p| p.into_inner());
-            let applied = match key.as_str() {
+            let key_str = key.as_str();
+            // T7：同值重复下发不触发磁盘写入（步进器连点时仍逐次生效）。
+            let unchanged = match key_str {
+                "auto_start" => st.cfg.auto_start == value,
+                "taskbar_quote_enabled" => st.cfg.taskbar_quote_enabled == value,
+                "taskbar_show_price" => st.cfg.taskbar_show_price == value,
+                "taskbar_show_change" => st.cfg.taskbar_show_change == value,
+                "taskbar_show_dark_flow" => st.cfg.taskbar_show_dark_flow == value,
+                "taskbar_show_seal" => st.cfg.taskbar_show_seal == value,
+                "seal_alert_enabled" => st.cfg.seal_alert_enabled == value,
+                "seal_alert_open_board" => st.cfg.seal_alert_open_board == value,
+                _ => false,
+            };
+            if unchanged {
+                return;
+            }
+            let applied = match key_str {
                 "auto_start" => {
                     st.cfg.auto_start = value;
                     true
@@ -1010,8 +1029,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             };
             let mut st = st.lock().unwrap_or_else(|p| p.into_inner());
-            st.cfg.font_family = fam.to_string();
-            commit(&ui, &mut st.cfg, "font_family");
+            if st.cfg.font_family != fam.as_str() {
+                st.cfg.font_family = fam.to_string();
+                commit(&ui, &mut st.cfg, "font_family");
+            }
         });
 
     // ── 候选查询（代码 / 名称 / 拼音）──
@@ -1024,6 +1045,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             let mut st = st.lock().unwrap_or_else(|p| p.into_inner());
             let query = q.trim();
+            if st.last_candidate_query == query {
+                return;
+            }
+            st.last_candidate_query = query.to_string();
             let mut rows: Vec<Candidate> = Vec::new();
             if !query.is_empty() {
                 if let Some(s) = st.store.as_ref() {

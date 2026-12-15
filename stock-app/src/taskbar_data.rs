@@ -94,6 +94,12 @@ pub fn configure(cfg: &AppConfig) {
     if let Ok(mut guard) = lock.lock() {
         *guard = next;
     }
+    BAR_CONFIG_VERSION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 配置代次：供 UI 线程缓存生效配置，热更新后重建缓存。
+pub fn config_version() -> u64 {
+    BAR_CONFIG_VERSION.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 pub fn bar_config() -> BarConfig {
@@ -289,6 +295,7 @@ pub fn now_hhmm() -> String {
 /// 进程级配置下发（供 taskbar.rs 的 configure 转发调用，见下）。
 use std::sync::{Mutex, OnceLock};
 static BAR_CONFIG: OnceLock<Mutex<BarConfig>> = OnceLock::new();
+static BAR_CONFIG_VERSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 // ── 纯逻辑单测（旧 taskbar.rs tests 中与渲染无关的部分原样搬来） ──
 

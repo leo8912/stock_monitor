@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{Model as _, ModelRc, SharedString, VecModel};
 
 use crate::app::{SlintTick, StockApp};
 use crate::model::{columns_for_font, window_size_capped, ROW_HEIGHT};
@@ -357,6 +357,8 @@ fn resolve_font_family(cfg: &crate::config::AppConfig) -> String {
 
 /// 渲染线程状态（窗口尺寸同步 / 位置保存限流，与旧 sync_window_size 同语义）
 struct WinState {
+    /// T4：持久行情模型，避免每次数据变化都替换整页 ModelRc。
+    quote_rows: Rc<VecModel<QuoteRow>>,
     last_size: (f32, f32),
     last_resize: Option<Instant>,
     last_pos_save: Option<Instant>,
@@ -370,6 +372,8 @@ struct WinState {
 pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> {
     crate::trace_log("main_window_slint: start");
     let ui = MainWindowUi::new()?;
+    let quote_rows = Rc::new(VecModel::from(Vec::<QuoteRow>::new()));
+    ui.set_quote_rows(ModelRc::new(quote_rows.clone()));
 
     // 初始尺寸：按每页行数给一个合理起点（首帧 tick 会收敛到精确值）
     {
@@ -424,6 +428,7 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
     // UI 线程调用；Timer 回调跑在 UI 线程，Weak 可正常升级。
     // timer 随 run() 作用域存活，窗口关闭后自动停止，无悬挂线程。
     let win = Arc::new(Mutex::new(WinState {
+        quote_rows,
         last_size: (0.0, 0.0),
         last_resize: None,
         last_pos_save: None,
@@ -431,7 +436,7 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
         last_render_version: u64::MAX,
     }));
     let render_timer = slint::Timer::default();
-    render_timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
+    render_timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), {
         let ui_weak = ui.as_weak();
         let app_tick = Arc::clone(&app);
         let win_tick = Arc::clone(&win);
@@ -671,7 +676,7 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
 }
 
 /// 把 tick 结果渲染到 Slint 属性/模型（纯数据搬运，颜色语义照抄 model.rs）
-fn render(ui: &MainWindowUi, tick: &SlintTick, _win: &mut WinState) {
+fn render(ui: &MainWindowUi, tick: &SlintTick, win: &mut WinState) {
     let per_page = tick.app_cfg.main_per_page.max(1) as usize;
     let rows = &tick.rows;
     let (page, _pages) = main_page_bounds_local(rows.len(), per_page, tick.main_page);
@@ -690,7 +695,14 @@ fn render(ui: &MainWindowUi, tick: &SlintTick, _win: &mut WinState) {
             dark_color: hex_color(row.dark_color),
         });
     }
-    ui.set_quote_rows(ModelRc::from(Rc::new(VecModel::from(model))));
+    // T4：同页长只更新单元格，长度变化才整体 set_vec，避免 Slint 重建整页 Text 节点。
+    if win.quote_rows.row_count() == model.len() {
+        for (i, row) in model.into_iter().enumerate() {
+            win.quote_rows.set_row_data(i, row);
+        }
+    } else {
+        win.quote_rows.set_vec(model);
+    }
 
     // 列宽 / 行高按生效配置（与旧 ui() 同口径）
     let cols = columns_for_font(tick.has_seal, tick.app_cfg.font_size);
