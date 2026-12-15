@@ -197,7 +197,8 @@ pub(crate) fn trace_log(line: &str) {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or_default();
-        let _ = writeln!(f, "{ms} {:?} {line}", std::thread::current().id());
+        // 带 PID：设置子进程与主进程写同一 trace.log，只有 ThreadId 无法区分来源。
+        let _ = writeln!(f, "{ms} pid={} {:?} {line}", std::process::id(), std::thread::current().id());
     }
 }
 

@@ -14,6 +14,21 @@ pub fn parse_window_pos(pos: &[i64]) -> Option<(i32, i32)> {
     }
 }
 
+/// Slint/winit 隐藏窗口的离屏哨兵坐标（实测 -21333,-21333）。
+/// 隐藏期间 position() 返回该值，绝不能当成用户位置落盘/恢复。
+pub const HIDDEN_POS_SENTINEL: i32 = -21333;
+
+/// 位置是否可信：排除隐藏哨兵与明显超出任何合理桌面范围的坐标。
+/// 纯函数：±32768 覆盖多屏虚拟桌面的现实上限（远超 8K 多屏），
+/// 又不误伤合法负坐标副屏。屏幕级精确收敛由调用方用 clamp_window_pos 做。
+pub fn is_plausible_window_pos(pos: (i32, i32)) -> bool {
+    const LIMIT: i32 = 32768;
+    pos.0 != HIDDEN_POS_SENTINEL
+        && pos.1 != HIDDEN_POS_SENTINEL
+        && pos.0.abs() <= LIMIT
+        && pos.1.abs() <= LIMIT
+}
+
 /// 序列化：恒返回长度 2 的 `Vec<i64>`。
 pub fn encode_window_pos(pos: (i32, i32)) -> Vec<i64> {
     vec![i64::from(pos.0), i64::from(pos.1)]
@@ -103,5 +118,20 @@ mod tests {
         assert_eq!(clamp_window_pos((50, 50), win, desktop), (0, 0));
         assert_eq!(clamp_window_pos((-999, -999), win, desktop), (0, 0));
         assert_eq!(clamp_window_pos((999, 999), win, desktop), (0, 0));
+    }
+
+    #[test]
+    fn plausible_pos_rejects_hidden_sentinel_and_absurd_coords() {
+        // Slint 隐藏窗口哨兵：两个分量任一命中都拒绝
+        assert!(!is_plausible_window_pos((-21333, -21333)));
+        assert!(!is_plausible_window_pos((-21333, 100)));
+        assert!(!is_plausible_window_pos((100, -21333)));
+        // 明显离屏的极端值
+        assert!(!is_plausible_window_pos((100_000, 0)));
+        assert!(!is_plausible_window_pos((0, -100_000)));
+        // 合法位置（含副屏负坐标）保留
+        assert!(is_plausible_window_pos((0, 0)));
+        assert!(is_plausible_window_pos((-1920, 100)));
+        assert!(is_plausible_window_pos((3840, 2160)));
     }
 }

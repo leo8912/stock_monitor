@@ -255,10 +255,12 @@ impl AppConfig {
         self.main_hidden = false;
         // window_pos：非空但非法（长度 != 2 或分量越 i32）→ 清空为 []。
         // 这里是 window::parse_window_pos 的**真实生产调用点**（非假调用）。
-        if !self.window_pos.is_empty()
-            && crate::window::parse_window_pos(&self.window_pos).is_none()
-        {
-            self.window_pos.clear();
+        // 2026-12-15 实机修复：Slint 隐藏窗口的 -21333 哨兵曾被落盘，重启后
+        // 主窗恢复到完全离屏坐标（用户看到「窗口不见了」）。除长度/溢出外，
+        // 再拒绝哨兵与明显离屏值；合法副屏负坐标仍保留。
+        match crate::window::parse_window_pos(&self.window_pos) {
+            Some(pos) if crate::window::is_plausible_window_pos(pos) => {}
+            _ => self.window_pos.clear(),
         }
         // pinyin_db_path：空白串 → None
         if self
@@ -664,6 +666,20 @@ mod tests {
         };
         e.sanitize();
         assert_eq!(e.window_pos, vec![-1920, 100]);
+
+        // 隐藏哨兵 / 极端离屏值 → 清空（2026-12-15 实机 bug 回归测试）
+        let mut f = AppConfig {
+            window_pos: vec![-21333, -21333],
+            ..AppConfig::default()
+        };
+        f.sanitize();
+        assert!(f.window_pos.is_empty());
+        let mut g = AppConfig {
+            window_pos: vec![100_000, 0],
+            ..AppConfig::default()
+        };
+        g.sanitize();
+        assert!(g.window_pos.is_empty());
     }
 
     #[test]

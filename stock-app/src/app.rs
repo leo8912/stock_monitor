@@ -509,7 +509,24 @@ impl StockApp {
             return;
         }
         self.app_cfg.window_pos = encoded;
-        let _ = config::save(&self.app_cfg);
+        // 2026-12-15 实机修复：主进程内存 cfg 可能落后于设置子进程刚写入的
+        // 新值（热重载每秒一次）。直接 save 整份内存 cfg 会把设置改动回滚
+        // （last-write-wins）。改为读-改-写：以磁盘最新配置为基底只替换
+        // window_pos；读不到时才回落内存 cfg。
+        // 注意不能用 config::load()：文件缺失时它返回全默认值，会把用户
+        // 配置整份冲掉。这里只在「读到且解析成功」时才用磁盘基底。
+        let disk = std::fs::read_to_string(config::config_path())
+            .ok()
+            .and_then(|t| serde_json::from_str::<AppConfig>(&t).ok());
+        let mut base = match disk {
+            Some(mut d) => {
+                d.sanitize();
+                d
+            }
+            None => self.app_cfg.clone(),
+        };
+        base.window_pos = self.app_cfg.window_pos.clone();
+        let _ = config::save(&base);
     }
 
     /// 拉起 Slint 设置窗子进程（--settings-ui；自动保存、立即生效）。
@@ -751,8 +768,27 @@ fn reload_config_if_changed(cfg: &mut AppConfig) -> bool {
         return false;
     }
     CFG_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
-    *cfg = config::load();
-    true
+    // 2026-12-15 实机修复：atomic_write 先 rename 旧文件到 bak 再 rename tmp，
+    // 存在 config.json 短暂不存在的窗口；此刻 load() 会整体回落默认值，
+    // 把用户配置（刷新间隔/每页个数等）全部重置。改为：读不到/解析失败时
+    // 保留当前内存配置，下一拍 mtime 稳定后再重载。
+    let path = config::config_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        // 文件暂时缺失：回退基线让下一拍重试，不动内存配置
+        CFG_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
+        return false;
+    };
+    match serde_json::from_str::<AppConfig>(&text) {
+        Ok(mut fresh) => {
+            fresh.sanitize();
+            *cfg = fresh;
+            true
+        }
+        Err(_) => {
+            CFG_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
+            false
+        }
+    }
 }
 
 /// Slint 设置窗增删/拖拽自选股写 watchlist.json → 主窗每秒最多一次重载并下发后台线程。
@@ -773,8 +809,22 @@ fn reload_watchlist_if_changed(current: &mut Vec<String>) -> bool {
         return false;
     }
     WL_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
-    *current = load_watchlist();
-    true
+    // 同 config：atomic_write 的 rename 间隙读不到文件时保留当前列表，
+    // 绝不把「暂时读不到」当成「用户清空了自选股」回落默认 8 只。
+    let Ok(text) = std::fs::read_to_string(watchlist_path()) else {
+        WL_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
+        return false;
+    };
+    match serde_json::from_str::<Vec<String>>(&text) {
+        Ok(list) => {
+            *current = list;
+            true
+        }
+        Err(_) => {
+            WL_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
+            false
+        }
+    }
 }
 
 /// 主界面轮播分页纯函数：返回收敛后的页码与总页数。

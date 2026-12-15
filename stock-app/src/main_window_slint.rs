@@ -326,6 +326,9 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
         ui.set_main_per_page(main_per_page as i32);
         // 上次退出位置恢复（负坐标合法，副屏；非法长度不注入走系统默认）
         if let Some((x, y)) = win_pos {
+            // 2026-12-15：恢复到虚拟桌面内（显示器拔掉/分辨率变化后旧坐标可能离屏）。
+            // sanitize 已拒哨兵；这里再做屏幕级收敛，双保险。
+            let (x, y) = clamp_pos_to_virtual_screen(x, y, w, h);
             ui.window()
                 .set_position(slint::LogicalPosition::new(x as f32, y as f32));
         }
@@ -531,11 +534,20 @@ fn sync_window_size(ui: &MainWindowUi, tick: &SlintTick, win: &mut WinState) {
 
 /// 主窗移动后防抖保存位置（1s；负坐标保留，副屏合法）
 fn maybe_save_window_pos(ui: &MainWindowUi, win: &mut WinState, app: &Arc<Mutex<StockApp>>) {
+    // 2026-12-15 实机修复：隐藏期间 Slint position() 返回 -21333 哨兵，
+    // 原实现照单落盘 → 重启后主窗恢复到完全离屏坐标。只在窗口可见时保存，
+    // 且拒绝哨兵/极端值（is_plausible_window_pos）。
+    if !ui.window().is_visible() {
+        return;
+    }
     let pos = ui.window().position();
     let scale = ui.window().scale_factor().max(0.001);
     let x = pos.x as f32 / scale;
     let y = pos.y as f32 / scale;
     let encoded = (x.round() as i32, y.round() as i32);
+    if !crate::window::is_plausible_window_pos(encoded) {
+        return;
+    }
     if win.last_saved_pos == Some(encoded) {
         return;
     }
@@ -553,6 +565,40 @@ fn maybe_save_window_pos(ui: &MainWindowUi, win: &mut WinState, app: &Arc<Mutex<
 }
 
 /// 主界面轮播分页（与 app::main_page_bounds 同语义，窗口层切片用）
+/// 把逻辑坐标收敛到虚拟桌面（物理像素 → 逻辑像素换算）。
+/// 非 Windows / 取不到屏幕矩形时原样返回（纯函数 clamp 的调用方注入模式）。
+fn clamp_pos_to_virtual_screen(x: i32, y: i32, w: f32, h: f32) -> (i32, i32) {
+    #[cfg(windows)]
+    {
+        use crate::win32::GetSystemMetrics;
+        // SM_XVIRTUALSCREEN=76 / Y=77 / CX=78 / CY=79（物理像素）
+        let (vx, vy, vw, vh) = unsafe {
+            (
+                GetSystemMetrics(76),
+                GetSystemMetrics(77),
+                GetSystemMetrics(78),
+                GetSystemMetrics(79),
+            )
+        };
+        if vw > 0 && vh > 0 {
+            let dpr = (unsafe { crate::win32::GetDpiForSystem() } as f32 / 96.0).max(1.0);
+            let desktop = (
+                (vx as f32 / dpr).round() as i32,
+                (vy as f32 / dpr).round() as i32,
+                ((vx + vw) as f32 / dpr).round() as i32,
+                ((vy + vh) as f32 / dpr).round() as i32,
+            );
+            return crate::window::clamp_window_pos(
+                (x, y),
+                (w.round() as i32, h.round() as i32),
+                desktop,
+            );
+        }
+    }
+    let _ = (w, h);
+    (x, y)
+}
+
 fn main_page_bounds_local(total: usize, per_page: usize, page: usize) -> (usize, usize) {
     let per_page = per_page.max(1);
     let pages = total.div_ceil(per_page).max(1);

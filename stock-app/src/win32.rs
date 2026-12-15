@@ -250,6 +250,10 @@ unsafe extern "system" {
     pub(crate) fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: usize, lparam: isize) -> i32;
     /// 系统主显示器 DPI（96 = 100%）；Win10 1607+ / Win11 均可用。
     pub(crate) fn GetDpiForSystem() -> u32;
+    /// 虚拟桌面矩形（跨全部显示器，物理像素）：SM_XVIRTUALSCREEN=76 /
+    /// SM_YVIRTUALSCREEN=77 / SM_CXVIRTUALSCREEN=78 / SM_CYVIRTUALSCREEN=79。
+    /// 用于窗口位置恢复/保存时拒绝离屏坐标（含 Slint 隐藏窗口的 -21333 哨兵）。
+    pub(crate) fn GetSystemMetrics(index: i32) -> i32;
     pub(crate) fn IsWindow(hwnd: Hwnd) -> i32;
     /// WS_VISIBLE 状态（启动恢复隐藏态时判断是否真的隐藏成功）。
     pub(crate) fn IsWindowVisible(hwnd: Hwnd) -> i32;

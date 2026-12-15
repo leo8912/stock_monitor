@@ -34,8 +34,9 @@
 - [ ] 主窗截图（行情行 / 涨跌色 / 玻璃底色 / 右键菜单 / 轮播翻页）——P0 实机已抓图确认行情行渲染且无系统标题栏，完整视觉仍待用户实机确认
 - [x] 启动即显示主窗——2026-12-15 P0 整改：config::sanitize() 加载即清 main_hidden、app.rs 不再拉起 startup-hide 兜底线程与初始隐藏计时、set_main_hidden 不再写盘；部署配置 main_hidden=false / font_family=微软雅黑。新 exe 的 GetWindowRect/IsWindowVisible 实测 visible=True、rect=1202,107,1526,242。
 - [ ] 行情条截图对照 docs/UI_STYLE_SPEC.md（红涨绿跌仅数字、overlay 观感）——P0 实机已抓图确认窗口创建、贴任务栏、红绿盘比例条与行情行渲染；完整视觉仍待用户实机确认
-- [ ] 托盘联动：隐藏主界面 / 恢复 / 退出 / 设置拉起
-- [ ] 设置窗热重载：改配置 1 秒内主窗生效（font_family / font_size / transparency）
+- [ ] 托盘联动：隐藏主界面 / 恢复 / 退出 / 设置拉起（2026-12-15 已实测设置子进程拉起与关闭，主窗保持响应）
+- [x] 设置窗热重载：改配置 1 秒内主窗生效（2026-12-15 实测：外部写 main_per_page=3→4 后约 1 秒主窗高度 250→280、hot-reloaded 日志出现、主进程 Responding=True；连续 8 次快速写盘无卡死、配置无回落）
+- [x] 配置与窗口位置健壮性：sanitize 拒绝 -21333 隐藏哨兵/离屏坐标；隐藏窗口时不再保存 position；热重载遇 atomic_write rename 间隙保留内存配置；位置写盘改为读-改-写避免覆盖设置子进程新值。实测隐藏主窗 3 秒后 window_pos 保持 [152,152]，重启恢复在屏内。
 - [ ] 单实例：第二实例启动不重复开窗；--settings-ui 子进程不占单实例锁
 
 ## 5. 提交纪律
