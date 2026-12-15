@@ -250,6 +250,9 @@ impl AppConfig {
         if self.font_family.trim().is_empty() {
             self.font_family = "微软雅黑".to_string();
         }
+        // b69675a 补全（2026-12-15）：「记住隐藏态」废弃，启动一律显示主窗。
+        // 加载即清 main_hidden，旧配置里的 true 不再影响任何启动路径。
+        self.main_hidden = false;
         // window_pos：非空但非法（长度 != 2 或分量越 i32）→ 清空为 []。
         // 这里是 window::parse_window_pos 的**真实生产调用点**（非假调用）。
         if !self.window_pos.is_empty()
@@ -1192,8 +1195,9 @@ mod tests {
     }
 
     #[test]
-    fn main_hidden_defaults_false_and_roundtrips() {
-        // 双击「收起」后下次启动保持隐藏：旧配置缺键 → false；显式 true 能落盘/读回。
+    fn main_hidden_ignored_on_load() {
+        // b69675a 补全（2026-12-15）：启动一律显示主窗。旧配置缺键 → false；
+        // 显式 true 可落盘/读回，但 sanitize（load_from 每次都调）将其清为 false。
         assert!(!AppConfig::default().main_hidden);
         let old: AppConfig = serde_json::from_str(r#"{"refresh_secs":30}"#).unwrap();
         assert!(!old.main_hidden);
@@ -1208,6 +1212,6 @@ mod tests {
                 .main_hidden
         );
         c.sanitize();
-        assert!(c.main_hidden);
+        assert!(!c.main_hidden);
     }
 }

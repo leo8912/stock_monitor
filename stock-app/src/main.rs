@@ -179,6 +179,10 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
 /// 诊断日志（追加写 exe 同目录 trace.log）：定位「点设置就退出」的真实退出路径。
 /// 每条带毫秒时间戳与线程 id；写失败静默。
 pub(crate) fn trace_log(line: &str) {
+    // 2026-12-15 实测：多线程并发追加会把两行挤成乱码（trace.log 里出现
+    // 两个线程的行互相嵌入），全局互斥锁把「整行写入」串行化。
+    static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = std::env::current_exe()
         .ok()
         .and_then(|e| e.parent().map(|d| d.join("trace.log")))
@@ -514,7 +518,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // 方案B M2：主行情窗由 Slint 渲染（main_window_slint::run），
             // 业务逻辑（热重载/轮播/托盘联动/尺寸同步）仍在 StockApp::tick()。
             let result = main_window_slint::run(Arc::clone(&app));
-            trace_log(&format!("main_window_slint exited: ok={}", result.is_ok()));
+            match &result {
+                Ok(()) => trace_log("main_window_slint exited: ok=true"),
+                Err(e) => trace_log(&format!("main_window_slint exited with error: {e}")),
+            }
             result?;
             Ok(())
         }

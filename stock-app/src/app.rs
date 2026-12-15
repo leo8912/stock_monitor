@@ -461,9 +461,11 @@ impl StockApp {
 
         // M3：行情条 egui 视口随 eframe 一起退役；协调线程（托盘/热键/边框剥离/
         // 显隐兜底）保留，bar_ui 渲染在 M3 用 Slint 重写。
+        // b69675a 补全（2026-12-15）：启动一律显示主窗，协调线程不再按
+        // main_hidden 拉起「启动隐藏兜底」线程（隐藏只在本次运行内有效）。
         #[cfg(windows)]
         if taskbar::enabled() {
-            taskbar::spawn_coordinator(app_cfg.main_hidden);
+            taskbar::spawn_coordinator(false);
         }
 
         Self {
@@ -484,19 +486,20 @@ impl StockApp {
             last_update: None,
             quant_summary: None,
             watchlist: codes,
-            pending_initial_hide: if app_cfg.main_hidden { 600 } else { 0 },
+            // b69675a 补全：启动恢复隐藏态已废弃，恒 0
+            // （tick 里的兜底逻辑保留但不再触发）。
+            pending_initial_hide: 0,
             main_page: 0,
             main_last_flip: None,
         }
     }
 
-    /// 显隐状态写盘：下次启动据 main_hidden 复原。原子写且失败静默。
+    /// 显隐状态：仅本进程内存（b69675a 补全：不再落盘恢复，启动一律显示主窗）。
     pub fn set_main_hidden(&mut self, hidden: bool) {
         if self.app_cfg.main_hidden == hidden {
             return;
         }
         self.app_cfg.main_hidden = hidden;
-        let _ = config::save(&self.app_cfg);
     }
 
     /// 窗口位置写盘（负坐标保留，副屏合法）。Slint 窗口层防抖后调用。

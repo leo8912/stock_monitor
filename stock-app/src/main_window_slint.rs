@@ -366,7 +366,10 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
     register_callbacks(&ui, &app);
 
     let result = ui.run();
-    crate::trace_log(&format!("main_window_slint: exit ok={}", result.is_ok()));
+    match &result {
+        Ok(()) => crate::trace_log("main_window_slint: exit ok=true"),
+        Err(e) => crate::trace_log(&format!("main_window_slint: exit error: {e}")),
+    }
     result?;
     Ok(())
 }
