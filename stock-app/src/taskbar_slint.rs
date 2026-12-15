@@ -61,6 +61,11 @@ slint::slint! {
     }
 
     export component BarWindow inherits Window {
+        // P0 实机修复：协调线程按「标题 + PID」枚举找本窗口
+        // （taskbar::find_bar_window → VIEWPORT_TITLE）。原 Slint Window 未设
+        // title，枚举永远找不到 → reposition_and_pin 直接 return，行情条
+        // 停在初始位置/尺寸且无边框剥离。补上与常量一致的标题。
+        title: "stock-app-taskbar";
         in property <[BarQuoteRow]> rows;
         in property <int> row-count: 0;
         in property <bool> empty-state: false;
@@ -240,11 +245,18 @@ struct BarPageState {
     last_flip: Option<Instant>,
 }
 
-/// 行情条入口：阻塞到窗口关闭。由 main.rs 的 Gui 分支按
-/// `taskbar::enabled()` 在独立线程调用（eframe 已退役，第二个 Slint
-/// 事件循环同进程不再冲突）。
-pub fn run(app: Arc<StdMutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> {
-    crate::trace_log("taskbar_slint: start");
+/// 行情条窗口句柄：由调用方持有到主窗退出，保证窗口与 Timer 不被 Drop。
+pub struct TaskbarHandle {
+    _ui: BarWindow,
+    _timer: slint::Timer,
+}
+
+/// 行情条入口：只创建 / 显示窗口并挂上 Timer，不启动事件循环。
+/// 实机根因（trace.log 2026-12-15）：原来在独立线程调用 `ui.run()`，
+/// 第二个 Slint 事件循环报 `EventLoop can't be recreated` 直接失败 →
+/// 窗口从未创建。现在与主窗共用 main.rs 里唯一的 Slint 事件循环。
+pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std::error::Error>> {
+    crate::trace_log("taskbar_slint: setup");
     let ui = BarWindow::new()?;
 
     // 初始逻辑尺寸（同旧 default_logical_size 320×40；最终几何由协调线程
@@ -254,20 +266,20 @@ pub fn run(app: Arc<StdMutex<StockApp>>) -> Result<(), Box<dyn std::error::Error
         ui.window().set_position(slint::LogicalPosition::new(x, y));
     }
 
-    // ── 渲染线程：30ms 一拍（与主窗同节拍；只读快照，不消费通道）──
-    {
-        let ui = ui.as_weak();
-        let app_thread = app.clone();
-        std::thread::spawn(move || loop {
-            std::thread::sleep(Duration::from_millis(30));
-            let Some(ui) = ui.upgrade() else { break };
-            let Ok(guard) = app_thread.lock() else {
-                continue;
-            };
+    // ── 渲染驱动：Slint Timer 在 UI 线程 30ms 一拍（只读快照，不消费通道）──
+    // P0 根因（同主窗）：原后台线程跨线程调 Weak::upgrade() 首次即返回 None
+    // → render() 从未执行。Timer 回调跑在 UI 线程，Weak 可正常升级。
+    let bar_timer = slint::Timer::default();
+    bar_timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
+        let ui_weak = ui.as_weak();
+        let app_tick = app.clone();
+        move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let Ok(guard) = app_tick.lock() else { return };
             let snap = guard.bar_snapshot();
             render(&ui, &snap);
-        });
-    }
+        }
+    });
 
     // ── Bridge 回调（跑在 Slint 主线程；持 Weak 避免借用冲突）──
     {
@@ -291,15 +303,13 @@ pub fn run(app: Arc<StdMutex<StockApp>>) -> Result<(), Box<dyn std::error::Error
     }
 
     // 首帧渲染（不等 30ms节拍，避免启动瞬间空白）
-    {
-        let Ok(snap) = app.lock() else { return Ok(()) };
+    if let Ok(snap) = app.lock() {
         render(&ui, &snap.bar_snapshot());
     }
 
-    let result = ui.run();
-    crate::trace_log(&format!("taskbar_slint: exit ok={}", result.is_ok()));
-    result?;
-    Ok(())
+    ui.show()?;
+    crate::trace_log("taskbar_slint: shown");
+    Ok(TaskbarHandle { _ui: ui, _timer: bar_timer })
 }
 
 /// 生效配置（env 覆盖后口径，同旧 bar_ui 每帧合成）。

@@ -30,10 +30,10 @@
 
 ## 4. 实机清单
 
-- 运行验证（2026-12-15，本机）：重新编译 release 并部署 D:\软件\stock-app 后启动正常——主窗「A股行情监控」visible=True（GetWindowRect=1202,107,1526,242）、进程稳定存活、trace.log 新条目无 error；cargo test -p stock-app 134 项全过。2026-12-14 的同款记录因 exe 未重新编译部署、配置仍为 main_hidden=true 而作废。视觉截图仍留待用户实机确认。
-- [ ] 主窗截图（行情行 / 涨跌色 / 玻璃底色 / 右键菜单 / 轮播翻页）——图片待用户实机确认；启动可见性已单独实测通过
+- 运行验证（2026-12-15，本机）：重新编译 release 并部署 D:\软件\stock-app 后启动正常——主窗「A股行情监控」visible=True（GetWindowRect=1202,107,1581,205）、行情条「stock-app-taskbar」visible=True（GetWindowRect=845,1036,1309,1065）、进程稳定存活、trace.log 新条目无 error；cargo test -p stock-app 134 项全过。2026-12-14 的同款记录因 exe 未重新编译部署、配置仍为 main_hidden=true 而作废。视觉截图仍留待用户实机确认。
+- [ ] 主窗截图（行情行 / 涨跌色 / 玻璃底色 / 右键菜单 / 轮播翻页）——P0 实机已抓图确认行情行渲染且无系统标题栏，完整视觉仍待用户实机确认
 - [x] 启动即显示主窗——2026-12-15 P0 整改：config::sanitize() 加载即清 main_hidden、app.rs 不再拉起 startup-hide 兜底线程与初始隐藏计时、set_main_hidden 不再写盘；部署配置 main_hidden=false / font_family=微软雅黑。新 exe 的 GetWindowRect/IsWindowVisible 实测 visible=True、rect=1202,107,1526,242。
-- [ ] 行情条截图对照 docs/UI_STYLE_SPEC.md（红涨绿跌仅数字、overlay 观感）
+- [ ] 行情条截图对照 docs/UI_STYLE_SPEC.md（红涨绿跌仅数字、overlay 观感）——P0 实机已抓图确认窗口创建、贴任务栏、红绿盘比例条与行情行渲染；完整视觉仍待用户实机确认
 - [ ] 托盘联动：隐藏主界面 / 恢复 / 退出 / 设置拉起
 - [ ] 设置窗热重载：改配置 1 秒内主窗生效（font_family / font_size / transparency）
 - [ ] 单实例：第二实例启动不重复开窗；--settings-ui 子进程不占单实例锁

@@ -503,21 +503,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             // StockApp 实例先绑定到 Arc：主窗渲染线程与行情条渲染线程共享
             // （通道消费权归主窗 tick()，行情条只读快照，见 BarSnapshot）。
             let app = Arc::new(Mutex::new(StockApp::new(codes, app_cfg)));
-            // 方案B M3：任务栏行情条 Slint 渲染线程（STOCK_APP_TASKBAR=0 关闭）。
-            // 独立线程跑第二个 Slint 事件循环；eframe 已退役，无共存冲突。
+            // 方案B M3：任务栏行情条（STOCK_APP_TASKBAR=0 关闭）。
+            // 必须与主窗共用同一个 Slint 事件循环：第二个 ui.run() 会报
+            // `EventLoop can't be recreated`，窗口根本不会创建。
             #[cfg(windows)]
-            if taskbar::enabled() {
-                let app_taskbar = app.clone();
-                std::thread::Builder::new()
-                    .name("taskbar-bar".into())
-                    .spawn(move || {
-                        let _ = taskbar_slint::run(app_taskbar);
-                    })
-                    .ok();
-            }
+            let taskbar_handle = if taskbar::enabled() {
+                match taskbar_slint::setup(Arc::clone(&app)) {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        trace_log(&format!("taskbar_slint setup failed: {e}"));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
             // 方案B M2：主行情窗由 Slint 渲染（main_window_slint::run），
             // 业务逻辑（热重载/轮播/托盘联动/尺寸同步）仍在 StockApp::tick()。
             let result = main_window_slint::run(Arc::clone(&app));
+            #[cfg(windows)]
+            drop(taskbar_handle);
             match &result {
                 Ok(()) => trace_log("main_window_slint exited: ok=true"),
                 Err(e) => trace_log(&format!("main_window_slint exited with error: {e}")),
