@@ -509,6 +509,9 @@ impl StockApp {
             return;
         }
         self.app_cfg.window_pos = encoded;
+        self.app_cfg.window_pos_physical = true;
+        // 与设置子进程共用命名互斥：整个读-改-写是原子的，避免互相覆盖。
+        let _lock = config::ConfigLock::acquire();
         // 2026-12-15 实机修复：主进程内存 cfg 可能落后于设置子进程刚写入的
         // 新值（热重载每秒一次）。直接 save 整份内存 cfg 会把设置改动回滚
         // （last-write-wins）。改为读-改-写：以磁盘最新配置为基底只替换
@@ -526,6 +529,7 @@ impl StockApp {
             None => self.app_cfg.clone(),
         };
         base.window_pos = self.app_cfg.window_pos.clone();
+        base.window_pos_physical = true;
         let _ = config::save(&base);
     }
 
@@ -546,6 +550,16 @@ impl StockApp {
                 .arg("--settings-ui")
                 .spawn();
         }
+    }
+
+    /// 当前行情行快照（波浪图右键按行取 code 用；只读借用）。
+    pub fn rows_snapshot(&self) -> &[Row] {
+        &self.rows
+    }
+
+    /// 主界面轮播当前页（0-based；与 render 分页同口径）。
+    pub fn main_page_index(&self) -> usize {
+        self.main_page
     }
 
     /// Slint 渲染线程每帧调用：消费通道 + 热重载 + 轮播收敛，产出渲染快照。

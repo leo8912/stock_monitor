@@ -39,7 +39,7 @@
 // 方案B迁移过渡：egui 时代设置请求/边框 tint 等流程未随迁，dead_code 先放行。
 #![allow(dead_code)]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::config::AppConfig;
@@ -56,6 +56,13 @@ static BAR_LOGICAL: AtomicU64 = AtomicU64::new(0);
 static BAR_DPR: AtomicU64 = AtomicU64::new(0);
 /// 当前快照是否有涨停/跌停股（封单列显隐口径，对齐主窗口 Snapshot.has_seal）。
 static BAR_HAS_SEAL: AtomicBool = AtomicBool::new(false);
+/// 托盘行情轮播降级开关：任务栏行情条 setup 失败时由 main.rs 打开。
+/// 对齐 Python 真源 system_tray.TrayQuotePanel 的「任务栏不可用 → 托盘兜底」语义。
+static TRAY_QUOTE_ON: AtomicBool = AtomicBool::new(false);
+/// 降级时用于托盘 tip 的行情文本（降级线程每秒刷新）。
+static TRAY_QUOTE_TEXT: Mutex<String> = Mutex::new(String::new());
+/// 上一次写入托盘的文本，避免 250ms tick 重复 NIM_MODIFY。
+static TRAY_LAST_TIP: Mutex<String> = Mutex::new(String::new());
 /// 主窗口「设置」请求（行情条右键菜单）
 static SETTINGS: AtomicBool = AtomicBool::new(false);
 /// 主窗口「显示主界面」请求（行情条右键菜单）
@@ -253,9 +260,22 @@ fn find_window_by_title(title: &str) -> Hwnd {
     s.found
 }
 
+/// 设置窗已存在时激活原窗口（防重复打开的第二条路径）。
+pub fn activate_existing_settings_window() -> bool {
+    let hwnd = find_window_by_title(SETTINGS_TITLE);
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        ShowWindow(hwnd, crate::win32::SW_RESTORE);
+        SetForegroundWindow(hwnd);
+    }
+    true
+}
+
 /// 行情条 HWND（按标题 + PID 过滤，排除同名外部窗口）。
 /// M3：HWND 由 Slint 线程创建，但查找路径与旧 egui 版一致（实机验证过）。
-fn find_bar_window() -> Hwnd {
+pub(crate) fn find_bar_window() -> Hwnd {
     find_window_by_title(taskbar_data::VIEWPORT_TITLE)
 }
 
@@ -458,6 +478,7 @@ unsafe extern "system" fn on_foreground(
 
 unsafe extern "system" fn on_tick(_: Hwnd, _: u32, _: usize, _: u32) {
     reposition_and_pin();
+    tick_tray_quote_fallback();
 }
 
 // ── 托盘图标 / 全局热键（第二十四轮） ────────────────────────
@@ -857,6 +878,82 @@ fn run_message_loop() {
     }
 }
 
+/// 启用托盘行情轮播降级（任务栏行情条 setup 失败时的兜底）。
+/// 对齐 Python 真源 `SystemTray.enable_quote_fallback`：任务栏不可用时
+/// 仍让用户在托盘 tip 看到行情，保证信息不丢。
+pub(crate) fn enable_tray_quote_fallback() {
+    TRAY_QUOTE_ON.store(true, Ordering::SeqCst);
+    crate::trace_log("tray quote fallback: enabled");
+}
+
+/// 由主窗 tick 线程写入最新行情文本（降级开启时才有意义）。
+pub(crate) fn set_tray_quote_text(text: String) {
+    if let Ok(mut g) = TRAY_QUOTE_TEXT.lock() {
+        *g = text;
+    }
+}
+
+/// 250ms 协调线程调用：文本变化时用 NIM_MODIFY + NIF_TIP 刷新托盘提示。
+/// 仅降级开启时工作；托盘窗口缺失或未变化则静默跳过。
+fn tick_tray_quote_fallback() {
+    if !TRAY_QUOTE_ON.load(Ordering::SeqCst) {
+        return;
+    }
+    let text = match TRAY_QUOTE_TEXT.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => return,
+    };
+    if text.is_empty() {
+        return;
+    }
+    {
+        let mut last = match TRAY_LAST_TIP.lock() {
+            Ok(g) => g,
+            Err(_) => return,
+        };
+        if *last == text {
+            return;
+        }
+        *last = text.clone();
+    }
+    unsafe {
+        let class = wide(TRAY_CLASS);
+        let name = wide(TRAY_CLASS);
+        let hwnd = FindWindowW(class.as_ptr(), name.as_ptr());
+        if hwnd == 0 {
+            return;
+        }
+        let icon =
+            load_tray_icon().unwrap_or_else(|| LoadIconW(0, IDI_APPLICATION as *const u16));
+        let mut data = NotifyIconDataW {
+            cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
+            hwnd,
+            u_id: 0,
+            u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            u_callback_message: TRAY_CALLBACK,
+            h_icon: icon,
+            sz_tip: [0; 128],
+            dw_state: 0,
+            dw_state_mask: 0,
+            sz_info: [0; 256],
+            u_version: 0,
+            sz_info_title: [0; 64],
+            dw_info_flags: 0,
+            guid_item: Guid {
+                data1: 0,
+                data2: 0,
+                data3: 0,
+                data4: [0; 8],
+            },
+            h_balloon_icon: 0,
+        };
+        let tip = wide(&text);
+        let n = tip.len().saturating_sub(1).min(data.sz_tip.len());
+        data.sz_tip[..n].copy_from_slice(&tip[..n]);
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
 /// 用现有托盘图标弹出封单骤减提醒（NIM_MODIFY + NIF_INFO）。
 /// 纯 Win32 消息，零新依赖；托盘窗口缺失时静默返回，不影响行情刷新。
 pub(crate) fn show_seal_alert(title: &str, body: &str) {
@@ -935,6 +1032,122 @@ fn reposition_and_pin() {
     if MENU_OPEN.load(Ordering::Relaxed) {
         return; // 菜单打开期间不动窗口，避免菜单被 z 序变化挤掉
     }
+    // Win11（build>=22000）任务栏为 XAML 合成层，SetParent 子窗口会被
+    // DesktopWindowContentBridge 盖住不可见（Python 版 _is_windows_11 同判）。
+    // 悬浮路径与嵌入路径在此分流。
+    if !is_windows_11() && embed_bar_into_taskbar() {
+        reposition_embedded_child();
+        return;
+    }
+    reposition_overlay();
+}
+
+fn is_windows_11() -> bool {
+    #[cfg(windows)]
+    {
+        os_build() >= 22000
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn os_build() -> u32 {
+    let mut ver = OSVERSIONINFOW {
+        dwOSVersionInfoSize: 0,
+        dwMajorVersion: 0,
+        dwMinorVersion: 0,
+        dwBuildNumber: 0,
+        dwPlatformId: 0,
+        szCSDVersion: [0; 128],
+    };
+    ver.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+    let ok = unsafe { crate::win32::RtlGetVersion(&mut ver as *mut _ as *mut std::ffi::c_void) };
+    if ok == 0 {
+        ver.dwBuildNumber
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+fn os_build() -> u32 {
+    0
+}
+
+/// Win10 及更早：SetParent 嵌入 Shell_TrayWnd（一次性，幂等）。
+fn embed_bar_into_taskbar() -> bool {
+    unsafe {
+        let hwnd = find_bar_window();
+        if hwnd == 0 {
+            return false;
+        }
+        let tray = FindWindowW(wide("Shell_TrayWnd").as_ptr(), std::ptr::null());
+        if tray == 0 {
+            return false;
+        }
+        static EMBEDDED: AtomicBool = AtomicBool::new(false);
+        if EMBEDDED.load(Ordering::Relaxed) {
+            return true;
+        }
+        const GWL_STYLE: i32 = -16;
+        const WS_CHILD: isize = 0x4000_0000;
+        const WS_POPUP: isize = 0x8000_0000;
+        crate::win32::SetLastError(0);
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (style | WS_CHILD) & !WS_POPUP);
+        let parent = crate::win32::SetParent(hwnd, tray);
+        let err = crate::win32::GetLastError();
+        if parent == 0 && err != 0 {
+            crate::trace_log(&format!("taskbar embed failed: err={err}"));
+            SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+            return false;
+        }
+        EMBEDDED.store(true, Ordering::Relaxed);
+        crate::trace_log("taskbar embed: embedded");
+    }
+    true
+}
+
+/// 嵌入成功后：子窗口用 SetWindowPos 在父坐标内定位（无 TOPMOST）。
+fn reposition_embedded_child() {
+    unsafe {
+        let hwnd = find_bar_window();
+        if hwnd == 0 {
+            return;
+        }
+        let dpr = bar_dpr();
+        let (w_l, _h_l) = bar_logical_size();
+        let w_l = w_l.max(120.0);
+        let (tb_w, tb_h) = match window_rect(FindWindowW(
+            wide("Shell_TrayWnd").as_ptr(),
+            std::ptr::null(),
+        )) {
+            Some(t) => (t.2 - t.0, t.3 - t.1),
+            None => (w_l as i32, 80),
+        };
+        let h_phys = (tb_h - 4).max((24.0 * dpr) as i32).max(1);
+        let w_phys = (w_l * dpr).round() as i32;
+        let w_phys = w_phys.min(tb_w.max(120));
+        let Some((x, y, w, h)) = compute_bar_rect(w_phys, h_phys) else {
+            return;
+        };
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+    }
+}
+
+/// 原有 TOPMOST 悬浮路径（Win11 或嵌入失败时用）。
+fn reposition_overlay() {
     unsafe {
         let hwnd = find_bar_window();
         if hwnd == 0 {

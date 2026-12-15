@@ -28,6 +28,10 @@ slint::slint! {
         callback hide-main();
         callback quit();
         callback menu-closed();
+        // 波浪图：按右键位置换算行下标（当前页内），Rust 侧映射回 code
+        callback open-wave(int);
+        // 技术指标对比：对当前全部自选股做 7 列指标对比
+        callback open-compare();
         // 手动拖拽：全窗 TouchArea 会吞掉 WindowMoveArea 的按下事件，
         // 由 TouchArea 自己上报按下/移动/松开，Rust 侧调 window().set_position。
         callback drag-begin(float, float);
@@ -228,12 +232,12 @@ slint::slint! {
                 }
             }
 
-            // ── 右键菜单（设置… / 收起主界面 / 退出）──
+            // ── 右键菜单（波浪图… / 设置… / 收起主界面 / 退出）──
             if root.menu-open: Rectangle {
                 x: root.menu-x * 1px;
                 y: root.menu-y * 1px;
                 width: 160px;
-                height: 102px;
+                height: 164px;
                 background: #2d2d2d;
                 border-radius: 8px;
                 border-width: 1px;
@@ -247,6 +251,23 @@ slint::slint! {
                         Text {
                             x: 12px;
                             y: (parent.height - self.height) / 2;
+                            text: "📈 波浪图…";
+                            color: #ffffff;
+                            font-size: 13px;
+                        }
+                        TouchArea {
+                            clicked => {
+                                // 右键 y 坐标 → 页内行下标（顶部 3px 家数条让位）
+                                Bridge.open-wave(Math.floor((root.menu-y - 3.0) / root.row-height));
+                                root.menu-open = false;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 12px;
+                            y: (parent.height - self.height) / 2;
                             text: "设置…";
                             color: #ffffff;
                             font-size: 13px;
@@ -254,6 +275,22 @@ slint::slint! {
                         TouchArea {
                             clicked => {
                                 Bridge.open-settings();
+                                root.menu-open = false;
+                            }
+                        }
+                    }
+                    Rectangle {
+                        height: 30px;
+                        Text {
+                            x: 12px;
+                            y: (parent.height - self.height) / 2;
+                            text: "📊 技术指标对比…";
+                            color: #ffffff;
+                            font-size: 13px;
+                        }
+                        TouchArea {
+                            clicked => {
+                                Bridge.open-compare();
                                 root.menu-open = false;
                             }
                         }
@@ -335,12 +372,13 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
     // 初始尺寸：按每页行数给一个合理起点（首帧 tick 会收敛到精确值）
     {
         // 锁内只读配置出初始尺寸；锁随块结束释放，不跨 ui 调用持有
-        let (per_page, main_per_page, win_pos) = {
+        let (per_page, main_per_page, win_pos, physical) = {
             let Ok(app) = app.lock() else { return Ok(()) };
             (
                 app.app_cfg.main_per_page.max(1) as usize,
                 app.app_cfg.main_per_page,
                 crate::window::parse_window_pos(&app.app_cfg.window_pos),
+                app.app_cfg.window_pos_physical,
             )
         };
         let (w, h) = window_size_capped(per_page, false, 720.0);
@@ -348,11 +386,26 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
         ui.set_main_per_page(main_per_page as i32);
         // 上次退出位置恢复（负坐标合法，副屏；非法长度不注入走系统默认）
         if let Some((x, y)) = win_pos {
-            // 2026-12-15：恢复到虚拟桌面内（显示器拔掉/分辨率变化后旧坐标可能离屏）。
-            // sanitize 已拒哨兵；这里再做屏幕级收敛，双保险。
-            let (x, y) = clamp_pos_to_virtual_screen(x, y, w, h);
+            // 2026-12-15 混合 DPI：坐标一律以物理像素保存/恢复，彻底绕开
+            // 「保存时窗口 DPI、恢复时系统 DPI」不一致导致的跨屏错位。
+            // 旧配置缺 window_pos_physical，按逻辑像素乘当前缩放迁移一次。
+            let scale = ui.window().scale_factor().max(0.001);
+            let (x, y) = if physical {
+                (x, y)
+            } else {
+                (
+                    (x as f32 * scale).round() as i32,
+                    (y as f32 * scale).round() as i32,
+                )
+            };
+            let (x, y) = clamp_pos_to_virtual_screen(
+                x,
+                y,
+                (w * scale).round() as i32,
+                (h * scale).round() as i32,
+            );
             ui.window()
-                .set_position(slint::LogicalPosition::new(x as f32, y as f32));
+                .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(x, y)));
         }
     }
 
@@ -495,23 +548,62 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
             }
         }
     });
+    // 波浪图：页内行下标 → 全局行 → code/name（与 render 的分页同口径）
+    ui.global::<Bridge>().on_open_wave({
+        let weak = weak.clone();
+        let app = app.clone();
+        move |page_idx: i32| {
+            let Some(_ui) = weak.upgrade() else { return };
+            let Ok(a) = app.lock() else { return };
+            let tick_rows = a.rows_snapshot();
+            let per_page = a.app_cfg.main_per_page.max(1) as usize;
+            let page = a.main_page_index();
+            let global_idx = page * per_page + page_idx.max(0) as usize;
+            let Some(row) = tick_rows.get(global_idx) else { return };
+            let code = row.code.clone();
+            let name = row.name_text.trim().to_string();
+            drop(a);
+            if let Err(e) = crate::wave_slint::open_wave_dialog(&code, &name) {
+                crate::trace_log(&format!("wave dialog open failed: {e}"));
+            }
+        }
+    });
+    // 技术指标对比：汇总当前自选股（去重）后打开 7 列指标对比弹窗
+    ui.global::<Bridge>().on_open_compare({
+        let app = app.clone();
+        move || {
+            let Ok(a) = app.lock() else { return };
+            let mut codes: Vec<(String, String)> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for row in a.rows_snapshot() {
+                if seen.insert(row.code.clone()) {
+                    codes.push((row.code.clone(), row.name_text.trim().to_string()));
+                }
+            }
+            drop(a);
+            if let Err(e) = crate::compare_slint::open_compare_dialog(&codes) {
+                crate::trace_log(&format!("compare dialog open failed: {e}"));
+            }
+        }
+    });
     // TouchArea 的 mouse-x/y 是元素相对坐标：窗口一移动该值就反向变化，
     // 用它算 delta 会来回震荡。拖窗必须用屏幕坐标（GetCursorPos）。
     #[cfg(windows)]
-    fn cursor_logical(scale: f32, mx: f32, my: f32) -> Option<(f32, f32)> {
+    fn cursor_physical(scale: f32, mx: f32, my: f32) -> Option<(f32, f32)> {
         // 仅 debug 构建可用 Slint 合成事件验证拖拽路径；release 永远用真实屏幕坐标。
         #[cfg(debug_assertions)]
         if std::env::var_os("STOCK_APP_DRAG_TEST").is_some() {
-            return Some((mx, my));
+            return Some((mx * scale, my * scale));
         }
         let mut p = crate::win32::Point { x: 0, y: 0 };
         if unsafe { crate::win32::GetCursorPos(&mut p) } == 0 {
             return None;
         }
-        Some((p.x as f32 / scale, p.y as f32 / scale))
+        let _ = scale;
+        Some((p.x as f32, p.y as f32))
     }
     #[cfg(not(windows))]
-    fn cursor_logical(_scale: f32, _mx: f32, _my: f32) -> Option<(f32, f32)> {
+    fn cursor_physical(_scale: f32, _mx: f32, _my: f32) -> Option<(f32, f32)> {
         None
     }
     ui.global::<Bridge>().on_drag_begin({
@@ -520,12 +612,12 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
         move |mx: f32, my: f32| {
             let Some(ui) = weak.upgrade() else { return };
             let scale = ui.window().scale_factor().max(0.001);
-            let Some(cursor) = cursor_logical(scale, mx, my) else { return };
+            let Some(cursor) = cursor_physical(scale, mx, my) else { return };
             let pos = ui.window().position();
             *drag.lock().unwrap() = DragState {
                 active: true,
                 mouse: cursor,
-                window: (pos.x as f32 / scale, pos.y as f32 / scale),
+                window: (pos.x as f32, pos.y as f32),
             };
             ui.set_drag_moved(false);
         }
@@ -543,7 +635,7 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
             };
             let Some(ui) = weak.upgrade() else { return };
             let scale = ui.window().scale_factor().max(0.001);
-            let Some(cursor) = cursor_logical(scale, mx, my) else { return };
+            let Some(cursor) = cursor_physical(scale, mx, my) else { return };
             let (dx, dy) = {
                 let st = drag.lock().unwrap();
                 (cursor.0 - st.mouse.0, cursor.1 - st.mouse.1)
@@ -554,7 +646,10 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
             }
             ui.set_drag_moved(true);
             ui.window()
-                .set_position(slint::LogicalPosition::new(origin.0 + dx, origin.1 + dy));
+                .set_position(slint::WindowPosition::Physical(slint::PhysicalPosition::new(
+                    (origin.0 + dx).round() as i32,
+                    (origin.1 + dy).round() as i32,
+                )));
         }
     });
     ui.global::<Bridge>().on_drag_end({
@@ -673,11 +768,9 @@ fn maybe_save_window_pos(ui: &MainWindowUi, win: &mut WinState, app: &Arc<Mutex<
     if !ui.window().is_visible() {
         return;
     }
+    // 直接保存物理像素：跨屏不同 DPI 时不再发生逻辑/物理换算错位。
     let pos = ui.window().position();
-    let scale = ui.window().scale_factor().max(0.001);
-    let x = pos.x as f32 / scale;
-    let y = pos.y as f32 / scale;
-    let encoded = (x.round() as i32, y.round() as i32);
+    let encoded = (pos.x, pos.y);
     if !crate::window::is_plausible_window_pos(encoded) {
         return;
     }
@@ -700,7 +793,7 @@ fn maybe_save_window_pos(ui: &MainWindowUi, win: &mut WinState, app: &Arc<Mutex<
 /// 主界面轮播分页（与 app::main_page_bounds 同语义，窗口层切片用）
 /// 把逻辑坐标收敛到虚拟桌面（物理像素 → 逻辑像素换算）。
 /// 非 Windows / 取不到屏幕矩形时原样返回（纯函数 clamp 的调用方注入模式）。
-fn clamp_pos_to_virtual_screen(x: i32, y: i32, w: f32, h: f32) -> (i32, i32) {
+fn clamp_pos_to_virtual_screen(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
     #[cfg(windows)]
     {
         use crate::win32::GetSystemMetrics;
@@ -714,18 +807,8 @@ fn clamp_pos_to_virtual_screen(x: i32, y: i32, w: f32, h: f32) -> (i32, i32) {
             )
         };
         if vw > 0 && vh > 0 {
-            let dpr = (unsafe { crate::win32::GetDpiForSystem() } as f32 / 96.0).max(1.0);
-            let desktop = (
-                (vx as f32 / dpr).round() as i32,
-                (vy as f32 / dpr).round() as i32,
-                ((vx + vw) as f32 / dpr).round() as i32,
-                ((vy + vh) as f32 / dpr).round() as i32,
-            );
-            return crate::window::clamp_window_pos(
-                (x, y),
-                (w.round() as i32, h.round() as i32),
-                desktop,
-            );
+            // GetSystemMetrics 返回的就是物理像素，与 window_pos 存储口径一致。
+            return crate::window::clamp_window_pos((x, y), (w, h), (vx, vy, vx + vw, vy + vh));
         }
     }
     let _ = (w, h);

@@ -12,6 +12,7 @@ pub(crate) const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
 pub(crate) const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
 pub(crate) const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
 pub(crate) const SWP_NOSIZE: u32 = 0x0001;
+pub(crate) const SW_RESTORE: i32 = 9;
 pub(crate) const SWP_NOMOVE: u32 = 0x0002;
 pub(crate) const SWP_NOACTIVATE: u32 = 0x0010;
 pub(crate) const SWP_SHOWWINDOW: u32 = 0x0040;
@@ -141,6 +142,18 @@ pub(crate) struct Point {
     pub y: i32,
 }
 
+/// RtlGetVersion 参数（不受兼容性清单影响，判 Win11 用）。
+#[repr(C)]
+#[allow(non_snake_case)]
+pub(crate) struct OSVERSIONINFOW {
+    pub dwOSVersionInfoSize: u32,
+    pub dwMajorVersion: u32,
+    pub dwMinorVersion: u32,
+    pub dwBuildNumber: u32,
+    pub dwPlatformId: u32,
+    pub szCSDVersion: [u16; 128],
+}
+
 /// WM_MEASUREITEM 附带的 MEASUREITEMSTRUCT（仅菜单用）。
 #[repr(C)]
 pub(crate) struct MeasureItemStruct {
@@ -216,6 +229,14 @@ pub(crate) type EventHook = isize;
 #[link(name = "user32")]
 unsafe extern "system" {
     pub(crate) fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
+    /// 行情条 WM_MOUSEWHEEL 子类化：Slint TouchArea 无滚轮回调。
+    pub(crate) fn CallWindowProcW(
+        proc: isize,
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize;
     pub(crate) fn FindWindowExW(
         parent: Hwnd,
         after: Hwnd,
@@ -265,6 +286,8 @@ unsafe extern "system" {
     pub(crate) fn GetWindowTextW(hwnd: Hwnd, text: *mut u16, max: i32) -> i32;
     pub(crate) fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
     pub(crate) fn SetWindowLongPtrW(hwnd: Hwnd, index: i32, value: isize) -> isize;
+    /// Win10 及更早：把行情条嵌入 Shell_TrayWnd（Win11 XAML 任务栏不适用）。
+    pub(crate) fn SetParent(hwnd_child: Hwnd, hwnd_new_parent: Hwnd) -> Hwnd;
     /// 显示状态切换：SW_HIDE=0 / SW_SHOW=5；改任务栏按钮样式后用于强制重算。
     pub(crate) fn ShowWindow(hwnd: Hwnd, cmd: i32) -> i32;
     pub(crate) fn GetWindowThreadProcessId(hwnd: Hwnd, pid: *mut u32) -> u32;
@@ -329,6 +352,21 @@ unsafe extern "system" {
 unsafe extern "system" {
     /// 当前进程 ID，用于校验 FindWindowW 找到的 HWND 是否属于本进程。
     pub(crate) fn GetCurrentProcessId() -> u32;
+    /// 配置读改写跨进程互斥（主进程与 --settings-ui 子进程共用）。
+    pub(crate) fn CreateMutexW(
+        attrs: *const std::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> isize;
+    pub(crate) fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+    pub(crate) fn ReleaseMutex(handle: isize) -> i32;
+    pub(crate) fn CloseHandle(handle: isize) -> i32;
+    /// SetParent 返回原父句柄；顶层窗口原父为桌面(NULL)时成功也返回 0，
+    /// 必须用 GetLastError 区分真失败。
+    pub(crate) fn GetLastError() -> u32;
+    pub(crate) fn SetLastError(err: u32);
+    /// 判 Win11：RtlGetVersion 返回 0 表示成功。
+    pub(crate) fn RtlGetVersion(info: *mut std::ffi::c_void) -> i32;
 }
 
 #[link(name = "dwmapi")]

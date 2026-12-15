@@ -1181,6 +1181,39 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 /// 每次变更后：sanitize → 落盘（失败只记 trace_log）→ 回写全部属性（收敛后的值）。
 fn commit(ui: &SettingsUi, cfg: &mut crate::config::AppConfig, what: &str) {
     cfg.sanitize();
+    // 与窗口位置保存共用命名互斥：读磁盘最新版 → 只覆盖设置窗管理的字段 → 写回。
+    // 这样主进程刚写的 window_pos 等键不会被设置窗的旧内存快照回滚。
+    let _lock = crate::config::ConfigLock::acquire();
+    let mut merged = match std::fs::read_to_string(crate::config::config_path()) {
+        Ok(text) => match serde_json::from_str::<crate::config::AppConfig>(&text) {
+            Ok(mut disk) => {
+                disk.sanitize();
+                disk
+            }
+            Err(_) => cfg.clone(),
+        },
+        Err(_) => cfg.clone(),
+    };
+    merged.auto_start = cfg.auto_start;
+    merged.taskbar_quote_enabled = cfg.taskbar_quote_enabled;
+    merged.taskbar_show_price = cfg.taskbar_show_price;
+    merged.taskbar_show_change = cfg.taskbar_show_change;
+    merged.taskbar_show_dark_flow = cfg.taskbar_show_dark_flow;
+    merged.taskbar_show_seal = cfg.taskbar_show_seal;
+    merged.seal_alert_enabled = cfg.seal_alert_enabled;
+    merged.seal_alert_open_board = cfg.seal_alert_open_board;
+    merged.font_family = cfg.font_family.clone();
+    merged.font_size = cfg.font_size;
+    merged.transparency = cfg.transparency;
+    merged.main_per_page = cfg.main_per_page;
+    merged.main_carousel_interval = cfg.main_carousel_interval;
+    merged.taskbar_per_page = cfg.taskbar_per_page;
+    merged.taskbar_carousel_interval = cfg.taskbar_carousel_interval;
+    merged.seal_alert_window = cfg.seal_alert_window;
+    merged.seal_alert_cooldown = cfg.seal_alert_cooldown;
+    merged.seal_alert_min_seal_duration = cfg.seal_alert_min_seal_duration;
+    merged.sanitize();
+    *cfg = merged;
     match crate::config::save(cfg) {
         Ok(()) => crate::trace_log(&format!("settings auto-saved: {what}")),
         Err(e) => crate::trace_log(&format!("settings save FAILED: {what}: {e}")),

@@ -41,6 +41,48 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+/// 配置/自选股读改写的跨进程互斥。
+/// 主进程（窗口位置保存）与 --settings-ui 子进程（自动保存）共用同一把
+/// 命名互斥，避免 atomic_write 的 rename 间隙与整份覆盖互相踩踏。
+/// Windows 互斥量对同一线程可重入，因此 save() 内部再次加锁是安全的。
+#[cfg(windows)]
+pub struct ConfigLock {
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl ConfigLock {
+    pub fn acquire() -> Self {
+        let name: Vec<u16> = "Local\\stock-app-config-lock-v1\0".encode_utf16().collect();
+        let handle = unsafe { crate::win32::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle == 0 {
+            return Self { handle: 0 };
+        }
+        unsafe { crate::win32::WaitForSingleObject(handle, 0xFFFF_FFFF) };
+        Self { handle }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for ConfigLock {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                crate::win32::ReleaseMutex(self.handle);
+                crate::win32::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub struct ConfigLock;
+
+#[cfg(not(windows))]
+impl ConfigLock {
+    pub fn acquire() -> Self { Self }
+}
+
 /// 拼音源库文件名。分发时把它放到 exe 同目录的 `resources/` 下即可自包含；
 /// 缺失时 `stock_core::import_pinyin_from` 只读打开失败 → 静默降级为空 Map
 /// （拼音 / 首字母搜索不可用，代码 / 名称搜索不受影响），绝不创建文件、不阻断启动。
@@ -90,6 +132,8 @@ pub struct AppConfig {
     pub font_size: u8,
     pub font_family: String,
     pub window_pos: Vec<i64>,
+    /// window_pos 是否为物理像素（2026-12-15 起；旧配置缺键为 false，按逻辑像素迁移）。
+    pub window_pos_physical: bool,
     /// 主行情窗上次是否「收起」到托盘；下次启动保持隐藏（旧配置缺键 → false）。
     pub main_hidden: bool,
     pub taskbar_quote_enabled: bool,
@@ -164,6 +208,7 @@ impl Default for AppConfig {
             font_size: 13,
             font_family: "微软雅黑".to_string(),
             window_pos: Vec::new(),
+            window_pos_physical: false,
             main_hidden: false,
             // 第九轮实机修订（用户反馈「任务栏界面有问题」）：开箱即显示价格 /
             // 涨跌幅。Python 真源默认 false，此处为 Rust 侧有意差异，已登记在
@@ -403,6 +448,7 @@ pub fn config_path() -> PathBuf {
 /// 读取配置；文件不存在/损坏时回退默认值。
 /// 路径参数化供离线单测注入临时文件，生产入口仍是 load()。
 pub fn load_from(path: &Path) -> AppConfig {
+    let _lock = ConfigLock::acquire();
     let Ok(text) = std::fs::read_to_string(path) else {
         return AppConfig::default();
     };
@@ -442,6 +488,7 @@ fn write_suffix() -> String {
 /// 再 rename 临时文件到目标；任一步失败都回滚备份，绝不留下半截配置。
 /// 目标为目录时直接失败（不把目录改名），保证调用方能感知写入错误。
 pub fn atomic_write(path: &Path, data: &[u8]) -> io::Result<()> {
+    let _lock = ConfigLock::acquire();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -934,7 +981,7 @@ mod tests {
         }
         // save() 会写出全部 44 个字段（阶段 4 后 32 + 封单提醒 9 + main_hidden 1
         // + 方案B M1 的 main_per_page / main_carousel_interval 2 位）
-        assert_eq!(value.as_object().map(|m| m.len()), Some(44));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(45));
     }
 
     // ── 阶段 4 新增单测（S4-06，8 个）──
@@ -1070,7 +1117,7 @@ mod tests {
         let value: serde_json::Value = serde_json::from_str(&text).unwrap();
         // 封单骤降提醒 9 位 + main_hidden 1 位 + 方案B M1 新增 2 位：
         // 阶段 4 后 32 + 9 + 1 + 2 = 44 键（与默认配置断言一致）。
-        assert_eq!(value.as_object().map(|m| m.len()), Some(44));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(45));
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), text);
         assert_eq!(back.daily_report_times, vec!["10:00", "14:30"]);
@@ -1126,7 +1173,7 @@ mod tests {
         // + 方案B M1 新增 2 字段（main_per_page / main_carousel_interval）= 44 字段。
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(44));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(45));
         assert_eq!(value["main_per_page"], 3);
         assert_eq!(value["main_carousel_interval"], 5);
         assert_eq!(value["taskbar_show_seal"], true);

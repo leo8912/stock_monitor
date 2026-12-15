@@ -29,6 +29,8 @@ mod quant_jobs;
 mod render;
 mod settings_logic;
 mod settings_slint;
+mod wave_slint;
+mod compare_slint;
 #[cfg(windows)]
 mod taskbar;
 mod taskbar_data;
@@ -176,6 +178,45 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
     out
 }
 
+/// trace.log 跨进程互斥：父子进程各有自己的 LOG_LOCK，进程内锁挡不住
+/// 两个进程的行交错；这里再用一个命名互斥把「整行写入」串行化。
+#[cfg(windows)]
+struct TraceLock {
+    handle: isize,
+}
+
+#[cfg(windows)]
+impl TraceLock {
+    fn acquire() -> Self {
+        let name: Vec<u16> = "Local\\stock-app-trace-lock-v1\0".encode_utf16().collect();
+        let handle = unsafe { win32::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if handle == 0 {
+            return Self { handle: 0 };
+        }
+        unsafe { win32::WaitForSingleObject(handle, 0xFFFF_FFFF) };
+        Self { handle }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for TraceLock {
+    fn drop(&mut self) {
+        if self.handle != 0 {
+            unsafe {
+                win32::ReleaseMutex(self.handle);
+                win32::CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct TraceLock;
+#[cfg(not(windows))]
+impl TraceLock {
+    fn acquire() -> Self { Self }
+}
+
 /// 诊断日志（追加写 exe 同目录 trace.log）：定位「点设置就退出」的真实退出路径。
 /// 每条带毫秒时间戳与线程 id；写失败静默。
 pub(crate) fn trace_log(line: &str) {
@@ -198,7 +239,14 @@ pub(crate) fn trace_log(line: &str) {
             .map(|d| d.as_millis())
             .unwrap_or_default();
         // 带 PID：设置子进程与主进程写同一 trace.log，只有 ThreadId 无法区分来源。
-        let _ = writeln!(f, "{ms} pid={} {:?} {line}", std::process::id(), std::thread::current().id());
+        // 整行一次 write_all，配合跨进程互斥，杜绝半行交错。
+        let _trace_lock = TraceLock::acquire();
+        let record = format!(
+            "{ms} pid={} {:?} {line}\n",
+            std::process::id(),
+            std::thread::current().id()
+        );
+        let _ = f.write_all(record.as_bytes());
     }
 }
 
@@ -428,6 +476,76 @@ mod single_instance {
     }
 }
 
+/// 设置窗单实例：与 GUI 主实例的互斥分开命名，允许设置窗独立存在但禁止重复开。
+#[cfg(windows)]
+mod settings_instance {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            attrs: *const c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
+        fn ReleaseMutex(handle: *mut c_void) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+
+    const MUTEX_NAME: &str = r"Local\stock-app-settings-ui-v1";
+    const WAIT_OBJECT_0: u32 = 0;
+
+    pub struct Guard {
+        handle: *mut c_void,
+        acquired: bool,
+    }
+
+    impl Guard {
+        pub fn acquire() -> Self {
+            let name: Vec<u16> = std::ffi::OsStr::new(MUTEX_NAME)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            unsafe {
+                let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+                if handle.is_null() {
+                    return Self { handle: std::ptr::null_mut(), acquired: true };
+                }
+                let acquired = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
+                Self { handle, acquired }
+            }
+        }
+
+        pub fn acquired(&self) -> bool {
+            self.acquired
+        }
+    }
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            unsafe {
+                if self.acquired {
+                    let _ = ReleaseMutex(self.handle);
+                }
+                if !self.handle.is_null() {
+                    let _ = CloseHandle(self.handle);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod settings_instance {
+    pub struct Guard;
+    impl Guard {
+        pub fn acquire() -> Self { Self }
+        pub fn acquired(&self) -> bool { true }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = parse_cli(&args);
@@ -481,6 +599,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::QuantLog => run_quant_log(&cli),
         // 方案B M1：独立 Slint 设置窗进程，阻塞到窗口关闭；不进单实例 Guard。
         CliAction::SettingsUi => {
+            // 设置窗防重复：命名互斥已被占用时只激活原窗口，不再开第二个。
+            let guard = settings_instance::Guard::acquire();
+            if !guard.acquired() {
+                let _ = taskbar::activate_existing_settings_window();
+                return Ok(());
+            }
             // 设置子进程同样释放了控制台，panic 必须落盘，否则 Silent exit 无从排查。
             install_panic_logger();
             settings_slint::run()
@@ -517,6 +641,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Ok(h) => Some(h),
                     Err(e) => {
                         trace_log(&format!("taskbar_slint setup failed: {e}"));
+                        // 托盘行情轮播降级：任务栏行情条起不来时，用托盘 tip 兜底显示行情，
+                        // 对齐 Python 真源 system_tray.TrayQuotePanel 的降级语义。
+                        taskbar::enable_tray_quote_fallback();
+                        let feed_app = Arc::clone(&app);
+                        std::thread::spawn(move || loop {
+                            let text = match feed_app.lock() {
+                                Ok(g) => {
+                                    let snap = g.bar_snapshot();
+                                    let per = crate::taskbar_data::per_page().max(1);
+                                    snap.rows
+                                        .iter()
+                                        .take(per)
+                                        .map(crate::taskbar_data::BarRow::from)
+                                        .map(|r| format!("{} {} {}", r.name.trim(), r.price, r.change))
+                                        .collect::<Vec<_>>()
+                                        .join("  ")
+                                }
+                                Err(_) => String::new(),
+                            };
+                            taskbar::set_tray_quote_text(text);
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                        });
                         None
                     }
                 }

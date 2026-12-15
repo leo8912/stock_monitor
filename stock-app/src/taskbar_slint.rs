@@ -256,6 +256,85 @@ struct BarPageState {
     last_flip: Option<Instant>,
 }
 
+/// Slint 1.19 的 TouchArea 没有滚轮回调；用窗口子类化截 WM_MOUSEWHEEL，
+/// 再经 slint::invoke_from_event_loop 回到 UI 线程调用 flip-page。
+#[cfg(windows)]
+mod wheel_hook {
+    use slint::ComponentHandle as _;
+    use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+    use std::sync::Mutex;
+
+    static OLD_PROC: AtomicIsize = AtomicIsize::new(0);
+    /// 钩子是否已装上。ui.show() 后窗口标题未必立刻进 EnumWindows，
+    /// 需由 30ms Timer 重试直到成功；此标志保证只 subclass 一次。
+    static HOOKED: AtomicBool = AtomicBool::new(false);
+    static BAR: Mutex<Option<slint::Weak<super::BarWindow>>> = Mutex::new(None);
+    const GWLP_WNDPROC: i32 = -4;
+    const WM_MOUSEWHEEL: u32 = 0x020A;
+
+    pub fn install(ui: &super::BarWindow) {
+        {
+            let mut bar = BAR.lock().unwrap();
+            if bar.is_none() {
+                *bar = Some(ui.as_weak());
+            }
+        }
+        try_install();
+    }
+
+    /// 由 30ms 渲染 Timer 每拍重试：ui.show() 后窗口标题不会立刻出现在
+    /// EnumWindows，首次 install 常返回 0；延迟到窗口真正可见后再 subclass。
+    pub(super) fn try_install() {
+        if HOOKED.load(Ordering::SeqCst) {
+            return;
+        }
+        let hwnd = crate::taskbar::find_bar_window();
+        if hwnd == 0 {
+            return;
+        }
+        let old = unsafe {
+            crate::win32::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, subclass_proc as isize)
+        };
+        if old != 0 {
+            OLD_PROC.store(old, Ordering::SeqCst);
+            HOOKED.store(true, Ordering::SeqCst);
+            crate::trace_log("wheel hook: installed");
+        }
+    }
+
+    unsafe extern "system" fn subclass_proc(
+        hwnd: crate::win32::Hwnd,
+        msg: u32,
+        wparam: usize,
+        lparam: isize,
+    ) -> isize {
+        if msg == WM_MOUSEWHEEL {
+            let delta = ((wparam >> 16) & 0xFFFF) as i16;
+            let dir = if delta > 0 { -1 } else { 0 };
+            let weak = BAR.lock().unwrap().clone();
+            if let Some(weak) = weak {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        ui.global::<super::BarBridge>().invoke_flip_page(dir);
+                    }
+                });
+            }
+            return 0;
+        }
+        let old = OLD_PROC.load(Ordering::SeqCst);
+        if old != 0 {
+            crate::win32::CallWindowProcW(old, hwnd, msg, wparam, lparam)
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod wheel_hook {
+    pub fn install(_ui: &super::BarWindow) {}
+}
+
 /// 行情条窗口句柄：由调用方持有到主窗退出，保证窗口与 Timer 不被 Drop。
 pub struct TaskbarHandle {
     _ui: BarWindow,
@@ -285,6 +364,8 @@ pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std:
         let ui_weak = ui.as_weak();
         let app_tick = app.clone();
         move || {
+            #[cfg(windows)]
+            wheel_hook::try_install();
             let Some(ui) = ui_weak.upgrade() else { return };
             let Ok(guard) = app_tick.lock() else { return };
             let snap = guard.bar_snapshot();
@@ -319,6 +400,7 @@ pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std:
     }
 
     ui.show()?;
+    wheel_hook::install(&ui);
     crate::trace_log("taskbar_slint: shown");
     Ok(TaskbarHandle { _ui: ui, _timer: bar_timer })
 }
