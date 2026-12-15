@@ -42,6 +42,9 @@ slint::slint! {
     }
 
     export component MainWindowUi inherits Window {
+        // P0 实机修复：原窗口带系统标题栏（用户看到"只有一个窗口名"），
+        // 且行情行靠 WindowMoveArea 拖拽 → 必须无边框。
+        no-frame: true;
         in property <int> main-per-page: 10;
         in property <float> row-height: 30px / 1px;
         in property <bool> has-seal: false;
@@ -109,15 +112,17 @@ slint::slint! {
                 height: parent.height;
 
                 // ── 行情行（一屏一页：main_per_page 行）──
-                Flickable {
-                x: 0;
-                y: 3px;
-                width: parent.width;
-                height: parent.height - 3px;
-                content-width: parent.width;
+                // P0 实机修复：移除 Flickable。Slint 1.19 中 Flickable 内嵌 VerticalLayout
+                // 的可用高度收敛为 0，for 循环构造出的行全部不可见（实测主窗零行）。
+                // 主窗每页固定行数、窗口高度随行数同步，本就不需要滚动容器。
                 VerticalLayout {
                     alignment: start;
                     spacing: 0;
+                    // 顶部 3px 让出涨跌家数条（条在外层背景 Rectangle 上绘制）
+                    Rectangle {
+                        width: parent.width;
+                        height: 3px;
+                    }
                     for row in root.quote-rows: Rectangle {
                         width: parent.width;
                         height: root.row-height * 1px;
@@ -174,7 +179,6 @@ slint::slint! {
                             horizontal-alignment: right;
                         }
                     }
-                }
                 }
             }
 
@@ -334,34 +338,38 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
     // 「闪一下就没了」找不到窗口）。隐藏只在本次运行内有效，托盘菜单随时可隐藏，
     // 重启后一律先见主窗。
 
-    let mut win = WinState {
+    // ── 渲染驱动：Slint Timer 在 UI 线程 30ms 一拍 ──
+    // P0 根因（trace.log 2026-12-15 实测）：原后台线程跨线程调 Weak::upgrade()
+    // 首次即返回 None → render() 从未执行 → 主窗零行。Slint 规定 upgrade 必须在
+    // UI 线程调用；Timer 回调跑在 UI 线程，Weak 可正常升级。
+    // timer 随 run() 作用域存活，窗口关闭后自动停止，无悬挂线程。
+    let win = Arc::new(Mutex::new(WinState {
         last_size: (0.0, 0.0),
         last_resize: None,
         last_pos_save: None,
         last_saved_pos: None,
-    };
-
-    // ── 渲染线程：30ms 一拍（行情刷新由 app 内部 worker 节流，这里只消费通道）──
-    {
-        let ui = ui.as_weak();
-        let app2 = Arc::clone(&app);
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(Duration::from_millis(30));
-                // 渲染线程只持 Weak：每拍升级一次（窗口已关则退出线程），
-                // 避免跨线程借用强引用（同 settings_slint 的 upgrade 模式）
-                let Some(ui) = ui.upgrade() else { break };
-                let tick = match app2.lock() {
-                    Ok(mut a) => a.tick(),
-                    Err(_) => continue,
-                };
-                render(&ui, &tick, &mut win);
-                apply_tick(&ui, &tick);
-                sync_window_size(&ui, &tick, &mut win);
-                maybe_save_window_pos(&ui, &mut win, &app2);
-            }
-        });
-    }
+    }));
+    let render_timer = slint::Timer::default();
+    render_timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
+        let ui_weak = ui.as_weak();
+        let app_tick = Arc::clone(&app);
+        let win_tick = Arc::clone(&win);
+        move || {
+            let Some(ui) = ui_weak.upgrade() else { return };
+            let tick = match app_tick.lock() {
+                Ok(mut a) => a.tick(),
+                Err(_) => return,
+            };
+            let mut w = match win_tick.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            render(&ui, &tick, &mut w);
+            apply_tick(&ui, &tick);
+            sync_window_size(&ui, &tick, &mut w);
+            maybe_save_window_pos(&ui, &mut w, &app_tick);
+        }
+    });
 
     register_callbacks(&ui, &app);
 
