@@ -18,6 +18,10 @@
 //!   `stock-app` 只做参数解析、IO 与网络薄壳（H6：不命名 chrono/rusqlite 类型）
 
 mod app;
+/// 构建号 / 时间戳：由 build.rs 每次重编译生成（避免拿旧测试程序误判）。
+mod build_version {
+    include!(concat!(env!("OUT_DIR"), "/build_version.rs"));
+}
 mod config;
 mod export_jobs;
 mod main_window_slint;
@@ -535,6 +539,11 @@ mod settings_instance {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = parse_cli(&args);
+    trace_log(&format!(
+        "stock-app version {} ({})",
+        build_version::BUILD_VERSION,
+        build_version::BUILD_STAMP
+    ));
 
     // 实机修复：GUI 模式立即释放系统分配的控制台窗口，避免「命令行界面
     // 一直在后台」。CLI 动作（--help / --once / --stats / 导出）保留控制台，零回退。
@@ -558,7 +567,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.action {
         CliAction::Help => {
             print!("{HELP_TEXT}");
-            println!("版本: {}（本地构建，未发布）", env!("CARGO_PKG_VERSION"));
+            println!(
+                "版本: {}（本地构建，未发布）",
+                build_version::BUILD_VERSION
+            );
             Ok(())
         }
         CliAction::Once | CliAction::Stats => {

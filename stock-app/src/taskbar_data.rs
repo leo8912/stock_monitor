@@ -21,21 +21,23 @@ use crate::settings_logic;
 /// 行情条窗口标题（协调线程按「标题 + PID」找 HWND，与旧 egui 视口同名）。
 pub const VIEWPORT_TITLE: &str = "stock-app-taskbar";
 
-/// 列布局常量（同 Python 版 _COL_GAP=10 / _EDGE_PAD=4）。
-pub const COL_GAP: f32 = 10.0;
+/// 列布局常量（2026-12-15 实机收紧：原 Python 版 _COL_GAP=10 配 72/96px
+/// 固定列宽，右对齐后视觉间距达 50px+，用户反馈「列间距太大」。
+/// 现改为 4px 间隙 + 紧凑列宽，行文本仍不折行）。
+pub const COL_GAP: f32 = 4.0;
 pub const EDGE_PAD: f32 = 4.0;
 /// 顶部涨跌家数条高度（2px，同旧版 STRIP_H）。
 pub const STRIP_H: f32 = 2.0;
 /// 行文本字号（Python: Microsoft YaHei 9pt bold）。
 pub const FONT_SIZE: f32 = 12.0;
 
-/// 固定列宽（逻辑像素）。名称列左对齐，其余右对齐；
-/// 宽度按 A 股常规文本保守放大，避免折行。
-pub const NAME_W: f32 = 96.0;
-pub const PRICE_W: f32 = 72.0;
-pub const CHANGE_W: f32 = 72.0;
-pub const SEAL_W: f32 = 72.0;
-pub const DARK_W: f32 = 96.0;
+/// 固定列宽（逻辑像素）。名称列左对齐，其余右对齐；按 10px 粗体实测，
+/// 84/52/52/56/64 覆盖 A 股常规名称、价格、涨跌幅、封单、暗盘文本且不折行。
+pub const NAME_W: f32 = 84.0;
+pub const PRICE_W: f32 = 52.0;
+pub const CHANGE_W: f32 = 52.0;
+pub const SEAL_W: f32 = 56.0;
+pub const DARK_W: f32 = 64.0;
 
 // ── 配置（进程级下发 + 环境变量覆盖） ────────────────────────
 
@@ -318,9 +320,9 @@ mod tests {
 
     #[test]
     fn content_width_tracks_columns_and_has_floor() {
-        // 8(边距) + 96+72+72(三列) + 20(两个间隙) + 8(余量) = 276
+        // 8(边距) + 84+52+52(三列) + 8(两个间隙) + 8(余量) = 212
         let cols = vec![BarColumn::Name, BarColumn::Price, BarColumn::Change];
-        assert!((content_width(&cols) - 276.0).abs() < 1e-6);
+        assert!((content_width(&cols) - 212.0).abs() < 1e-6);
         // 五列全开时更宽
         let five = vec![
             BarColumn::Name,

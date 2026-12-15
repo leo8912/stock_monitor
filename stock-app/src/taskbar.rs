@@ -553,6 +553,26 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
     AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_EXIT, label_exit.as_ptr());
     let mut p = Point { x: 0, y: 0 };
     if GetCursorPos(&mut p) != 0 {
+        // 2026-12-15 实机根因：菜单在任务栏底部 y≈1050 弹出，78/104px 高的菜单
+        // 会被系统向上翻转，光标正好压在最后一项「退出」上；随后任意一次点击或
+        // 按键都被当成选择退出（trace: popup cmd=3 → dispatch EXIT → 进程消失）。
+        // 这里按菜单高度预算位置：贴近屏幕底部时放到光标上方并留 6px 空隙，
+        // 保证光标不压任何菜单项；右侧超出屏宽时同样内收。
+        let menu_h = (if bar_mode { 3 } else { 4 }) * 26;
+        let screen_w = crate::win32::GetSystemMetrics(0);
+        let screen_h = crate::win32::GetSystemMetrics(1);
+        let mut menu_x = p.x;
+        let mut menu_y = p.y;
+        if screen_h > 0 && menu_y + menu_h + 4 > screen_h {
+            menu_y = (menu_y - menu_h - 6).max(0);
+        }
+        if screen_w > 0 && menu_x + 194 > screen_w {
+            menu_x = (screen_w - 194).max(0);
+        }
+        crate::trace_log(&format!(
+            "popup place cursor={},{} menu={},{} h={}",
+            p.x, p.y, menu_x, menu_y, menu_h
+        ));
         // 菜单打开时冻结行情条重定位：250ms 定时器的 SetWindowPos 会让
         // 菜单失去前台并在约 1s 后「跑到后台 / 自动消失」（用户实机反馈）。
         MENU_OPEN.store(true, Ordering::Relaxed);
@@ -560,8 +580,8 @@ unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
         let cmd = TrackPopupMenu(
             menu,
             TPM_RIGHTBUTTON | TPM_RETURNCMD,
-            p.x,
-            p.y,
+            menu_x,
+            menu_y,
             0,
             hwnd,
             std::ptr::null(),

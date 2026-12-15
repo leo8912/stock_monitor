@@ -321,6 +321,10 @@ mod wheel_hook {
         if msg == WM_MOUSEWHEEL {
             let delta = ((wparam >> 16) & 0xFFFF) as i16;
             let dir = if delta > 0 { -1 } else { 0 };
+            crate::trace_log(&format!(
+                "wheel event: hwnd={hwnd} delta={delta} dir={dir} hooked={}",
+                HOOKED.load(Ordering::SeqCst)
+            ));
             let weak = BAR.lock().unwrap().clone();
             if let Some(weak) = weak {
                 let _ = slint::invoke_from_event_loop(move || {
@@ -393,7 +397,13 @@ pub fn setup(app: Arc<StdMutex<StockApp>>) -> Result<TaskbarHandle, Box<dyn std:
                 if let Ok(app_lock) = app2.lock() {
                     let snap = app_lock.bar_snapshot();
                     if let Ok(mut st) = BAR_STATE.lock() {
-                        advance_page(&ui, &snap, &mut st, dir);
+                        let changed = advance_page(&snap, &mut st, dir);
+                        // 关键：必须释放 BAR_STATE 再 render()——render() 内部会
+                        // 再次 lock()，持锁调用会自锁死（用户反馈滚轮一次后界面卡死）。
+                        drop(st);
+                        if changed {
+                            render(&ui, &snap);
+                        }
                     }
                 }
             }
@@ -430,8 +440,10 @@ fn current_bar_config() -> BarConfig {
     })
 }
 
-/// 翻页（dir=0 下一页 / dir=-1 上一页）：收敛越界页 → 翻页 → 立即重渲染。
-fn advance_page(ui: &BarWindow, snap: &BarSnapshot, state: &mut BarPageState, dir: i32) {
+/// 翻页（dir=0 下一页 / dir=-1 上一页）：收敛越界页 → 翻页 → 返回是否变化。
+/// 重渲染由调用方在**释放 BAR_STATE 之后**执行（render 内部会再次加锁）。
+fn advance_page(snap: &BarSnapshot, state: &mut BarPageState, dir: i32) -> bool {
+    let before = state.page;
     let cfg = current_bar_config();
     let cols = taskbar_data::visible_columns(&cfg, snap.has_seal);
     let per_page = taskbar_data::per_page().max(1);
@@ -453,8 +465,8 @@ fn advance_page(ui: &BarWindow, snap: &BarSnapshot, state: &mut BarPageState, di
         state.page = next;
         state.last_flip = Some(Instant::now());
     }
-    render(ui, snap);
     let _ = cols;
+    next != before
 }
 
 /// 把快照渲染到 Slint 属性 / 模型（纯数据搬运；涨跌色语义照抄 model.rs）。

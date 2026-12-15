@@ -30,4 +30,5 @@
 - 设置窗按 docs/SETTINGS_IA_PROPOSAL.md §0 五页固定顺序（自选股→常规→外观→提醒→关于），自动保存立即生效；未接线配置位不上 UI。
 - 部署（用户要求每次修改都自动执行）：cargo build -p stock-app --release → 结束 D:\软件\stock-app\stock-app.exe 进程 → 复制 target/release/stock-app.exe 到 D:\软件\stock-app\ 并启动。
 - 改 .rs 后（尤其经 ops_edit_file）LastWriteTime 可能不变，cargo 会误判「无改动」跳过重编译：改完先 touch 源文件或核对 exe 时间戳再 build。
+- 构建版本号规则（用户 2026-12-15 要求）：`stock-app/build.rs` 每次真正重编译都会递增构建号并生成 `0.1.0+buildN.时间戳`（cargo 输出里的 `stock-app 编译版本 …`、`--help`、`trace.log` 三处可见）。每次编译后必须把版本号告诉用户，并核对部署 exe 的时间戳/版本，禁止让用户拿旧测试程序复现。
 - 数据层/业务层改动需与 Python 真源对拍（scripts/parity*.py，用 D:\code\stock\.venv 的 python），契约以 docs/endpoint-contract.md 为准。
