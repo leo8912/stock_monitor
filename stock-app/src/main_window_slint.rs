@@ -362,6 +362,8 @@ struct WinState {
     last_pos_save: Option<Instant>,
     /// 上一次已写盘的窗口位置（防重复写盘；None = 尚未保存过）
     last_saved_pos: Option<(i32, i32)>,
+    /// 上一次已渲染的快照版本（u64::MAX 初始确保首帧必渲染）
+    last_render_version: u64,
 }
 
 /// 主行情窗入口：阻塞到窗口关闭。由 main 的 CliAction::Gui 分支调用。
@@ -426,6 +428,7 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
         last_resize: None,
         last_pos_save: None,
         last_saved_pos: None,
+        last_render_version: u64::MAX,
     }));
     let render_timer = slint::Timer::default();
     render_timer.start(slint::TimerMode::Repeated, Duration::from_millis(30), {
@@ -442,7 +445,12 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
                 Ok(g) => g,
                 Err(_) => return,
             };
-            render(&ui, &tick, &mut w);
+            // 性能整改 2026-12-15：行情/配置未变时跳过全量 VecModel 重建与
+            // Slint 属性下发（30ms × 数十行 clone 是稳态 CPU 大头）。
+            if tick.version != w.last_render_version {
+                render(&ui, &tick, &mut w);
+                w.last_render_version = tick.version;
+            }
             apply_tick(&ui, &tick);
             sync_window_size(&ui, &tick, &mut w);
             maybe_save_window_pos(&ui, &mut w, &app_tick);

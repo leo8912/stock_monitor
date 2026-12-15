@@ -249,11 +249,14 @@ slint::slint! {
 static BAR_STATE: StdMutex<BarPageState> = StdMutex::new(BarPageState {
     page: 0,
     last_flip: None,
+    last_render_sig: None,
 });
 
 struct BarPageState {
     page: usize,
     last_flip: Option<Instant>,
+    /// 上次渲染的 (快照版本, 页码)；未变则跳过全量模型重建（性能整改 2026-12-15）
+    last_render_sig: Option<(u64, usize)>,
 }
 
 /// Slint 1.19 的 TouchArea 没有滚轮回调；用窗口子类化截 WM_MOUSEWHEEL，
@@ -462,6 +465,13 @@ fn render(ui: &BarWindow, snap: &BarSnapshot) {
             st.last_flip = Some(Instant::now());
         }
         let page = st.page;
+        // 性能整改：快照版本与页码都未变 → 跳过 30ms 全量 VecModel 重建与
+        // Slint 属性下发；轮播仍由上方 due 判断每拍推进（仅翻页时触发重绘）。
+        let sig = (snap.version, page);
+        if st.last_render_sig == Some(sig) {
+            return;
+        }
+        st.last_render_sig = Some(sig);
         drop(st);
 
         let page_rows: Vec<taskbar_data::BarRow> = snap

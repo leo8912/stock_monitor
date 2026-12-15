@@ -370,12 +370,14 @@ pub fn open_wave_dialog(symbol: &str, name: &str) -> Result<(), Box<dyn std::err
 
     // 结果泵：30ms 检查后台产物（UI 线程消费，代数过期丢弃）
     let pump = slint::Timer::default();
-    pump.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(30), {
+    pump.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(100), {
         let weak = ui.as_weak();
         let session = Arc::clone(&session);
         let results = Arc::clone(&results);
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            // 关闭后只 hide：不可见时不再加锁/消费队列（性能整改 2026-12-15）
+            if !ui.window().is_visible() { return; }
             let mut q = match results.lock() { Ok(g) => g, Err(_) => return };
             while let Some(p) = q.pop() {
                 if p.generation != session.generation.load(Ordering::SeqCst) {

@@ -58,7 +58,9 @@ impl ConfigLock {
         if handle == 0 {
             return Self { handle: 0 };
         }
-        unsafe { crate::win32::WaitForSingleObject(handle, 0xFFFF_FFFF) };
+        // 2026-12-15 性能整改：UI 线程不再无限等配置锁，超时 200ms 后
+        // 降级继续（setting 子进程保存失败可重试，但 GUI 绝不假死）。
+        unsafe { crate::win32::WaitForSingleObject(handle, 200) };
         Self { handle }
     }
 }
@@ -293,6 +295,16 @@ impl AppConfig {
         // taskbar_show_seal 为 bool，无越界取值；true 默认值由 Default / #[serde(default)]
         // 保证，sanitize 无需收敛（旧配置缺键同样取 true）。
         if self.font_family.trim().is_empty() {
+            self.font_family = "微软雅黑".to_string();
+        }
+        // 2026-12-15 实机复发：font_family 被外部脚本以 GBK 写回后变成
+        // UTF-8 乱码「寰蒋闆呴粦」。非 ASCII 且不是已知中文/字体白名单时回退。
+        if !self.font_family.is_ascii()
+            && !matches!(
+                self.font_family.as_str(),
+                "微软雅黑" | "Microsoft YaHei" | "Microsoft YaHei UI" | "宋体" | "黑体" | "等线"
+            )
+        {
             self.font_family = "微软雅黑".to_string();
         }
         // b69675a 补全（2026-12-15）：「记住隐藏态」废弃，启动一律显示主窗。

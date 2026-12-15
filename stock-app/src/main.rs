@@ -193,7 +193,9 @@ impl TraceLock {
         if handle == 0 {
             return Self { handle: 0 };
         }
-        unsafe { win32::WaitForSingleObject(handle, 0xFFFF_FFFF) };
+        // 2026-12-15 性能整改：原 INFINITE 等待可让托盘/UI 线程无限阻塞。
+        // 超时 100ms 后降级为无锁写入（宁可偶发行交错，绝不卡死 GUI）。
+        unsafe { win32::WaitForSingleObject(handle, 100) };
         Self { handle }
     }
 }
@@ -220,34 +222,47 @@ impl TraceLock {
 /// 诊断日志（追加写 exe 同目录 trace.log）：定位「点设置就退出」的真实退出路径。
 /// 每条带毫秒时间戳与线程 id；写失败静默。
 pub(crate) fn trace_log(line: &str) {
-    // 2026-12-15 实测：多线程并发追加会把两行挤成乱码（trace.log 里出现
-    // 两个线程的行互相嵌入），全局互斥锁把「整行写入」串行化。
-    static LOG_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let path = std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|d| d.join("trace.log")))
-        .unwrap_or_else(|| std::env::temp_dir().join("stock-app-trace.log"));
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
-        use std::io::Write as _;
-        let ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or_default();
-        // 带 PID：设置子进程与主进程写同一 trace.log，只有 ThreadId 无法区分来源。
-        // 整行一次 write_all，配合跨进程互斥，杜绝半行交错。
-        let _trace_lock = TraceLock::acquire();
-        let record = format!(
-            "{ms} pid={} {:?} {line}\n",
-            std::process::id(),
-            std::thread::current().id()
-        );
-        let _ = f.write_all(record.as_bytes());
-    }
+    // 2026-12-15 性能整改：调用方只做非阻塞 try_send，写盘交给后台常驻线程。
+    // 原实现每次 current_exe + open + 进程锁 + 跨进程锁 INFINITE，菜单 burst
+    // 期间在 UI 线程同步磁盘 IO；现在 UI 线程零磁盘 IO、零等待。
+    static LOG_TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<String>> =
+        std::sync::OnceLock::new();
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    let record = format!(
+        "{ms} pid={} {:?} {line}\n",
+        std::process::id(),
+        std::thread::current().id()
+    );
+    let tx = LOG_TX.get_or_init(|| {
+        // 有界队列（2048）：满时 try_send 直接丢弃，绝不阻塞 UI 线程。
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(2048);
+        let path = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|d| d.join("trace.log")))
+            .unwrap_or_else(|| std::env::temp_dir().join("stock-app-trace.log"));
+        std::thread::Builder::new()
+            .name("trace-writer".into())
+            .spawn(move || {
+                use std::io::Write as _;
+                let mut f = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .ok();
+                while let Ok(record) = rx.recv() {
+                    if let Some(f) = f.as_mut() {
+                        let _trace_lock = TraceLock::acquire();
+                        let _ = f.write_all(record.as_bytes());
+                    }
+                }
+            })
+            .ok();
+        tx
+    });
+    let _ = tx.try_send(record);
 }
 
 /// GUI panic 落盘：exe 同目录 crash.log（取不到路径时回落 %TEMP%）。

@@ -375,6 +375,8 @@ pub struct SlintTick {
     pub show_main: bool,
     /// 启动恢复隐藏态未完成（窗口层据此持续隐藏直到 OS 确认）
     pub hide_pending: bool,
+    /// 渲染版本号：数据未变时窗口层跳过全量 clone + VecModel 重建（性能整改）
+    pub version: u64,
 }
 
 /// 行情条渲染线程的只读快照（方案B M3：bar 线程不 drain 通道，
@@ -384,6 +386,7 @@ pub struct BarSnapshot {
     pub rows: Vec<Row>,
     pub breadth: Breadth,
     pub has_seal: bool,
+    pub version: u64,
 }
 
 pub struct StockApp {
@@ -419,6 +422,9 @@ pub struct StockApp {
     main_page: usize,
     /// 主界面轮播上次翻页时间（用于按 main_carousel_interval 定时翻页）。
     main_last_flip: Option<Instant>,
+    /// 渲染版本号：任何影响 Slint 快照的字段变化时自增。
+    /// 窗口层据此跳过「数据未变」的 30ms 全量 clone + VecModel 重建（性能整改 2026-12-15）。
+    render_version: u64,
 }
 
 impl StockApp {
@@ -491,6 +497,7 @@ impl StockApp {
             pending_initial_hide: 0,
             main_page: 0,
             main_last_flip: None,
+            render_version: 0,
         }
     }
 
@@ -574,10 +581,12 @@ impl StockApp {
                     .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
                 taskbar::configure(&self.app_cfg);
                 crate::trace_log("config hot-reloaded (mtime changed)");
+                self.render_version = self.render_version.wrapping_add(1);
             }
             if reload_watchlist_if_changed(&mut self.watchlist) {
                 self.commit_watchlist();
                 crate::trace_log("watchlist hot-reloaded (mtime changed)");
+                self.render_version = self.render_version.wrapping_add(1);
             }
         }
         self.drain();
@@ -619,6 +628,7 @@ impl StockApp {
             main_page: self.main_page,
             show_main,
             hide_pending,
+            version: self.render_version,
         }
     }
 
@@ -628,6 +638,7 @@ impl StockApp {
             rows: self.rows.clone(),
             breadth: self.breadth,
             has_seal: self.has_seal,
+            version: self.render_version,
         }
     }
 }
@@ -654,6 +665,7 @@ impl StockApp {
                     if s.breadth.total > 0 {
                         self.breadth = s.breadth;
                     }
+                    self.render_version = self.render_version.wrapping_add(1);
                     self.last_update = Some(now_hhmm());
                     // 封单骤减预警：UI 线程把快照喂入状态机（纯计算 O(窗口)，不阻塞取数线程）
                     let mut alerts = s.seal_alerts;
@@ -677,7 +689,10 @@ impl StockApp {
                         emit_seal_alerts(&alerts);
                     }
                 }
-                WorkerMsg::Breadth(b) => self.breadth = b,
+                WorkerMsg::Breadth(b) => {
+                    self.breadth = b;
+                    self.render_version = self.render_version.wrapping_add(1);
+                }
                 WorkerMsg::Catalog(mut records) => {
                     // 阶段 2：在 upsert_stocks 之前按 code 填充 pinyin/abbr
                     // （未命中的新股走轻量降级规则）；返回值仅为填充计数，有意忽略。
@@ -724,6 +739,7 @@ impl StockApp {
         if page != self.main_page {
             self.main_page = page;
             self.main_last_flip = Some(Instant::now());
+            self.render_version = self.render_version.wrapping_add(1);
         }
         if pages <= 1 {
             return;
@@ -734,6 +750,7 @@ impl StockApp {
         if due {
             self.main_page = (self.main_page + 1) % pages;
             self.main_last_flip = Some(Instant::now());
+            self.render_version = self.render_version.wrapping_add(1);
         }
     }
 }
