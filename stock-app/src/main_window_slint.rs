@@ -532,15 +532,11 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
     });
     ui.global::<Bridge>().on_hide_main({
         let weak = weak.clone();
-        let app = app.clone();
         move || {
             if let Some(ui) = weak.upgrade() {
                 let _ = ui.window().hide();
                 #[cfg(windows)]
                 crate::taskbar::force_hide_main_window();
-                if let Ok(mut a) = app.lock() {
-                    a.set_main_hidden(true);
-                }
             }
         }
     });

@@ -20,7 +20,6 @@ import pyeasyquotation as easyquotation
 engine = easyquotation.use("sina")        # sina / tencent / qq / hkquote
 rows = engine.stocks(["600000"], prefix=True)   # == real()
 snapshot = engine.market_snapshot(prefix=False) # 全市场 5600+ 只
-all_ = engine.all_market                        # 带前缀快照（属性）
 ```
 
 返回字典的**键名、单位、类型**与 Python 版完全一致，包括这些历史包袱：
@@ -39,16 +38,6 @@ all_ = engine.all_market                        # 带前缀快照（属性）
 键名契约由 `scripts/dump_py_keys.py` 从**已安装的 Python 版**用 AST 导出
 （`py_keys.txt`），`scripts/check_contract.py` 做不联网的静态门禁，
 `scripts/verify_bridge.py` 做联网的逐字段比对。
-
-### 额外能力（Python 版没有）
-
-```python
-pyeasyquotation.dark_trade_index("20261028")   # {代码: 暗盘主力净流入(万元)}
-pyeasyquotation.market_quotes()                # {代码: {name, price, change_pct, volume, amount}}
-pyeasyquotation.kline_a_share(["600000"], period="day", adjust="qfq", count=250)
-pyeasyquotation.kline_minute(["600000"], scale=5, datalen=250)
-pyeasyquotation.stock_codes()                  # 内置代码表 5610 只
-```
 
 ## 3. 构建
 
@@ -116,7 +105,7 @@ cd D:\code\stock
 
 | 项 | 现状 |
 | --- | --- |
-| 数据源覆盖 | Python 版 `use()` 还支持 `jsl`/`boc`/`daykline`/`timekline`，桥只支持 `sina`/`qq`/`tencent`/`hkquote`。当前业务只用 `sina` 与 `hkquote`，不受影响 |
+| 数据源覆盖 | Python 版 `use()` 另有 `jsl`/`boc`/`daykline`/`timekline`；Rust 层旧源已移除，桥仅支持 `sina`/`qq`/`tencent`/`hkquote`。当前业务只用 `sina` 与 `hkquote`，不受影响 |
 | 子模块导入 | 桥是单个扩展模块而非包，`import easyquotation.sina` 会失败。当前业务只调 `use(...)`，无此用法 |
 | `stock_list` | 已补齐（见第 2 节），否则 `data/fetcher.py` 会 `AttributeError` |
 | `_session` 补丁 | `market_data_adapter.py` 的 `_ThreadLocalSession` 在 Rust 桥下自动跳过（info 级日志，不再误报 warning）；reqwest 连接池本身线程安全 |
@@ -164,7 +153,7 @@ cd D:\code\stock
 | 新浪名称空格 | 全文去空格 | 名称字段同样去空格，仅**非名称字段**保留空格 | 名称结果一致；旧文档「名称更准」表述已订正 |
 | 港股 `market_snapshot` | 拿 A 股代码表请求港股通道（无效调用） | 抛 `NotImplementedError` | 该路径本来就没用 |
 | 多线程 | `requests.Session` 非线程安全，需线程本地化补丁 | 连接池天生线程安全 | 可删补丁，切换时自动跳过 |
-| 数据源覆盖 | 另支持 `jsl`/`boc`/`daykline`/`timekline` | 仅 4 个源 | 当前业务未用到，见第 5 节 |
+| 数据源覆盖 | 另支持 `jsl`/`boc`/`daykline`/`timekline` | Rust 层旧源已移除，仅 4 个源 | 当前业务未用到，见第 5 节 |
 
 ## 9. 回滚
 

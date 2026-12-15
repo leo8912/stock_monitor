@@ -11,9 +11,6 @@
 | `sina.py` | `sina.rs` | 新浪 | A 股实时/快照 | ★ 主力源 |
 | `tencent.py` | `tencent.rs` | 腾讯 | A 股/指数实时备用 | ★ 指数备用 |
 | `hkquote.py` | `hkquote.rs` | 腾讯 | 港股实时 | ★ 港股源 |
-| `daykline.py` | `daykline.rs` | 腾讯 | 港股日 K 线 | — |
-| `jsl.py` | `jsl.rs` | 集思录 | ETF/QDII/可转债 | — |
-| `boc.py` | `boc.rs` | 中行 | 美元汇率 | — |
 | `helpers.py` | `helpers.rs` | — | 代码表/市场判定 | — |
 
 ## 二、共享规约（basequotation）
@@ -87,8 +84,9 @@
     `stock` 键）→ 对港股是无意义调用，Rust 版不提供该方法，仅保留 `real()`
   - 名称包含 GBK 特殊行文时的对拍差异不做特殊处理（本通道为 UTF-8）
 
-## 六、日 K 线（daykline.rs）
+## 六、日 K 线（daykline.rs，已移除）
 
+> 历史端点记录，Rust 层已移除该数据源。
 - **端点**：
   `http://web.ifzq.gtimg.cn/appstock/app/hkfqkline/get?_var=kline_dayqfq&param=hk{code},day,,,{days},qfq`
 - **每次一只**（max_num = 1！不可与实时源的批量策略混用）
@@ -98,8 +96,9 @@
 - **已知坑**：响应有 `_var=kline_dayqfq=` 前缀与可能的多余尾缀；
   Rust 定位首个 `{` 到最后的 `}` 再 JSON 解析（比 Python `re.search` 更稳）
 
-## 七、集思录（jsl.rs）
+## 七、集思录（jsl.rs，已移除）
 
+> 历史端点记录，Rust 层已移除该数据源。
 - **端点**（`{ctime}` = epoch 秒）：
   - ETF 指数 `https://www.jisilu.cn/data/etf/etf_list/?___jsl=LST___t={ctime}&rp=25&page=1`
   - QDII `https://www.jisilu.cn/data/qdii/qdii_list/?___t={ctime}`
@@ -112,8 +111,9 @@
   可转债需要登录 Cookie（`set_cookie`），行为与 Python 版一致
 - **已知坑**：黄金/货币 ETF 端点 Python 版同样是留坑，不做
 
-## 八、中行汇率（boc.rs）
+## 八、中行汇率（boc.rs，已移除）
 
+> 历史端点记录，Rust 层已移除该数据源。
 - **端点**：`http://www.boc.cn/sourcedb/whpj/`
 - **解析**：`<td>(.*?)</td>` 全文顺序取第 len-13 / len-15 项 = 卖出价/买入价
 - 其它币种（非 "usa"）返回空（Python 同义）
@@ -121,7 +121,7 @@
 ## 九、内置代码表
 
 - 数据：`assets/stock_codes.conf`（原样副本，5610 只，`{"stock": [...]}`）
-- 更新端点：`https://shidenggui.com/easy/stock_codes.json`（`fetch_stock_codes_remote`）；
+- 更新端点（历史备查）：`https://shidenggui.com/easy/stock_codes.json`；
   **该域名可能失传**，失败时调用方退回内置表即可——两端行为一致
 - conf 没有 `hk_stock` 键（上面港股坑的根源）
 
@@ -190,7 +190,7 @@
 
 ## 十三、对拍计划（下一步）
 
-1. `cargo test -- --ignored` 联网冒烟（sina/tencent/hk/daykline/eastmoney 五通道）
+1. `cargo test -- --ignored` 联网冒烟（sina/tencent/hk/eastmoney 四通道）
 2. **确定性离线对拍**：`scripts/capture_raw.py` 抓一份原始响应，
    `scripts/parity_offline.py` 把同一份文本同时交给 Python 版与 Rust 版解析器，
    逐字段严格比对（容差 1e-9）——已实现，实测 sina/tencent 各 4/4、hk 2/2 一致

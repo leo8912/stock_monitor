@@ -171,8 +171,8 @@ pub fn run_close_export_job(cfg: &crate::config::AppConfig, codes: &[String]) ->
         .map(stock_core::format_dark_stats_message)
         .unwrap_or_default();
     let push_cfg = stock_core::PushConfig {
-        push_enabled: cfg.push_enabled,
-        push_mode: cfg.push_mode.clone(),
+        push_enabled: false,
+        push_mode: None,
         has_app_credentials: false,
         has_webhook: false,
     };

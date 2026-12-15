@@ -7,7 +7,6 @@ use futures::stream::{self, StreamExt};
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::http::{CharsetHint, Http};
 
 /// 并发请求上限：避免无界并发打爆连接池与目标服务
 pub const MAX_CONCURRENCY: usize = 8;
@@ -49,8 +48,6 @@ where
 /// 内置股票代码表（副本自 easyquotation/stock_codes.conf）
 const STOCK_CODES_JSON: &str = include_str!("assets/stock_codes.conf");
 
-const STOCK_CODES_URL: &str = "https://shidenggui.com/easy/stock_codes.json";
-
 /// 内置 A 股代码表（对应的 Python 版 `helpers.get_stock_codes()`，非实时分支）
 pub fn load_stock_codes() -> &'static [String] {
     static CODES: OnceLock<Vec<String>> = OnceLock::new();
@@ -63,21 +60,6 @@ pub fn load_stock_codes() -> &'static [String] {
             .filter_map(|c| c.as_str().map(String::from))
             .collect()
     })
-}
-
-/// 从远端拉取最新股票代码表（对应的 Python 版 `helpers.update_stock_codes()`）。
-///
-/// 返回 JSON 全文（含未经校验的任意键）；远端不可达时返回错误，
-/// 由调用方决定是否继续使用内置表。
-pub async fn fetch_stock_codes_remote(http: &Http) -> Result<Value> {
-    let text = http
-        .get_text(
-            STOCK_CODES_URL,
-            &[("Accept-Encoding", "gzip")],
-            CharsetHint::Utf8,
-        )
-        .await?;
-    Ok(serde_json::from_str(&text)?)
 }
 
 /// 判断股票代码所属的市场板块（对应 Python 版 `helpers.get_stock_type()`）。

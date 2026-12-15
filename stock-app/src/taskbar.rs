@@ -36,8 +36,6 @@
 //! 「视口内的内容列」：false 时行情条照常创建，只是只显示名称、不显示价格 /
 //! 涨跌幅 / 暗盘三列。
 
-// 方案B迁移过渡：egui 时代设置请求/边框 tint 等流程未随迁，dead_code 先放行。
-#![allow(dead_code)]
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};

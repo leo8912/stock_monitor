@@ -6,7 +6,6 @@
 //! cargo test --test live_smoke -- --ignored --nocapture
 //! ```
 
-use easyquotation::daykline::DayKline;
 use easyquotation::hkquote::HkStockClient;
 use easyquotation::sina::Sina;
 use easyquotation::tencent::Tencent;
@@ -44,16 +43,6 @@ async fn hk_realtime() {
     let rows = hk.real(&["00981", "00700", "00388"], false).await.unwrap();
     assert!(rows.contains_key("00700"), "应为 00700（键=元代码）");
     println!("{:?}", rows["00700"]);
-}
-
-#[tokio::test]
-#[ignore = "需要网络"]
-async fn daykline_stock() {
-    let kline = DayKline::new().unwrap();
-    let map = kline.real(&["00700"], 60).await.unwrap();
-    let bars = map.get("00700").expect("应返回00700日线");
-    assert!(!bars.is_empty());
-    println!("00700 最近一根日线: {:?}", bars.last().unwrap());
 }
 
 #[tokio::test]

@@ -88,25 +88,14 @@ pub struct SettingsDraft {
     pub undo_remove: Option<UndoRemove>,
     /// 底部 P0「刷新频率」文本输入缓冲（确定时校验 1..=60）
     pub refresh_text: String,
-    /// 量化页「复盘时刻」逗号分隔文本缓冲
-    pub report_times_text: String,
     /// 窗口内红色错误文本
     pub error: Option<String>,
-}
-
-/// 复盘时刻解析结果：合法保留、非法剔除、全非法回落默认两项。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReportTimesParse {
-    pub times: Vec<String>,
-    pub rejected: Vec<String>,
-    pub used_fallback: bool,
 }
 
 /// 校验通过后的规范化输入，供 apply_draft 写入。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftValues {
     pub refresh_secs: u64,
-    pub report_times: Vec<String>,
 }
 
 /// 打开窗口：从当前生效配置 + 自选股初始化草稿。
@@ -119,7 +108,6 @@ pub fn new_draft(cfg: &AppConfig, watchlist: &[String]) -> SettingsDraft {
         notice: None,
         undo_remove: None,
         refresh_text: cfg.refresh_secs.to_string(),
-        report_times_text: cfg.daily_report_times.join(","),
         error: None,
     }
 }
@@ -191,35 +179,7 @@ pub fn move_watchlist_code(list: &mut [String], index: usize, delta: isize) -> b
     true
 }
 
-/// 逗号分隔 HH:MM 解析，复用 `stock_core::parse_report_time`。
-/// 与 `AppConfig::sanitize()` 的收敛语义一致：合法保留、非法剔除、
-/// 全非法（含留空）回落 `["11:35","15:05"]`。
-pub fn parse_report_times(text: &str) -> ReportTimesParse {
-    let mut times: Vec<String> = Vec::new();
-    let mut rejected: Vec<String> = Vec::new();
-    for part in text.split(',') {
-        let t = part.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if stock_core::parse_report_time(t).is_some() {
-            times.push(t.to_string());
-        } else {
-            rejected.push(t.to_string());
-        }
-    }
-    let used_fallback = times.is_empty();
-    if used_fallback {
-        times = vec!["11:35".to_string(), "15:05".to_string()];
-    }
-    ReportTimesParse {
-        times,
-        rejected,
-        used_fallback,
-    }
-}
-
-/// 确定前的硬校验：刷新频率数值区间 + 复盘时刻 HH:MM。
+/// 确定前的硬校验：刷新频率数值区间。
 /// 其余数值位由 `apply_draft` 里的 `sanitize()` 统一收敛（对齐既有规则），
 /// 不在此重复实现 clamp，避免与 config.rs 出现两份不一致的区间定义。
 /// 校验失败返回 Err，UI 显示红字并保持窗口打开、不落盘。
@@ -231,27 +191,16 @@ pub fn validate_draft(d: &SettingsDraft) -> Result<DraftValues, String> {
         .ok()
         .filter(|n| (1..=60).contains(n))
         .ok_or_else(|| "刷新频率需为 1-60 的整数".to_string())?;
-    let parsed = parse_report_times(&d.report_times_text);
-    if !parsed.rejected.is_empty() {
-        return Err(format!(
-            "复盘时刻含非法 HH:MM：{}（请用英文逗号分隔，如 11:35,15:05）",
-            parsed.rejected.join("、")
-        ));
-    }
-    Ok(DraftValues {
-        refresh_secs,
-        report_times: parsed.times,
-    })
+    Ok(DraftValues { refresh_secs })
 }
 
-/// 「确定」的纯逻辑部分：写入规范化值 → `sanitize()` 收敛全部 31 字段
-/// （含 H4 的 4 个 wecom_* 恒 None）→ 返回待下发的 cfg 与 watchlist。
+/// 「确定」的纯逻辑部分：写入规范化值 → `sanitize()` 收敛全部字段
+/// → 返回待下发的 cfg 与 watchlist。
 /// 副作用（save / interval.store / taskbar::configure / commit_watchlist）
 /// 由 UI 层在此函数返回后执行，刻意不进纯函数，便于离线单测。
 pub fn apply_draft(d: &SettingsDraft, values: DraftValues) -> (AppConfig, Vec<String>) {
     let mut cfg = d.cfg.clone();
     cfg.refresh_secs = values.refresh_secs;
-    cfg.daily_report_times = values.report_times;
     cfg.sanitize();
     (cfg, d.watchlist.clone())
 }

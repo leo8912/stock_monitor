@@ -15,7 +15,6 @@ drop-in 替换件。
 - 通过 `python/` 下的 shim 与 `stock_monitor/quotation_backend.py::activate()`
   整体替换 `sys.modules["easyquotation"]`；**默认仍走纯 Python，行为零变化**，
   删除环境变量即回退。
-- 附带少量 Python 侧没有对应物的扩展能力（东财暗盘 / 明盘、K 线、内置代码表）。
 
 ## 公开 API 概览
 
@@ -26,10 +25,6 @@ drop-in 替换件。
 |---|---|
 | `use(source)` | 对应 `easyquotation.use(...)`，返回 `Quotation` 对象 |
 | `Quotation` 类 | `real` / `market_snapshot` / `stock_list` 等取数方法 |
-| `dark_trade_index(date=None)` | 东财暗盘资金：`{代码: 主力净流入(万元)}` |
-| `market_quotes()` | 东财全市场明盘行情 |
-| `kline_a_share(...)` / `kline_minute(...)` | A 股日 / 周 / 月线与分钟 K 线 |
-| `stock_codes()` | 内置股票代码表（对应 Python 版 `helpers.get_stock_codes()`） |
 | `__version__` | 由 `env!("CARGO_PKG_VERSION")` 注入，见 `docs/VERSIONING.md` |
 
 ## 与 Python 真源 `D:\code\stock` 的关系

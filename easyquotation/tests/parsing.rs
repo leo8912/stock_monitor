@@ -4,8 +4,6 @@
 
 use std::collections::HashMap;
 
-use easyquotation::boc::parse_boc;
-use easyquotation::daykline::parse_daykline_response;
 use easyquotation::hkquote::parse_hk_response;
 use easyquotation::sina::parse_sina_response;
 use easyquotation::tencent::parse_tencent_response;
@@ -235,49 +233,6 @@ fn hk_parse() {
     assert_eq!(q.date, "2024-04-09");
     assert_eq!(q.time, "15:59:59");
     assert_eq!(q.ma, 378.97);
-}
-
-// ---------------------------------------------------------------- 日 K 线
-
-const DAYKLINE_SAMPLE: &str = "\
-_var=kline_dayqfq={\"code\":0,\"msg\":\"\",\"data\":{\"hk00700\":{\"qfqday\":[[\"2024-04-09\",\"368.80\",\"371.20\",\"373.00\",\"367.00\",\"8400.00\",\"2076963\"],[\"2024-04-08\",\"368.60\",\"368.80\",\"372.60\",\"367.00\",\"7000.00\",\"1736978\"]],\"qt\":{}}}};
-";
-
-#[test]
-fn daykline_parse() {
-    let bars = parse_daykline_response(DAYKLINE_SAMPLE).expect("应有 K 线数据");
-    assert_eq!(bars.len(), 2);
-    assert_eq!(bars[0].date, "2024-04-09");
-    assert_eq!(bars[0].open, 368.8);
-    assert_eq!(bars[0].close, 371.2);
-    assert_eq!(bars[0].high, 373.0);
-    assert_eq!(bars[0].low, 367.0);
-    assert_eq!(bars[0].volume, 8400.0);
-    assert_eq!(bars[0].extra.len(), 1);
-}
-
-// ---------------------------------------------------------------- 中行汇率
-
-#[test]
-fn boc_parse() {
-    let cells: Vec<String> = (0..60).map(|i| format!("cell{i}")).collect();
-    let html = format!(
-        "<table><tr>{}</tr></table>",
-        cells
-            .iter()
-            .map(|c| format!("<td>{c}</td>"))
-            .collect::<String>()
-    );
-    let got = parse_boc(&html);
-    // data[-15] = cell45, data[-13] = cell47
-    assert_eq!(got.get("buy"), Some(&"cell45".to_string()));
-    assert_eq!(got.get("sell"), Some(&"cell47".to_string()));
-}
-
-#[test]
-fn boc_parse_empty_when_few_cells() {
-    let got = parse_boc("<td>1</td><td>2</td>");
-    assert_eq!(got.len(), 0);
 }
 
 #[test]

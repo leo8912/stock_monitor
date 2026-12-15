@@ -2,7 +2,7 @@
 //!
 //! 本模块只保留与渲染无关的业务逻辑：
 //! - config.json / watchlist.json mtime 热重载（Slint 设置窗自动保存后主窗立即生效）
-//! - 后台取数 worker（行情 / 涨跌家数 / 暗盘 / 收盘导出 / 量化扫描调度）
+//! - 后台取数 worker（行情 / 涨跌家数 / 暗盘 / 收盘导出调度）
 //! - drain() 通道消费：快照、目录、封单骤减预警弹窗
 //! - 轮播翻页（main_page_bounds）、托盘隐藏/恢复联动、窗口位置写盘
 //!
@@ -29,8 +29,7 @@ use crate::export_jobs;
 use crate::model::{
     fetch, fetch_breadth, fetch_dark_index_for_display, Breadth, DarkIndex, Row, Snapshot,
 };
-use crate::quant_jobs;
-use crate::render::now_hhmm;
+use crate::taskbar_data::now_hhmm;
 #[cfg(windows)]
 use crate::taskbar;
 
@@ -85,8 +84,6 @@ pub enum WorkerMsg {
     /// 全市场股票目录（代码 + 名称），由 UI 线程写入 `StockStore`
     Catalog(Vec<StockRecord>),
     Dark(DarkStatus),
-    /// P0-2 第二步：一次量化扫描的汇总（只含统计与信号名，不含推送动作）。
-    Quant(quant_jobs::ScanSummary),
     Fatal(String),
 }
 
@@ -129,41 +126,6 @@ impl CloseExportDriver {
             .mark_exported(stock_core::today_cn(), produced, mark_exported);
         self.state.end();
         true
-    }
-}
-
-/// P0 第二项第一步：量化扫描调度骨架（只做调度判定，不产生任何副作用）。
-///
-/// `quant_enabled` 默认 false → [`QuantScanDriver::is_due`] 恒 false，不取数、不算、
-/// 不写库、不推送。真正作业链（真实自选股 K 线 → MACD 柱 → `run_quant_pipeline`）
-/// 待第二步解决 MACD 柱对拍后接入；届时在 `is_due` 为真处调用并 `mark_scanned`。
-/// 本结构刻意不命名 chrono / tokio 类型，保持纯调度、可离线单测。
-struct QuantScanDriver {
-    last_scan_at: Option<Instant>,
-}
-
-impl QuantScanDriver {
-    fn new() -> Self {
-        Self { last_scan_at: None }
-    }
-
-    /// 纯调度判定：关闭时恒 false；开启时按 `quant_scan_interval` 节流。
-    /// 不触碰 IO / 网络 / 数据，`now` 注入便于离线单测（含时区无关的确定性）。
-    fn is_due(&self, cfg: &AppConfig, now: Instant) -> bool {
-        if !cfg.quant_enabled {
-            return false;
-        }
-        let interval = Duration::from_secs(cfg.quant_scan_interval.max(1));
-        match self.last_scan_at {
-            None => true,
-            Some(t) => now.checked_duration_since(t).is_some_and(|e| e >= interval),
-        }
-    }
-
-    /// 记录一次扫描调度刻度（第二步接入真实作业链后由调用方触发）。
-    /// `now` 注入保持与 [`Self::is_due`] 同一时基，离线可测。
-    fn mark_scanned(&mut self, now: Instant) {
-        self.last_scan_at = Some(now);
     }
 }
 
@@ -264,11 +226,6 @@ fn spawn_worker(cfg: Arc<SharedCfg>, tx: Sender<WorkerMsg>, app_cfg: AppConfig) 
         // 默认 close_export_enabled=false → 每轮判定恒 Skip(Disabled)，零副作用。
         let mut close_export = CloseExportDriver::new();
         let mut close_export_at: Option<Instant> = None;
-        // P0 第二项第一步：量化扫描调度骨架。默认 quant_enabled=false → is_due 恒 false，
-        // 不取数/不算/不写库/不推送。第二步接入真实作业链（K 线→MACD→pipeline）后
-        // 在 is_due 分支内执行；此处仅记录调度刻度，零副作用。
-        let mut quant_scan = QuantScanDriver::new();
-
         loop {
             let forced = cfg.force.swap(false, Ordering::Relaxed);
             let interval = Duration::from_secs(cfg.interval.load(Ordering::Relaxed).max(1));
@@ -300,51 +257,12 @@ fn spawn_worker(cfg: Arc<SharedCfg>, tx: Sender<WorkerMsg>, app_cfg: AppConfig) 
                 close_export_at = Some(Instant::now());
             }
 
-            // 量化扫描（P0 第二项第二步）：默认 quant_enabled=false → is_due 恒 false，
-            // 不取数/不算/不写库/不推送。开启后按 quant_scan_interval 节流跑完整作业链：
-            // 自选股 → 腾讯日线（qfq, 350 根）→ MACD 柱 → BOLL 位置 → run_quant_pipeline。
-            // 全程零外发：推送只构造不发送，凭据位恒 false。
-            let now = Instant::now();
-            if quant_scan.is_due(&app_cfg, now) {
-                let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
-                let summary = run_quant_tick(&rt, &codes);
-                quant_scan.mark_scanned(now);
-                let _ = tx.send(WorkerMsg::Quant(summary));
-            }
-
             // 暗盘已拆到独立线程 + 25s 总超时；主循环只消费共享快照，
-            // 慢接口 / 重试不再阻塞行情、宽度统计、导出与量化扫描。
+            // 慢接口 / 重试不再阻塞行情、宽度统计与导出。
 
             std::thread::sleep(Duration::from_millis(120));
         }
     });
-}
-
-/// P0-2 第二步：跑一个量化扫描刻度（取数 → 计算 → 编排）。
-///
-/// 取数走与产物 A 相同的 `model::fetch_daily_bars`（腾讯日线 qfq，350 根，
-/// 对齐真源 `category=9 / offset=350`）；名称走本地 `stocks.db` 只读映射。
-/// 取数失败时返回空汇总（不 panic、不阻塞后续刷新）。
-///
-/// 本函数只在 `quant_enabled=true` 时被调用；默认关闭态零开销。
-fn run_quant_tick(rt: &tokio::runtime::Runtime, codes: &[String]) -> quant_jobs::ScanSummary {
-    if codes.is_empty() {
-        return quant_jobs::ScanSummary::default();
-    }
-    let bars = rt.block_on(crate::model::fetch_daily_bars(codes, 350));
-    if bars.is_empty() {
-        return quant_jobs::ScanSummary {
-            failed: codes.len(),
-            ..Default::default()
-        };
-    }
-    let names = crate::model::load_name_map(&crate::config::data_dir().join("stocks.db"));
-    let now_epoch = stock_core::now_epoch_seconds();
-    let now_cn = stock_core::now_cn_datetime_string();
-    let mut summary = quant_jobs::scan_all(&bars, &names, now_epoch, &now_cn);
-    // 取数整体成功的代码数少于请求数时，把差额计入 failed（便于 UI 如实显示）。
-    summary.failed += codes.len().saturating_sub(bars.len());
-    summary
 }
 
 /// 全市场统计按配置间隔节流（对应 MarketStatsWorker.interval）
@@ -412,9 +330,6 @@ pub struct StockApp {
     dark_note: Option<String>,
     errors: Vec<String>,
     last_update: Option<String>,
-    /// P0-2 第二步：最近一次量化扫描的汇总（仅统计）
-    quant_summary: Option<quant_jobs::ScanSummary>,
-
     watchlist: Vec<String>,
     /// 启动恢复隐藏态的剩余重试帧数；OS 报告已隐藏 / 用户恢复主窗即归零。
     pending_initial_hide: u16,
@@ -467,8 +382,7 @@ impl StockApp {
 
         // M3：行情条 egui 视口随 eframe 一起退役；协调线程（托盘/热键/边框剥离/
         // 显隐兜底）保留，bar_ui 渲染在 M3 用 Slint 重写。
-        // b69675a 补全（2026-12-15）：启动一律显示主窗，协调线程不再按
-        // main_hidden 拉起「启动隐藏兜底」线程（隐藏只在本次运行内有效）。
+        // 启动一律显示主窗；隐藏态只在本次运行内存里保存，不写 config。
         #[cfg(windows)]
         if taskbar::enabled() {
             taskbar::spawn_coordinator(false);
@@ -490,7 +404,6 @@ impl StockApp {
             dark_note: None,
             errors: Vec::new(),
             last_update: None,
-            quant_summary: None,
             watchlist: codes,
             // b69675a 补全：启动恢复隐藏态已废弃，恒 0
             // （tick 里的兜底逻辑保留但不再触发）。
@@ -499,14 +412,6 @@ impl StockApp {
             main_last_flip: None,
             render_version: 0,
         }
-    }
-
-    /// 显隐状态：仅本进程内存（b69675a 补全：不再落盘恢复，启动一律显示主窗）。
-    pub fn set_main_hidden(&mut self, hidden: bool) {
-        if self.app_cfg.main_hidden == hidden {
-            return;
-        }
-        Arc::make_mut(&mut self.app_cfg).main_hidden = hidden;
     }
 
     /// 窗口位置写盘（负坐标保留，副屏合法）。Slint 窗口层防抖后调用。
@@ -598,7 +503,6 @@ impl StockApp {
         // 行情条右键「显示主界面」：取消隐藏并聚焦（由窗口层执行 Show→Focus）
         let show_main = consume_show_main_request();
         if show_main {
-            self.set_main_hidden(false);
             self.pending_initial_hide = 0;
             #[cfg(windows)]
             crate::taskbar::cancel_startup_hide();
@@ -717,9 +621,6 @@ impl StockApp {
                         }
                     }
                 }
-                WorkerMsg::Quant(s) => {
-                    self.quant_summary = Some(s);
-                }
                 WorkerMsg::Dark(s) => {
                     self.dark_date = s.date;
                     self.dark_count = s.count;
@@ -791,7 +692,7 @@ fn file_mtime_ms(path: &Path) -> u64 {
 /// 每秒最多一次检查 config.json 的 mtime；文件变化则重新 `config::load()`。
 /// 首帧只记录基线（避免把既有 mtime 当成「刚被外部修改」而误刷一次）。
 /// 返回 true 表示 `*cfg` 已被更新，调用方需重新下发（taskbar::configure 等）。
-/// TODO(M2)：worker 线程 breadth/dark 间隔、quant 周期仍读启动快照，热重载未覆盖。
+/// TODO(M2)：worker 线程 breadth/dark 间隔仍读启动快照，热重载未覆盖。
 fn reload_config_if_changed(cfg: &mut AppConfig) -> bool {
     let now = now_ms();
     if now.saturating_sub(CFG_RELOAD_TICK_MS.load(Ordering::Relaxed)) < 1000 {
@@ -1031,10 +932,7 @@ mod settings_tests {
         assert_eq!(d.cfg.taskbar_quote_enabled, cfg.taskbar_quote_enabled);
         assert_eq!(d.watchlist, wl);
         assert_eq!(d.refresh_text, cfg.refresh_secs.to_string());
-        assert_eq!(d.report_times_text, "11:35,15:05");
         assert!(d.error.is_none());
-        // 草稿是独立副本：改草稿不影响生效配置
-        assert_eq!(cfg.daily_report_times, vec!["11:35", "15:05"]);
     }
 
     #[test]
@@ -1044,7 +942,6 @@ mod settings_tests {
         d.cfg.transparency = 55;
         d.cfg.taskbar_quote_enabled = false; // 默认已开启，这里验证「可以关闭」
         d.refresh_text = "12".to_string();
-        d.report_times_text = "10:00,14:30".to_string();
         d.watchlist.push("sh600519".to_string());
 
         let values = validate_draft(&d).expect("合法草稿应通过校验");
@@ -1053,7 +950,6 @@ mod settings_tests {
         assert_eq!(cfg.font_size, 20);
         assert_eq!(cfg.transparency, 55);
         assert!(!cfg.taskbar_quote_enabled);
-        assert_eq!(cfg.daily_report_times, vec!["10:00", "14:30"]);
         assert_eq!(wl.len(), 3);
         assert_eq!(wl[2], "sh600519");
     }
@@ -1065,17 +961,11 @@ mod settings_tests {
             transparency: 200,
             taskbar_per_page: 99,
             taskbar_carousel_interval: 999,
-            quant_scan_interval: 0,
-            quant_min_push_score: -99,
-            quant_alert_cooldown: 0,
-            quant_alert_score_threshold: 999,
-            report_trigger_window_minutes: 999,
             ..AppConfig::default()
         };
         let d = SettingsDraft {
             cfg: hi,
             refresh_text: "5".to_string(),
-            report_times_text: "11:35,15:05".to_string(),
             ..new_draft(&AppConfig::default(), &sample_watchlist())
         };
         let (cfg, _) = apply_draft(&d, validate_draft(&d).unwrap());
@@ -1083,34 +973,22 @@ mod settings_tests {
         assert_eq!(cfg.transparency, 100);
         assert_eq!(cfg.taskbar_per_page, 20);
         assert_eq!(cfg.taskbar_carousel_interval, 60);
-        assert_eq!(cfg.quant_scan_interval, 30);
-        assert_eq!(cfg.quant_min_push_score, -5);
-        assert_eq!(cfg.quant_alert_cooldown, 1);
-        assert_eq!(cfg.quant_alert_score_threshold, 10);
-        assert_eq!(cfg.report_trigger_window_minutes, 240);
 
         let lo = AppConfig {
             font_size: 0,
             taskbar_per_page: 0,
             taskbar_carousel_interval: 0,
-            quant_min_push_score: 99,
-            quant_alert_score_threshold: -99,
-            report_trigger_window_minutes: 0,
             ..AppConfig::default()
         };
         let d2 = SettingsDraft {
             cfg: lo,
             refresh_text: "1".to_string(),
-            report_times_text: "11:35".to_string(),
             ..new_draft(&AppConfig::default(), &sample_watchlist())
         };
         let (cfg2, _) = apply_draft(&d2, validate_draft(&d2).unwrap());
         assert_eq!(cfg2.font_size, 8);
         assert_eq!(cfg2.taskbar_per_page, 1);
         assert_eq!(cfg2.taskbar_carousel_interval, 1);
-        assert_eq!(cfg2.quant_min_push_score, 5);
-        assert_eq!(cfg2.quant_alert_score_threshold, 0);
-        assert_eq!(cfg2.report_trigger_window_minutes, 1);
         assert_eq!(cfg2.refresh_secs, 1);
     }
 
@@ -1226,28 +1104,6 @@ mod settings_tests {
     // build_watchlist_view / market_badge 已迁入 settings_slint 模板，不再有纯函数可测。
 
     #[test]
-    fn t08_parse_report_times_keeps_valid_and_drops_invalid() {
-        let p = parse_report_times("11:35,9:05,25:00,abc, 15:05 ,,");
-        assert_eq!(p.times, vec!["11:35", "9:05", "15:05"]);
-        assert_eq!(p.rejected, vec!["25:00", "abc"]);
-        assert!(!p.used_fallback);
-    }
-
-    #[test]
-    fn t09_parse_report_times_all_invalid_falls_back_to_defaults() {
-        for text in ["bad,24:00,11:60", "not-a-time", "", "  ,  ,"] {
-            let p = parse_report_times(text);
-            assert_eq!(p.times, vec!["11:35", "15:05"], "{text:?} 应回落默认两项");
-            assert!(p.used_fallback);
-        }
-        assert!(parse_report_times("").rejected.is_empty());
-        assert_eq!(
-            parse_report_times("bad,24:00").rejected,
-            vec!["bad", "24:00"]
-        );
-    }
-
-    #[test]
     fn t10_validate_rejects_bad_refresh_range() {
         let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
         for bad in ["0", "61", "abc", "", "-1", "3.5"] {
@@ -1259,44 +1115,6 @@ mod settings_tests {
         assert_eq!(validate_draft(&d).unwrap().refresh_secs, 1);
         d.refresh_text = "60".to_string();
         assert_eq!(validate_draft(&d).unwrap().refresh_secs, 60);
-    }
-
-    #[test]
-    fn t11_validate_rejects_bad_hhmm_and_keeps_window_open() {
-        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
-        d.report_times_text = "11:35,25:00,abc".to_string();
-        let err = validate_draft(&d).unwrap_err();
-        assert!(err.contains("HH:MM"));
-        assert!(err.contains("25:00"));
-        // 校验失败返回 Err，UI 据此显示红字并保持窗口打开、不落盘
-        d.report_times_text = "11:35,15:05".to_string();
-        assert!(validate_draft(&d).is_ok());
-    }
-
-    #[test]
-    fn t13_credentials_stay_none_after_apply() {
-        // H4：即使有人手改 config.json 注入非空凭据，apply → sanitize 后仍全为 None。
-        let cfg = AppConfig {
-            wecom_webhook: Some("fake-hook-placeholder".to_string()),
-            wecom_corpid: Some("corp-id".to_string()),
-            wecom_corpsecret: Some("secret".to_string()),
-            wecom_agentid: Some("1000002".to_string()),
-            ..AppConfig::default()
-        };
-        let d = SettingsDraft {
-            cfg,
-            refresh_text: "5".to_string(),
-            report_times_text: "11:35,15:05".to_string(),
-            ..new_draft(&AppConfig::default(), &sample_watchlist())
-        };
-        let (out, _) = apply_draft(&d, validate_draft(&d).unwrap());
-        assert_eq!(out.wecom_webhook, None);
-        assert_eq!(out.wecom_corpid, None);
-        assert_eq!(out.wecom_corpsecret, None);
-        assert_eq!(out.wecom_agentid, None);
-        assert!(!serde_json::to_string(&out)
-            .unwrap()
-            .contains("fake-hook-placeholder"));
     }
 
     #[test]
@@ -1316,34 +1134,6 @@ mod settings_tests {
         assert_eq!(resolve_env_usize(Some("abc"), 9, 3), 3);
         assert_eq!(resolve_env_u64(Some("0"), 30, 5), 5);
         assert!(!resolve_env_bool(Some("x"), true, false));
-    }
-
-    #[test]
-    fn t16_apply_preserves_quant_toggles_and_report_times_roundtrip() {
-        let cfg = AppConfig {
-            quant_enabled: true,
-            quant_alert_merge_enabled: false,
-            taskbar_show_dark_flow: true,
-            ..AppConfig::default()
-        };
-        let d = SettingsDraft {
-            cfg,
-            refresh_text: "7".to_string(),
-            report_times_text: "9:05,14:30".to_string(),
-            ..new_draft(&AppConfig::default(), &sample_watchlist())
-        };
-        let (out, wl) = apply_draft(&d, validate_draft(&d).unwrap());
-        assert!(out.quant_enabled);
-        assert!(!out.quant_alert_merge_enabled);
-        assert!(out.taskbar_show_dark_flow);
-        assert_eq!(out.refresh_secs, 7);
-        assert_eq!(out.daily_report_times, vec!["9:05", "14:30"]);
-        assert_eq!(wl, d.watchlist);
-        // 空复盘时刻 → 回落默认两项，且不阻止保存
-        let mut d2 = new_draft(&AppConfig::default(), &sample_watchlist());
-        d2.report_times_text = String::new();
-        let out2 = apply_draft(&d2, validate_draft(&d2).unwrap()).0;
-        assert_eq!(out2.daily_report_times, vec!["11:35", "15:05"]);
     }
 
     #[test]
@@ -1468,72 +1258,4 @@ mod settings_tests {
         assert!(driver.state.last_export_date().is_none());
     }
 
-    #[test]
-    fn t25_quant_scan_default_disabled_has_zero_side_effects() {
-        // P0 第二项第一步：默认 quant_enabled=false → 任何时点 is_due 恒 false。
-        let cfg = AppConfig::default();
-        assert!(!cfg.quant_enabled, "默认必须关闭量化扫描");
-        let driver = QuantScanDriver::new();
-        let base = Instant::now();
-        // 即便时间远超间隔，关闭态也不调度；且不产生 last_scan_at。
-        assert!(!driver.is_due(&cfg, base + Duration::from_secs(10_000)));
-        assert!(driver.last_scan_at.is_none());
-    }
-
-    #[test]
-    fn t27_quant_jobs_never_run_when_disabled() {
-        // P0-2 第二步：作业链已接线，但默认 quant_enabled=false 时 is_due 恒 false，
-        // worker 分支不进入 → 不取数、不算、不发 Quant 消息。
-        let cfg = AppConfig::default();
-        assert!(!cfg.quant_enabled);
-        let driver = QuantScanDriver::new();
-        assert!(!driver.is_due(&cfg, Instant::now() + Duration::from_secs(86_400)));
-        assert!(driver.last_scan_at.is_none());
-    }
-
-    #[test]
-    fn t28_quant_scan_summary_is_pure_and_deterministic() {
-        // 作业链核心是纯函数：同输入同输出，不读时钟、不联网。
-        use std::collections::HashMap;
-        let mut bars: HashMap<String, Vec<easyquotation::KlineBar>> = HashMap::new();
-        let series: Vec<easyquotation::KlineBar> = (0..60)
-            .map(|i| easyquotation::KlineBar {
-                date: format!("bar-{i:04}"),
-                open: 10.0 + i as f64 * 0.05,
-                close: 10.0 + i as f64 * 0.05,
-                high: 10.1 + i as f64 * 0.05,
-                low: 9.9 + i as f64 * 0.05,
-                volume: 1000.0,
-                extra: Vec::new(),
-            })
-            .collect();
-        bars.insert("sh600519".to_string(), series);
-        let names = HashMap::new();
-        let a = quant_jobs::scan_all(&bars, &names, 1000.0, "2026-11-24 14:00:00");
-        let b = quant_jobs::scan_all(&bars, &names, 1000.0, "2026-11-24 14:00:00");
-        assert_eq!(a, b);
-        assert_eq!(a.symbols.len(), 1);
-        assert_eq!(a.symbols[0].bars_len, 60);
-    }
-    #[test]
-    fn t26_quant_scan_interval_throttling() {
-        // 开启态按 quant_scan_interval 节流：首次到期、间隔内不到期、到期后重到期。
-        let cfg = AppConfig {
-            quant_enabled: true,
-            quant_scan_interval: 300,
-            ..Default::default()
-        };
-        let mut driver = QuantScanDriver::new();
-        let t0 = Instant::now();
-        assert!(driver.is_due(&cfg, t0), "首次应到期");
-        driver.mark_scanned(t0);
-        assert!(
-            !driver.is_due(&cfg, t0 + Duration::from_secs(299)),
-            "间隔内不应到期"
-        );
-        assert!(
-            driver.is_due(&cfg, t0 + Duration::from_secs(300)),
-            "满间隔应重新到期"
-        );
-    }
 }

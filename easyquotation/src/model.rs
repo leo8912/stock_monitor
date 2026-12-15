@@ -11,9 +11,6 @@ pub enum Source {
     Sina,
     Tencent,
     TencentHk,
-    Jsl,
-    DayKline,
-    Boc,
 }
 
 impl Source {
@@ -22,9 +19,6 @@ impl Source {
             Self::Sina => "sina",
             Self::Tencent => "tencent",
             Self::TencentHk => "hkquote",
-            Self::Jsl => "jsl",
-            Self::DayKline => "daykline",
-            Self::Boc => "boc",
         }
     }
 }

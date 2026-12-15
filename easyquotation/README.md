@@ -1,7 +1,7 @@
 # easyquotation
 
 `easyquotation-rs` 4-crate workspace 的**数据层 crate**：免登录抓取 A 股（新浪 / 腾讯）、
-港股、集思录、中行、东财暗盘 / 明盘、腾讯日 K 与分钟 K 线等免费行情数据。
+港股、东财暗盘 / 明盘、A 股日 K 与分钟 K 线等行情数据。
 
 > 本 crate **尚未发布到 crates.io，也未上线**；本仓库当前没有 `git remote`。
 > 本文只描述本地源码与本地测试方式，**不表示可通过 crates.io 安装**。
@@ -11,8 +11,8 @@
 - 把 Python 版 `easyquotation` 的取数能力移植到 Rust：字段语义、批量策略、端点行为
   与 Python 版保持一致，便于逐项对拍替换。
 - 统一数据模型（`Quote` / `SinaQuote` / `TencentQuote` / `HkQuote` / `KlineBar`），
-  对外暴露 `use_source()` 统一入口与 `Quotation` trait（对应 Python 版
-  `easyquotation.use("sina")`）。
+  对外以 `Sina` / `Tencent` / `HkStockClient` / `Eastmoney` / `KlineClient`
+  等客户端为入口。
 - 不负责业务计算与持久化：那部分在 `stock-core`；Python 绑定在 `pyeasyquotation`；
   GUI / CLI 在 `stock-app`。
 
@@ -20,16 +20,15 @@
 
 | 入口 | 说明 |
 |---|---|
-| `use_source` / `SourceKind` / `Quotation` | 统一数据源入口与 trait（`real` / `market_snapshot` 等） |
 | `Sina` / `Tencent` / `HkStockClient` | 三个原味行情客户端（含新浪五档、腾讯中文键、港股驼峰键） |
-| `Jsl` / `Boc` / `DayKline` / `KlineClient` / `Adjust` / `Period` | 集思录、中行、日 K、通用 K 线 |
+| `KlineClient` / `Adjust` / `Period` | 通用 A 股 K 线 |
 | `Eastmoney` / `DarkTradeRecord` / `MarketQuote` | 东财暗盘资金与全市场明盘 |
 | `model::{Quote, SinaQuote, TencentQuote, HkQuote, KlineBar, Source}` | 统一 / 原味数据模型 |
-| `helpers::{load_stock_codes, fetch_stock_codes_remote, get_stock_type}` | 股票代码表与代码类型判定 |
+| `helpers::{load_stock_codes, get_stock_type}` | 股票代码表与代码类型判定 |
 | `http::{Http, CharsetHint}` / `error::{Error, Result}` | HTTP 与统一错误类型 |
 
-公开的 `pub mod`：`base`、`boc`、`daykline`、`eastmoney`、`error`、`helpers`、
-`hkquote`、`http`、`jsl`、`kline`、`model`、`quotation`、`sina`、`tencent`。
+公开的 `pub mod`：`base`、`eastmoney`、`error`、`helpers`、`hkquote`、`http`、
+`kline`、`model`、`sina`、`tencent`。
 
 ## 与 Python 真源 `D:\code\stock` 的关系
 

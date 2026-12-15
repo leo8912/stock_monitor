@@ -151,7 +151,7 @@ def main():
             f"两边键一致（py={sorted(py_hk)} rs={sorted(rs_hk)}）",
         )
 
-    print("\n=== 签名与扩展能力 ===")
+    print("\n=== 签名与兼容能力 ===")
     engine = rs_eq.use("sina")
     # stock_monitor 的 fetcher.py / market_data_adapter.py 直接读 .stock_list，
     # 缺失会导致切换后 AttributeError。两份 stock_codes.conf 是逐字节副本，
@@ -177,30 +177,11 @@ def main():
         )
     try:
         # 注意：不能用 "jsl" / "boc" / "daykline" / "timekline" 来测未知源，
-        # Python 版 use() 其实支持它们（桥目前不支持，见 docs/pyo3-bridge.md 第 8 节）。
+        # Python 版 use() 其实支持它们；Rust 层旧源已移除（见 docs/pyo3-bridge.md 第 8 节）。
         rs_eq.use("nonexistent_source")
         check(False, "未知源应抛异常")
     except NotImplementedError:
         check(True, "未知源抛 NotImplementedError（与 Python 版一致）")
-
-    # 扩展能力（Python 版没有）
-    print("\n=== 扩展能力 ===")
-    k = network_call(
-        rs_eq.kline_a_share, ["600000"], period="day", adjust="qfq", count=5
-    )
-    if k is not None:
-        # 腾讯会多带一根当天（未收盘）的 K 线，因此是 count 或 count+1 根
-        n_bars = len(k.get("600000", []))
-        check("600000" in k and 5 <= n_bars <= 6, f"A股日K线 {n_bars} 根（请求 5 根）")
-        print(f"  最新一根: {k['600000'][-1]}")
-    m = network_call(rs_eq.kline_minute, ["600000"], scale=5, datalen=3)
-    if m is not None:
-        check(len(m.get("600000", [])) == 3, "A股5分钟K线 3 根")
-    idx = network_call(rs_eq.dark_trade_index, "20261028")
-    if idx is not None:
-        check(len(idx) > 1000, f"暗盘索引 {len(idx)} 条")
-    codes = rs_eq.stock_codes()   # 离线内置表：本地 API，绝不跳过
-    check(len(codes) > 5000, f"内置代码表 {len(codes)} 只")
 
     print()
     print(f"兼容性验证：通过 {len(PASSES)} 项 / 跳过 {len(SKIPS)} 项 / 失败 {len(FAILURES)} 项")

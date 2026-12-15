@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use easyquotation::{Quote, Sina, SourceKind};
+use easyquotation::{Quote, Sina, Tencent};
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -47,11 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect()
         }
         "tencent" | "qq" => {
-            let qt = easyquotation::use_source("tencent")?;
-            let tencent = match qt {
-                easyquotation::Quotation::Tencent(t) => t,
-                _ => unreachable!(),
-            };
+            let tencent = Tencent::build(&code_refs)?;
             tencent
                 .real(&code_refs, false)
                 .await?
@@ -68,8 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect()
         }
         other => {
-            let kinds = [SourceKind::Sina, SourceKind::Tencent, SourceKind::HkQuote];
-            eprintln!("未知 source: {other}；支持 sina / tencent / hkquote（详细源见 {kinds:?}）");
+            eprintln!("未知 source: {other}；支持 sina / tencent / hkquote");
             std::process::exit(2);
         }
     };

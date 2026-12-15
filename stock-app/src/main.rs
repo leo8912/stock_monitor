@@ -6,9 +6,6 @@
 //! cargo run -p stock-app -- --once                # 只取一次数据，命令行打印后退出
 //! cargo run -p stock-app -- --stats               # 打印暗盘 3/5 日统计（无界面）
 //! cargo run -p stock-app -- --codes 600519,hk00700
-//! cargo run -p stock-app -- --export-stats        # 产物 B：暗盘统计 xlsx（3 Sheet 无样式）
-//! cargo run -p stock-app -- --export-csv          # 产物 C：暗盘全市场 CSV（utf-8-sig）
-//! cargo run -p stock-app -- --export-history      # 产物 A：日线 + MA 最小可用集 xlsx
 //! cargo run -p stock-app -- --push-dry-run        # 只打印消息 / 通道 / payload（本轮不实发）
 //! cargo run -p stock-app -- --trigger-export      # 手动触发全部任务（不置位、不启线程）
 //! ```
@@ -26,7 +23,6 @@ mod export_jobs;
 mod main_window_slint;
 mod model;
 mod quant_jobs;
-mod render;
 mod settings_logic;
 mod settings_slint;
 mod wave_slint;
@@ -53,27 +49,18 @@ const HELP_TEXT: &str = "\
   (无)                 打开 GUI 主窗口
   --once               取一次行情并打印后退出
   --stats              打印暗盘 3/5 日统计
-  --export-stats       产物 B：dark_trade_stats_YYYYMMDD.xlsx（3 Sheet，无样式）
-  --export-csv         产物 C：dark_trade_YYYYMMDD.csv（utf-8-sig）
-  --export-history     产物 A：stock_export_YYYYMMDD.xlsx（15 列 + 概览 7 列 + 合并明细）
   --push-dry-run       只打印推送消息 / 通道 / payload 预览
   --push               保留参数名，等价 --push-dry-run
   --trigger-export     手动触发全部导出任务（不置位、不启动后台线程）
-  --quant-scan         阶段 4：固定日线扫描，打印信号序列（确定性 JSON）
-  --quant-dry-run      阶段 4：量化闭环 dry-run（防抖 + 合并 + payload 预览）
-  --quant-parity-emit  阶段 4：重新发射 parity 的 Rust 产物
-  --quant-log          阶段 4：显式触发 quant_alerts_log 内存库回读验证（默认关闭）
   --settings-ui        打开 Slint 设置窗（独立进程；修改自动保存、立即生效）
   --help / -h          显示本帮助
 
 选项：
   --codes 600519,hk00700   自选股代码（逗号分隔）
-  --days N                 产物 C 历史交易日数（默认 5）
+  --days N                 导出历史交易日数（默认 5）
   --output DIR             覆盖导出目录（默认 AppConfig.export_dir / analysis_reports）
 
 重要：本轮推送为 dry-run，**本轮不实发**；不发起任何 HTTP 请求、不读取或落盘任何凭据。
-阶段 4 量化闭环同样**零外发**：零 HTTP、零凭据、不启后台线程、不写 Python 侧生产库；
-闭环终点是确定性文本 / JSON，`--quant-log` 默认关闭、仅显式触发且只写 Rust 侧内存库。
 ";
 
 /// CLI 动作（阶段 3 / S3-06）。
@@ -82,17 +69,9 @@ pub enum CliAction {
     Gui,
     Once,
     Stats,
-    ExportStats,
-    ExportCsv,
-    ExportHistory,
     PushDryRun,
     TriggerExport,
     Help,
-    // ── 阶段 4 追加 4 变体（既有 9 变体顺序一行不改，S4-07）──
-    QuantScan,
-    QuantDryRun,
-    QuantParityEmit,
-    QuantLog,
     // ── 方案B M1：独立 Slint 设置窗进程（docs/SLINT_MIGRATION_PLAN.md §3b）──
     SettingsUi,
 }
@@ -134,20 +113,12 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
             }
             "--once" => out.action = CliAction::Once,
             "--stats" => out.action = CliAction::Stats,
-            "--export-stats" => out.action = CliAction::ExportStats,
-            "--export-csv" => out.action = CliAction::ExportCsv,
-            "--export-history" => out.action = CliAction::ExportHistory,
             "--push-dry-run" => out.action = CliAction::PushDryRun,
             "--push" => {
                 out.action = CliAction::PushDryRun;
                 out.push = true;
             }
             "--trigger-export" => out.action = CliAction::TriggerExport,
-            // ── 阶段 4 追加 4 分支（既有分支一行不改）──
-            "--quant-scan" => out.action = CliAction::QuantScan,
-            "--quant-dry-run" => out.action = CliAction::QuantDryRun,
-            "--quant-parity-emit" => out.action = CliAction::QuantParityEmit,
-            "--quant-log" => out.action = CliAction::QuantLog,
             "--settings-ui" => out.action = CliAction::SettingsUi,
             "--codes" => {
                 if let Some(raw) = args.get(i + 1) {
@@ -405,9 +376,9 @@ mod win_console {
 
     /// 释放系统分配给本进程的控制台窗口，并把 stdout/stderr 指向 `NUL`。
     ///
-    /// 不用 `#![windows_subsystem = "windows"]`：那会让 `--help` / `--quant-*`
-    /// 等 CLI 动作的 stdout 从控制台与管道中消失，破坏既有 dry-run / parity
-    /// 验收链路。本函数只在 `CliAction::Gui` 分支调用，CLI 行为逐字不变。
+    /// 不用 `#![windows_subsystem = "windows"]`：那会让 `--help` 等 CLI 动作
+    /// 的 stdout 从控制台与管道中消失，破坏既有 dry-run 链路。本函数只在
+    /// `CliAction::Gui` 分支调用，CLI 行为逐字不变。
     ///
     /// 必须重定向到 NUL：FreeConsole 后 std handles 失效，而 Rust 的
     /// `println!` / `eprintln!` 在写失败时会 panic（GUI 侧有若干日志输出），
@@ -566,7 +537,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = parse_cli(&args);
 
     // 实机修复：GUI 模式立即释放系统分配的控制台窗口，避免「命令行界面
-    // 一直在后台」。CLI 动作（--help / --quant-* / 导出）保留控制台，零回退。
+    // 一直在后台」。CLI 动作（--help / --once / --stats / 导出）保留控制台，零回退。
     #[cfg(windows)]
     if should_detach_console(cli.action) {
         win_console::detach();
@@ -602,16 +573,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 run_once(&codes)
             }
         }
-        CliAction::ExportStats => run_export_stats(&cli),
-        CliAction::ExportCsv => run_export_csv(&cli),
-        CliAction::ExportHistory => run_export_history(&cli),
         CliAction::PushDryRun => run_push_dry_run(&cli),
         CliAction::TriggerExport => run_trigger_export(&cli),
-        // ── 阶段 4 追加 4 分派（既有分支一行不改）──
-        CliAction::QuantScan => run_quant_scan(&cli),
-        CliAction::QuantDryRun => run_quant_dry_run(&cli),
-        CliAction::QuantParityEmit => run_quant_parity_emit(&cli),
-        CliAction::QuantLog => run_quant_log(&cli),
         // 方案B M1：独立 Slint 设置窗进程，阻塞到窗口关闭；不进单实例 Guard。
         CliAction::SettingsUi => {
             // 设置窗防重复：命名互斥已被占用时只激活原窗口，不再开第二个。
@@ -793,48 +756,16 @@ fn run_stats(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 产物 B：暗盘统计 xlsx（3 Sheet、无样式）。
-fn run_export_stats(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let Some(stats) = fetch_stats(cli) else {
-        println!("暗盘数据暂不可用，跳过产物 B 导出");
-        return Ok(());
-    };
-    match export_jobs::write_stats_file(&resolve_dir(cli), &stats)? {
-        Some(path) => println!("产物 B 已写出：{path}"),
-        None => println!("无符合条件的自选股（3日净流入>0且5日流入天数>3），跳过产物 B 导出"),
-    }
-    Ok(())
-}
-
-/// 产物 C：暗盘全市场 CSV（utf-8-sig）。
-fn run_export_csv(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    match export_jobs::write_csv_file(&resolve_dir(cli), cli.days)? {
-        Some(path) => println!("产物 C 已写出：{path}（utf-8-sig）"),
-        None => println!("暗盘数据暂不可用 / 无可用交易日，跳过产物 C 导出"),
-    }
-    Ok(())
-}
-
-/// 产物 A：日线 + MA 最小可用集 xlsx。
-fn run_export_history(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    match export_jobs::write_history_file(&resolve_dir(cli), &resolve_codes(cli))? {
-        Some(path) => println!("产物 A 已写出：{path}"),
-        None => println!("无自选股 / 日线数据暂不可用，跳过产物 A 导出"),
-    }
-    Ok(())
-}
-
 /// Q-F：只打印消息 / 通道 / payload 预览，**绝不发起任何 HTTP 请求**。
 fn run_push_dry_run(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     let message = match fetch_stats(cli) {
         Some(ref stats) => stock_core::format_dark_stats_message(stats),
         None => "（暗盘数据暂不可用，仅演示 dry-run 通道与 payload 构造）".to_string(),
     };
-    let cfg = config::load();
-    // H4：本轮不读取任何凭据值，has_* 恒 false
+    // 推送配置已整体移除；这里只用无配置构造做 payload 预览，has_* 恒 false。
     let push_cfg = stock_core::PushConfig {
-        push_enabled: cfg.push_enabled,
-        push_mode: cfg.push_mode.clone(),
+        push_enabled: false,
+        push_mode: None,
         has_app_credentials: false,
         has_webhook: false,
     };
@@ -922,10 +853,9 @@ fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
         .as_ref()
         .map(stock_core::format_dark_stats_message)
         .unwrap_or_default();
-    let cfg = config::load();
     let push_cfg = stock_core::PushConfig {
-        push_enabled: cfg.push_enabled,
-        push_mode: cfg.push_mode.clone(),
+        push_enabled: false,
+        push_mode: None,
         has_app_credentials: false,
         has_webhook: false,
     };
@@ -958,201 +888,6 @@ fn run_trigger_export(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
     println!(
         "当日防重标记：{}（手动触发不置位）",
         if marked { "已置位" } else { "未置位" }
-    );
-    Ok(())
-}
-
-// ── 阶段 4：4 个 CLI 动作分派（S4-07 / T04；全零外发、全部输入注入）──────────
-
-/// 真源 fixture 路径（Q-A：`pos_desc` 固定串只在真源侧定义一次，Rust 侧读同一份）。
-fn stage4_fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("out")
-        .join("stage4_golden")
-        .join("fixture.json")
-}
-
-/// Q-A：`desc` 为**注入输入**，Rust 侧透传不加工；优先读 golden 脚本写出的同一串。
-/// fixture 缺失时回退到普通占位串（**非 emoji 基准**，保证 CLI 独立可跑、输出确定）。
-fn quant_pos_desc() -> String {
-    const FALLBACK: &str = "布林位置(注入占位，非基准)";
-    let Ok(text) = std::fs::read_to_string(stage4_fixture_path()) else {
-        return FALLBACK.to_string();
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return FALLBACK.to_string();
-    };
-    value
-        .get("pos_desc")
-        .and_then(|v| v.as_str())
-        .unwrap_or(FALLBACK)
-        .to_string()
-}
-
-/// 固定日线 fixture：60 根平台 11.0 + 两个唯一极值点（与 gen 脚本对称，无 np.random）。
-fn fixed_quant_bars() -> (Vec<easyquotation::KlineBar>, Vec<f64>) {
-    let n = 60usize;
-    let mut closes = vec![11.0f64; n];
-    let mut hist = vec![0.0f64; n];
-    closes[25] = 10.0;
-    hist[25] = -0.5;
-    closes[55] = 9.5;
-    hist[55] = -0.3;
-    let bars = closes
-        .iter()
-        .enumerate()
-        .map(|(i, &c)| easyquotation::KlineBar {
-            date: format!("bar-{i:04}"),
-            open: c,
-            close: c,
-            high: c + 0.1,
-            low: c - 0.1,
-            volume: 1000.0,
-            extra: Vec::new(),
-        })
-        .collect();
-    (bars, hist)
-}
-
-fn quant_debounce_config() -> stock_core::DebounceConfig {
-    stock_core::DebounceConfig {
-        cooldown_seconds: stock_core::DEFAULT_COOLDOWN_SECONDS,
-        score_threshold: stock_core::DEFAULT_SCORE_THRESHOLD,
-        min_push_score: stock_core::DEFAULT_MIN_PUSH_SCORE,
-    }
-}
-
-fn quant_report_config() -> stock_core::ReportConfig {
-    stock_core::ReportConfig {
-        report_times: stock_core::DEFAULT_DAILY_REPORT_TIMES
-            .iter()
-            .map(|s| (*s).to_string())
-            .collect(),
-        window_minutes: stock_core::DEFAULT_REPORT_WINDOW_MINUTES,
-    }
-}
-
-fn quant_pipeline_input() -> stock_core::PipelineInput {
-    let (bars, hist) = fixed_quant_bars();
-    let closes: Vec<f64> = bars.iter().map(|b| b.close).collect();
-    let volumes: Vec<f64> = bars.iter().map(|b| b.volume).collect();
-    let audit = stock_core::AuditInfo {
-        label: "🟢 优质 ROE稳定".to_string(),
-        reasons: Vec::new(),
-        score_offset: 0.0,
-    };
-    let merge_items = vec![
-        stock_core::MergeSignalItem {
-            sig_name: stock_core::SIGNAL_MACD_BOTTOM.to_string(),
-            score: 3,
-            is_confluence: false,
-            is_priority: false,
-            p_info: stock_core::QuantPriceInfo {
-                price: 1800.5,
-                pct: 1.2,
-            },
-            audit: audit.clone(),
-        },
-        stock_core::MergeSignalItem {
-            sig_name: stock_core::SIGNAL_OBV_ACCUM.to_string(),
-            score: 2,
-            is_confluence: false,
-            is_priority: false,
-            p_info: stock_core::QuantPriceInfo {
-                price: 1800.5,
-                pct: 1.2,
-            },
-            audit,
-        },
-    ];
-    stock_core::PipelineInput {
-        symbol: "sh600519".to_string(),
-        stock_name: "贵州茅台".to_string(),
-        closes,
-        volumes,
-        macd_hist: hist,
-        pos_desc: quant_pos_desc(),
-        now_epoch: 1000.0,
-        now_cn: "2026-11-06 11:35:00".to_string(),
-        prior_states: Vec::new(),
-        cache_data: serde_json::json!({}),
-        merge_items,
-        history_list: None,
-        last_report_marker: None,
-    }
-}
-
-/// `--quant-scan`：固定日线扫描，打印信号序列（确定性 JSON，零联网）。
-fn run_quant_scan(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let (bars, hist) = fixed_quant_bars();
-    let scan = stock_core::scan_daily_snapshot("sh600519", &bars, &hist, &quant_pos_desc());
-    println!("=== 阶段 4 固定日线扫描（零联网 / 确定性 JSON）===");
-    println!("{}", serde_json::to_string_pretty(&scan)?);
-    Ok(())
-}
-
-/// `--quant-dry-run`：防抖 + 合并 + payload 预览，闭环终点为确定性 JSON。
-/// 零 HTTP / 零凭据 / 不启后台线程 / 不写 Python 侧生产库。
-fn run_quant_dry_run(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let output = stock_core::run_quant_pipeline(
-        &quant_pipeline_input(),
-        &quant_debounce_config(),
-        &quant_report_config(),
-        stock_core::SIGNAL_CACHE_EXPIRY_SECONDS,
-    );
-    println!("=== 阶段 4 量化闭环 dry-run（零外发）===");
-    println!("{}", serde_json::to_string_pretty(&output)?);
-    println!(
-        "emitted={}（未发起任何 HTTP 请求、未读取任何凭据、未启动后台线程）",
-        output.dry_run.emitted
-    );
-    Ok(())
-}
-
-/// `--quant-parity-emit`：供 parity 脚本重新发射 Rust 产物（只写 Rust 侧 out/）。
-fn run_quant_parity_emit(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."))
-        .join("out")
-        .join("stage4_rust");
-    let path = stock_core::emit_parity_artifact(&out_dir)?;
-    println!("阶段 4 parity Rust 产物已发射：{}", path.display());
-    Ok(())
-}
-
-/// `--quant-log`：Q-C **默认关闭**，仅本动作显式触发；只写 Rust 侧内存库，
-/// 回读 9 字段 / 2 索引 / 可回读，不写 Python 侧生产库、不与真源对拍数值。
-fn run_quant_log(_cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
-    let store = stock_core::StockStore::open_in_memory()?;
-    let before = stock_core::quant_alerts_log_integrity(store.connection())?;
-    let record = stock_core::QuantAlertRecord {
-        symbol: "sh600519".to_string(),
-        name: Some("贵州茅台".to_string()),
-        signal_type: stock_core::SIGNAL_MACD_BOTTOM.to_string(),
-        timeframe: stock_core::DAILY_TF.to_string(),
-        status: "dry-run".to_string(),
-        price: Some(1800.5),
-        win_rate: Some(0.62),
-    };
-    let id = stock_core::insert_quant_alert(store.connection(), &record)?;
-    let after = stock_core::quant_alerts_log_integrity(store.connection())?;
-    println!("=== 阶段 4 quant_alerts_log 落库（仅 --quant-log / 内存库）===");
-    println!(
-        "{}",
-        serde_json::to_string_pretty(&serde_json::json!({
-            "table": stock_core::QUANT_ALERTS_LOG_TABLE,
-            "inserted_id": id,
-            "column_count": after.column_count,
-            "column_names": after.column_names,
-            "index_names": after.index_names,
-            "row_count_before": before.row_count,
-            "row_count_after": after.row_count,
-            "default_disabled": true,
-            "parity_baseline": "新增能力，无可对拍基准（F2 真源空表）"
-        }))?
     );
     Ok(())
 }
@@ -1198,16 +933,9 @@ mod tests {
         for a in [
             CliAction::Once,
             CliAction::Stats,
-            CliAction::ExportStats,
-            CliAction::ExportCsv,
-            CliAction::ExportHistory,
             CliAction::PushDryRun,
             CliAction::TriggerExport,
             CliAction::Help,
-            CliAction::QuantScan,
-            CliAction::QuantDryRun,
-            CliAction::QuantParityEmit,
-            CliAction::QuantLog,
         ] {
             assert!(!should_detach_console(a), "{a:?} 必须保留控制台输出");
         }
@@ -1228,9 +956,6 @@ mod tests {
         for (flag, expected) in [
             ("--once", CliAction::Once),
             ("--stats", CliAction::Stats),
-            ("--export-stats", CliAction::ExportStats),
-            ("--export-csv", CliAction::ExportCsv),
-            ("--export-history", CliAction::ExportHistory),
             ("--push-dry-run", CliAction::PushDryRun),
             ("--trigger-export", CliAction::TriggerExport),
             ("--help", CliAction::Help),
@@ -1273,7 +998,7 @@ mod tests {
     #[test]
     fn parse_cli_codes_days_output() {
         let cli = parse_cli(&[
-            a("--export-csv"),
+            a("--trigger-export"),
             a("--codes"),
             a("600519,hk700,sh000001"),
             a("--days"),
@@ -1281,7 +1006,7 @@ mod tests {
             a("--output"),
             a(" out/reports "),
         ]);
-        assert_eq!(cli.action, CliAction::ExportCsv);
+        assert_eq!(cli.action, CliAction::TriggerExport);
         assert_eq!(
             cli.codes,
             Some(vec![
@@ -1312,55 +1037,4 @@ mod tests {
         assert_eq!(cli3.action, CliAction::Stats);
     }
 
-    // ── 阶段 4 新增 parse_cli 单测（S4-07，4 个；既有 6 个不回退）──
-
-    #[test]
-    fn parse_cli_quant_scan() {
-        let cli = parse_cli(&[a("--quant-scan")]);
-        assert_eq!(cli.action, CliAction::QuantScan);
-        assert_eq!(cli.days, 5);
-        assert!(!cli.push);
-    }
-
-    #[test]
-    fn parse_cli_quant_dry_run() {
-        let cli = parse_cli(&[a("--quant-dry-run")]);
-        assert_eq!(cli.action, CliAction::QuantDryRun);
-        assert!(HELP_TEXT.contains("零外发"));
-        assert!(HELP_TEXT.contains("本轮不实发"));
-        assert!(HELP_TEXT.contains("--quant-dry-run"));
-    }
-
-    #[test]
-    fn parse_cli_quant_parity_emit() {
-        let cli = parse_cli(&[a("--quant-parity-emit")]);
-        assert_eq!(cli.action, CliAction::QuantParityEmit);
-    }
-
-    #[test]
-    fn parse_cli_quant_log() {
-        let cli = parse_cli(&[a("--quant-log")]);
-        assert_eq!(cli.action, CliAction::QuantLog);
-        // 既有 9 个 CliAction 变体顺序零改动、逐项 flag 映射不回退
-        for (flag, expected) in [
-            ("--once", CliAction::Once),
-            ("--stats", CliAction::Stats),
-            ("--export-stats", CliAction::ExportStats),
-            ("--export-csv", CliAction::ExportCsv),
-            ("--export-history", CliAction::ExportHistory),
-            ("--push-dry-run", CliAction::PushDryRun),
-            ("--trigger-export", CliAction::TriggerExport),
-            ("--help", CliAction::Help),
-            ("-h", CliAction::Help),
-        ] {
-            assert_eq!(
-                parse_cli(&[a(flag)]).action,
-                expected,
-                "既有动作 {flag} 不应回退"
-            );
-        }
-        // 新动作之间「最后一个生效」
-        let last = parse_cli(&[a("--quant-scan"), a("--quant-log")]);
-        assert_eq!(last.action, CliAction::QuantLog);
-    }
 }

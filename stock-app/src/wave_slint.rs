@@ -2,9 +2,9 @@
 //!
 //! - 数据：腾讯日线 qfq 350 根 / 新浪 60 分钟线（同真源 category/offset）
 //! - 分析：stock_core::wave + wave_report 纯函数（阶段5已对拍），本层只搬运
-//! - 图表：Slint Path 画收盘折线 + ZigZag 摆动点连线 + 浪号标注 + fib 水平位
+//! - 图表：Slint Path 画收盘折线 + ZigZag 摆动点连线 + 浪号标注
 //!   （真源为 mplfinance K 线蜡烛；Rust 侧无 matplotlib，按 UI_STYLE_SPEC v3
-//!   用矢量折线呈现同一数据规格 build_chart_spec，红涨绿跌只给数字/线）
+//!   用矢量折线呈现同一数据规格 build_chart_spec，红涨绿跌只给数字）
 //! - 后台取数不阻塞 UI：独立线程 + tokio current_thread runtime，代数防交叉
 
 use std::rc::Rc;
@@ -39,12 +39,6 @@ slint::slint! {
         peak: bool,
     }
 
-    export struct FibLine {
-        y: float,
-        label: string,
-        line-color: color,
-    }
-
     export global WaveBridge {
         callback reload();
         callback close-window();
@@ -61,7 +55,6 @@ slint::slint! {
 
         in property <string> header-text: "";
         in-out property <bool> subwave-checked: false;
-        in-out property <bool> fib-checked: false;
         // 0=日线 1=60分钟线
         in-out property <int> period-index: 0;
         in property <bool> loading: true;
@@ -72,7 +65,6 @@ slint::slint! {
         in property <string> candle-path: "";
         in property <[SwingSeg]> swing-segs;
         in property <[WaveLabel]> wave-labels;
-        in property <[FibLine]> fib-lines;
         in property <float> chart-w: 1060px / 1px;
         in property <float> chart-h: 380px / 1px;
         in property <string> info-text: "";
@@ -115,19 +107,6 @@ slint::slint! {
                     }
                     Text { text: "显示子浪"; color: #ffffff; font-size: 12px; vertical-alignment: center; }
                 }
-                HorizontalLayout {
-                    spacing: 4px;
-                    Rectangle {
-                        width: 14px; height: 14px;
-                        y: (parent.height - self.height) / 2;
-                        border-radius: 3px;
-                        border-width: 1px;
-                        border-color: #666666;
-                        background: root.fib-checked ? #4cc2ff : #222222;
-                        TouchArea { clicked => { root.fib-checked = !root.fib-checked; WaveBridge.reload(); } }
-                    }
-                    Text { text: "显示斐波那契"; color: #ffffff; font-size: 12px; vertical-alignment: center; }
-                }
                 Text { text: "周期:"; color: #cccccc; font-size: 12px; vertical-alignment: center; }
                 Rectangle {
                     width: 96px; height: 26px;
@@ -159,25 +138,6 @@ slint::slint! {
                 border-width: 1px;
                 border-color: #333333;
                 clip: true;
-
-                // fib 水平位（勾选时显示）
-                for fl in root.fib-lines: Rectangle {
-                    visible: root.fib-checked;
-                    x: 0;
-                    y: fl.y * 1px;
-                    width: parent.width;
-                    height: 1px;
-                    background: fl.line-color;
-                    opacity: 0.55;
-                }
-                for fl in root.fib-lines: Text {
-                    visible: root.fib-checked;
-                    x: parent.width - self.width - 6px;
-                    y: fl.y * 1px - self.height;
-                    text: fl.label;
-                    color: fl.line-color;
-                    font-size: 10px;
-                }
 
                 // 收盘折线（Path 一次成形）
                 Path {
@@ -501,15 +461,9 @@ fn apply_payload(ui: &WaveWindowUi, session: &WaveSession, p: &WavePayload) {
     let n = spec.plot_len.max(1);
     let win_bars = &p.bars[spec.start_idx..];
 
-    // 价格范围：窗口内 high/low ∪ fib 位（勾选 fib 时纳入，避免线出界）
+    // 价格范围：窗口内 high/low
     let mut lo = win_bars.iter().map(|b| b.low).fold(f64::INFINITY, f64::min);
     let mut hi = win_bars.iter().map(|b| b.high).fold(f64::NEG_INFINITY, f64::max);
-    for (k, v) in &res.fib_levels {
-        if k != "start" && k != "end" && *v > 0.0 {
-            lo = lo.min(*v);
-            hi = hi.max(*v);
-        }
-    }
     if !lo.is_finite() || !hi.is_finite() || hi <= lo {
         lo = 0.0;
         hi = 1.0;
@@ -569,18 +523,6 @@ fn apply_payload(ui: &WaveWindowUi, session: &WaveSession, p: &WavePayload) {
     }).collect();
     ui.set_wave_labels(ModelRc::from(Rc::new(VecModel::from(labels))));
 
-    // fib 水平位（颜色表逐字对齐真源）
-    let fib_colors = wave_report::fib_color_table();
-    let fibs: Vec<FibLine> = res.fib_levels.iter()
-        .filter(|(k, v)| k.as_str() != "start" && k.as_str() != "end" && **v > 0.0)
-        .map(|(k, v)| FibLine {
-            y: y_of(*v),
-            label: SharedString::from(format!("{k} {:.2}", v)),
-            line_color: fib_colors.get(k)
-                .map(|c| hex_color(c))
-                .unwrap_or_else(|| slint::Color::from_argb_u8(255, 136, 136, 136)),
-        }).collect();
-    ui.set_fib_lines(ModelRc::from(Rc::new(VecModel::from(fibs))));
     ui.set_info_text(SharedString::from(spec.info_text));
 
     // ── 卡片文案（wave_report 纯函数）──
@@ -630,21 +572,6 @@ fn apply_payload(ui: &WaveWindowUi, session: &WaveSession, p: &WavePayload) {
     let _ = session; // symbol 已用于取数
 }
 
-/// `#rrggbb` → slint::Color（与 main_window_slint::hex_color 同式）。
-fn hex_color(hex: &str) -> slint::Color {
-    let h = hex.trim_start_matches('#');
-    if h.len() == 6 {
-        if let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&h[0..2], 16),
-            u8::from_str_radix(&h[2..4], 16),
-            u8::from_str_radix(&h[4..6], 16),
-        ) {
-            return slint::Color::from_argb_u8(255, r, g, b);
-        }
-    }
-    slint::Color::from_argb_u8(255, 200, 200, 200)
-}
-
 /// WaveBar 没有 open 字段：涨跌方向用 close 与前一根 close 比较（首根视为涨）。
 trait OpenOrClose {
     fn open_or_close(&self) -> f64;
@@ -670,14 +597,5 @@ mod tests {
         assert_eq!(bars[0].low, 8.5);
         assert_eq!(bars[0].close, 10.0);
         assert_eq!(bars[0].datetime, "2026-01-02");
-    }
-
-    #[test]
-    fn hex_color_parses_and_falls_back() {
-        let c = hex_color("#ff4a4a");
-        assert_eq!(c.red(), 255);
-        assert_eq!(c.green(), 74);
-        let f = hex_color("bad");
-        assert_eq!(f.red(), 200);
     }
 }

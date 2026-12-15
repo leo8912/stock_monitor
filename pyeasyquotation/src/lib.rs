@@ -6,7 +6,7 @@
 //! 就能跑在 Rust 数据层上。因此这里刻意做了两件事：
 //!
 //! 1. **函数/方法签名一致**：`use(source)`、`.stocks(codes, prefix=False)`、
-//!    `.real(...)`、`.market_snapshot(prefix=False)`、`.all` / `.all_market`
+//!    `.real(...)`、`.market_snapshot(prefix=False)`、`.all`
 //! 2. **返回字典的键名、单位、类型逐一对齐** Python 版
 //!    （包括腾讯源的中文键 `涨跌(%)`、港股的 `lotSize`/`lastPrice` 等，
 //!    以及腾讯 `datetime` 返回 `datetime` 对象而非字符串）
@@ -25,19 +25,14 @@
 //! hk = easyquotation.use("hkquote").stocks(["00700"], prefix=False)
 //! ```
 //!
-//! 另外暴露 easyquotation-rs 的扩展能力（Python 版没有的）：
-//! `dark_trade_index()`、`market_quotes()`、`kline_a_share()`、`kline_minute()`。
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use easyquotation::{
-    Adjust, Eastmoney, HkQuote, HkStockClient, KlineBar, KlineClient, Period, Sina, SinaQuote,
-    Tencent, TencentQuote,
-};
-use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError, PyValueError};
+use easyquotation::{HkQuote, HkStockClient, Sina, SinaQuote, Tencent, TencentQuote};
+use pyo3::exceptions::{PyNotImplementedError, PyRuntimeError, PyTypeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use tokio::runtime::Runtime;
 
 /// 共享异步运行时（Python 侧是同步调用，内部 block_on）
@@ -87,7 +82,6 @@ enum Inner {
 /// 行情客户端（对应 Python 版 `easyquotation.use(...)` 的返回值）
 #[pyclass(module = "pyeasyquotation", name = "Quotation")]
 struct Quotation {
-    kind: &'static str,
     inner: Inner,
 }
 
@@ -161,12 +155,6 @@ impl Quotation {
         self.market_snapshot(py, false)
     }
 
-    /// 带市场前缀的全市场快照（Python 版 `.all_market`）
-    #[getter]
-    fn all_market(&self, py: Python<'_>) -> PyResult<Py<PyDict>> {
-        self.market_snapshot(py, true)
-    }
-
     /// 内置 A 股代码分批表（对应 Python 版 `BaseQuotation.stock_list` 实例属性）。
     ///
     /// `stock_monitor` 有两处直接读它：
@@ -199,15 +187,6 @@ impl Quotation {
         easyquotation::base::gen_request_batches(&prefixed, max_num)
     }
 
-    /// 数据源名（便于排查）
-    #[getter]
-    fn source(&self) -> &'static str {
-        self.kind
-    }
-
-    fn __repr__(&self) -> String {
-        format!("<pyeasyquotation.Quotation source={}>", self.kind)
-    }
 }
 
 /// `pyeasyquotation.use(source)`（与 Python 版 `easyquotation.use` 同名同义）
@@ -215,15 +194,12 @@ impl Quotation {
 fn use_source(source: &str) -> PyResult<Quotation> {
     match source {
         "sina" => Ok(Quotation {
-            kind: "sina",
             inner: Inner::Sina(Sina::new().map_err(py_err)?),
         }),
         "qq" | "tencent" => Ok(Quotation {
-            kind: "tencent",
             inner: Inner::Tencent(Tencent::new().map_err(py_err)?),
         }),
         "hkquote" => Ok(Quotation {
-            kind: "hkquote",
             inner: Inner::Hk(HkStockClient::new().map_err(py_err)?),
         }),
         other => Err(PyNotImplementedError::new_err(format!(
@@ -429,128 +405,6 @@ fn hk_quote_to_dict(py: Python<'_>, q: &HkQuote) -> PyResult<Py<PyDict>> {
     Ok(d.unbind())
 }
 
-// ────────────────────────────── 扩展能力（Python 版没有）──────────────────────────────
-
-/// 东财暗盘资金：`{代码: 主力净流入(万元)}`
-#[pyfunction]
-#[pyo3(signature = (date=None))]
-fn dark_trade_index(py: Python<'_>, date: Option<String>) -> PyResult<Py<PyDict>> {
-    let em = Eastmoney::new().map_err(py_err)?;
-    let out = py.allow_threads(|| runtime().block_on(em.dark_trade_index(date.as_deref())));
-    let map = out.map_err(py_err)?;
-    let d = PyDict::new(py);
-    for (k, v) in map {
-        d.set_item(k, v)?;
-    }
-    Ok(d.unbind())
-}
-
-/// 东财全市场明盘行情：`{代码: {name, price, change_pct, volume, amount}}`
-#[pyfunction]
-fn market_quotes(py: Python<'_>) -> PyResult<Py<PyDict>> {
-    let em = Eastmoney::new().map_err(py_err)?;
-    let out = py.allow_threads(|| runtime().block_on(em.market_quotes()));
-    let map = out.map_err(py_err)?;
-    let d = PyDict::new(py);
-    for (code, q) in map {
-        let row = PyDict::new(py);
-        row.set_item("code", &q.code)?;
-        row.set_item("name", &q.name)?;
-        row.set_item("price", q.price)?;
-        row.set_item("change_pct", q.change_pct)?;
-        row.set_item("volume", q.volume)?;
-        row.set_item("amount", q.amount)?;
-        d.set_item(code, row)?;
-    }
-    Ok(d.unbind())
-}
-
-/// A 股 K 线：`{代码: [{date, open, close, high, low, volume}]}`
-///
-/// `period`: day/week/month；`adjust`: none/qfq/hfq
-#[pyfunction]
-#[pyo3(signature = (codes, period="day", adjust="qfq", count=250))]
-fn kline_a_share(
-    py: Python<'_>,
-    codes: &Bound<'_, PyAny>,
-    period: &str,
-    adjust: &str,
-    count: usize,
-) -> PyResult<Py<PyDict>> {
-    let period = match period.to_ascii_lowercase().as_str() {
-        "day" => Period::Day,
-        "week" => Period::Week,
-        "month" => Period::Month,
-        other => return Err(PyValueError::new_err(format!("period 不支持: {other}"))),
-    };
-    let adjust = match adjust.to_ascii_lowercase().as_str() {
-        "none" | "" | "bfq" => Adjust::None,
-        "qfq" => Adjust::Qfq,
-        "hfq" => Adjust::Hfq,
-        other => return Err(PyValueError::new_err(format!("adjust 不支持: {other}"))),
-    };
-    let code_list = parse_codes(codes)?;
-    let refs = as_refs(&code_list);
-    let client = KlineClient::new().map_err(py_err)?;
-
-    let out = py.allow_threads(|| runtime().block_on(client.a_share(&refs, period, adjust, count)));
-    let map = out.map_err(py_err)?;
-
-    let d = PyDict::new(py);
-    for (code, bars) in map {
-        d.set_item(code, bars_to_pylist(py, &bars)?)?;
-    }
-    Ok(d.unbind())
-}
-
-/// A 股分钟 K 线：`{代码: [{date, open, close, high, low, volume}]}`
-#[pyfunction]
-#[pyo3(signature = (codes, scale=5, datalen=250))]
-fn kline_minute(
-    py: Python<'_>,
-    codes: &Bound<'_, PyAny>,
-    scale: u32,
-    datalen: usize,
-) -> PyResult<Py<PyDict>> {
-    let code_list = parse_codes(codes)?;
-    let refs = as_refs(&code_list);
-    let client = KlineClient::new().map_err(py_err)?;
-
-    let out = py.allow_threads(|| runtime().block_on(client.minute(&refs, scale, datalen)));
-    let map = out.map_err(py_err)?;
-
-    let d = PyDict::new(py);
-    for (code, bars) in map {
-        d.set_item(code, bars_to_pylist(py, &bars)?)?;
-    }
-    Ok(d.unbind())
-}
-
-fn bars_to_pylist(py: Python<'_>, bars: &[KlineBar]) -> PyResult<Py<PyList>> {
-    let list = PyList::empty(py);
-    for bar in bars {
-        let row = PyDict::new(py);
-        row.set_item("date", &bar.date)?;
-        row.set_item("open", bar.open)?;
-        row.set_item("close", bar.close)?;
-        row.set_item("high", bar.high)?;
-        row.set_item("low", bar.low)?;
-        row.set_item("volume", bar.volume)?;
-        list.append(row)?;
-    }
-    Ok(list.unbind())
-}
-
-/// 内置股票代码表（对应 Python 版 `helpers.get_stock_codes()`）
-#[pyfunction]
-fn stock_codes(py: Python<'_>) -> PyResult<Py<PyList>> {
-    let list = PyList::empty(py);
-    for code in easyquotation::load_stock_codes() {
-        list.append(code)?;
-    }
-    Ok(list.unbind())
-}
-
 // ────────────────────────────── 模块定义 ──────────────────────────────
 
 #[pymodule]
@@ -558,11 +412,5 @@ fn pyeasyquotation(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(use_source, m)?)?;
     m.add_class::<Quotation>()?;
-    // 扩展能力
-    m.add_function(wrap_pyfunction!(dark_trade_index, m)?)?;
-    m.add_function(wrap_pyfunction!(market_quotes, m)?)?;
-    m.add_function(wrap_pyfunction!(kline_a_share, m)?)?;
-    m.add_function(wrap_pyfunction!(kline_minute, m)?)?;
-    m.add_function(wrap_pyfunction!(stock_codes, m)?)?;
     Ok(())
 }

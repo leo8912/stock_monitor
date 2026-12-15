@@ -1,7 +1,7 @@
 # AGENTS.md — easyquotation（数据层）
 
 ## 模块目的
-- Rust 移植 Python 版 easyquotation 数据层：sina/tencent/hkquote/daykline/jsl/boc + 东财暗盘明盘、K线扩展源；公开 API use_source/Quotation trait/model；键名契约与 Python 版逐字段对齐。
+- Rust 移植 Python 版 easyquotation 数据层：sina/tencent/hkquote + 东财暗盘明盘、K线扩展源；公开 API 为各源客户端与 model；键名契约与 Python 版逐字段对齐。
 
 ## 命令
 - cargo test -p easyquotation（parsing 离线单测；live_smoke 需联网，实机跑）

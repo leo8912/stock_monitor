@@ -1,8 +1,8 @@
 # easyquotation-rs
 
 [shidenggui/easyquotation](https://github.com/shidenggui/easyquotation)（MIT）的
-**Rust 移植版**：免登录抓取 A 股（新浪/腾讯通道）、港股、集思录、腾讯日 K 线等
-免费行情数据。
+**Rust 移植版**：免登录抓取 A 股（新浪/腾讯通道）、港股、东财暗盘明盘与 K 线等
+免费行情数据。旧版集思录 / 中行汇率 / 独立日 K 线数据源已从精简后的 Rust 侧移除。
 
 ## 背景
 
@@ -15,12 +15,9 @@ Python/PyQt6 分阶段迁移到 Rust——数据层先行。把 easyquotation �
 
 | 源 | 内容 | 对应 Python 类 |
 |---|---|---|
-| `Sina` / `use_source("sina")` | A 股实时行情 + 全市场快照（约 5600 只，800/批并发） | `sina.Sina` |
-| `Tencent` / `use_source("tencent")` / `use_source("qq")` | A 股/指数实时备用（60/批） | `tencent.Tencent` |
-| `HkStockClient` / `use_source("hkquote")` | 港股实时行情 | `hkquote.HKQuote` |
-| `DayKline` | 港股日 K 线（前复权） | `daykline.DayKline` |
-| `Jsl` | 集思录 ETF/QDII/可转债 | `jsl.Jsl` |
-| `Boc` | 中行美元汇率 | `boc.Boc` |
+| `Sina` | A 股实时行情 + 全市场快照（约 5600 只，800/批并发） | `sina.Sina` |
+| `Tencent` | A 股/指数实时备用（60/批） | `tencent.Tencent` |
+| `HkStockClient` | 港股实时行情 | `hkquote.HKQuote` |
 | `Eastmoney`（扩展源，非 easyquotation 原生能力） | 东财暗盘资金（分页全量 / 代码→净流入索引） | `services/dark_trade` |
 | `Eastmoney::market_quotes`（扩展源） | 东财全市场明盘行情（沪+深 5400+ 只） | `services/dark_trade_exporter` |
 | `KlineClient`（扩展源） | A 股日/周/月 K 线（前/后复权）+ 新浪分钟 K 线 | `core/data/market_data_adapter` |
@@ -38,7 +35,7 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```rust
-use easyquotation::{use_source, Sina};
+use easyquotation::Sina;
 
 #[tokio::main]
 async fn main() -> easyquotation::Result<()> {
@@ -47,8 +44,7 @@ async fn main() -> easyquotation::Result<()> {
     println!("{:?}", rows["600000"]);
 
     // 全市场快照（约 5600 只）
-    let qt = use_source("sina")?;
-    let snapshot = qt.market_snapshot(false).await?;
+    let snapshot = Sina::new()?.market_snapshot(false).await?;
     println!("全市场 {} 只", snapshot.len());
     Ok(())
 }
@@ -58,10 +54,10 @@ async fn main() -> easyquotation::Result<()> {
 
 | crate | 定位 |
 |---|---|
-| `easyquotation` | 数据源：sina / tencent / hkquote / daykline / jsl / boc + 东财、A股K线扩展源 |
+| `easyquotation` | 数据源：sina / tencent / hkquote + 东财暗盘明盘、A股K线扩展源 |
 | `pyeasyquotation` | PyO3 桥：drop-in 替换 Python 版 easyquotation |
 | `stock-core` | 业务层：涨跌颜色/封单/大单/暗盘统计 + SQLite 持久化（schema 与 Python 版一致） |
-| `stock-app` | **可运行的 GUI 原型**（egui/eframe）：主窗口逐项对齐 + 任务栏行情条；系统托盘（托盘菜单 + Ctrl+Shift+S 热键）已实装；开机自启仍为配置位，窗口位置恢复等尚未交付 |
+| `stock-app` | **可运行 GUI**（Slint）：主窗口自选股 + 任务栏行情条；系统托盘（托盘菜单 + Ctrl+Shift+S 热键）已实装；窗口位置恢复等尚未交付 |
 
 ![stock-app](docs/stock-app-screenshot.png)
 
@@ -121,7 +117,7 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
   支持上移下移、移除撤销、独立限高滚动；
 - **外观**：字号 / 不透明度 / 刷新间隔，主题与高级偏好默认折叠，关于区为简短状态行。
 
-量化 / 导出 / 推送参数只保留在 `config.json`，界面不提供无效开关，也不写免责长句。
+导出参数保留在 `config.json`，量化验收 CLI / 后台与真实推送配置已移除，界面不提供无效开关。
 底部只有「取消 / 保存设置」；所有编辑先写草稿（`SettingsDraft`），点「保存设置」
 才校验 → 落盘 → 下发；「取消」或右上角 ✕ 一律回滚，不写 `config.json`、
 不提交自选股。交互式设计稿见 `ui/preview.html`，架构与迁移步骤见
@@ -129,15 +125,14 @@ assert_eq!((vol.as_str(), kind.map(|k| k.as_str())), ("2k", Some("up")));
 
 - **即时生效**：字号、透明度、刷新频率、任务栏 6 项、自选股。
 - **仅配置位 / 能力顺延**（界面已显式标注）：字体族（仅记录偏好，实际字体由
-  `STOCK_APP_FONT` 指定、重启生效）、开机启动（不写启动项 / 注册表）、
-  量化扫描 / 定时复盘 / 真实推送、收盘导出。企微凭据不提供输入控件、不落盘；
-  第十四轮起界面不再提供 disabled 假按钮，顺延能力只作只读摘要、点击零联网。详见
+  `STOCK_APP_FONT` 指定、重启生效）、收盘导出。检查更新假按钮、开机启动假开关、
+  量化验收/后台/复盘时刻/企微推送配置已删除；企微凭据不再提供输入控件、不落盘。详见
   `docs/DECISIONS_2026-11-11.md` §6 / §7。
 - **首次使用提示**：设置窗口是**独立 OS 窗口**（右键主行情窗 →「设置…」打开，默认
   860×620、可缩放，第十四轮起为「交易终端 · 单色仪表」的顶栏 / 左侧导航 /
   行式表单 / 固定底栏布局，带行情条实时预览），不与
   309×218 的行情小窗共用布局；双击启动 GUI 不再残留后台命令行窗口，而
-  `--help` / `--quant-*` 等 CLI 动作仍照常输出到控制台；设
+   `--help` / `--trigger-export` 等 CLI 动作仍照常输出到控制台；设
   `STOCK_APP_OPEN_SETTINGS=1` 可在启动时直接打开设置页（便于快速调整或截图验收）。
   `taskbar_quote_enabled` 第九轮起默认 `true`，`taskbar_show_dark_flow` 第十三轮起
   默认 `true`，任务栏行情条开箱即显示名称 / 价格 / 涨跌幅 / 暗盘资金；取消勾选
@@ -274,7 +269,7 @@ py -3.11 scripts/parity.py --source sina \
 
 ## Roadmap
 
-- [x] 核心 crate：sina / tencent / hkquote / daykline / jsl / boc
+- [x] 核心 crate：sina / tencent / hkquote + 东财 / K线扩展源
 - [x] 离线解析测试 + 联网冒烟
 - [x] 与 Python 版离线/在线对拍脚本
 - [x] 扩展到扩展源：东财暗盘资金 + 东财全市场明盘 + A 股日/周/月/分钟 K 线
@@ -286,8 +281,8 @@ py -3.11 scripts/parity.py --source sina \
 - [x] stock_monitor 单点可回退数据底座开关（默认纯 Python，业务代码零改动）
 - [ ] **阶段 1 实跑验收**：`verify_bridge.py` / 4 套对拍 / 盘中 1~2 日观察（需本地执行）
 - [x] `stock-app` 系统托盘：托盘菜单 + Ctrl+Shift+S 全局热键（第二十四轮）
-- [ ] `stock-app` 桌面最小集剩余项：开机自启 / 窗口位置记忆 / 开闭市策略（拼音搜索已接线）
-- [ ] 量化预警最小闭环（K 线指标 + 推送防抖）
+- [ ] `stock-app` 桌面最小集剩余项：窗口位置记忆 / 开闭市策略（拼音搜索已接线）
+- [ ] 量化预警最小闭环（暂缓，已删除旧量化 CLI/后台/推送配置）
 - [ ] 港股代码表（HKEX xlsx，stock 项目用于新股/退市同步）
 - [ ] crates.io 发布
 

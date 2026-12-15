@@ -3,8 +3,8 @@
 //! 阶段 2 在既有 4 个参数之外扩展桌面最小可用集的配置位。下面「仅落配置位」
 //! 是**阶段 2 时点口径**，后续轮次已把字号 / 透明度 / 刷新频率 / 任务栏 6 项
 //! 真正接线到渲染（`app.rs` / `taskbar.rs`）。当前生效范围以
-//! `docs/DECISIONS_2026-11-11.md` §2 / §7 与设置界面标注为准：字体族、
-//! 开机启动、量化后台扫描、真实推送仍为「仅配置位」；系统托盘（菜单 + Ctrl+Shift+S 热键）已实装，窗口位置恢复仍未交付。
+//! `docs/DECISIONS_2026-11-11.md` §2 / §7 与设置界面标注为准：字体族仍为
+//! 「仅配置位」；系统托盘（菜单 + Ctrl+Shift+S 热键）已实装，窗口位置恢复仍未交付。
 //!
 //! 配置文件位置：exe 同目录 `data\config.json`，与 `watchlist.json` 同目录。
 //! 绿色版改造（2026-12-01）：所有数据文件只放程序文件夹，启动时把旧版
@@ -18,7 +18,6 @@
 //! | `refresh_interval` | `refresh_secs` | 既有例外（键名不同） |
 //! | `transparency` | `transparency` | 值 80 ↔ 86 差异继续记案，本轮维持 86 |
 //! | `window_pos` | `window_pos` | |
-//! | `auto_start` | `auto_start` | 仅配置位，本轮不写 `.lnk` |
 //! | `font_size` | `font_size` | 已接线到 `row_font()`（阶段 5 后增量） |
 //! | `font_family` | `font_family` | 仅配置位（实际字体由 `STOCK_APP_FONT` 指定） |
 //! | `taskbar_quote_enabled` | `taskbar_quote_enabled` | 6 个 `taskbar_*` 同名（前缀不可省），均已接线到行情条 |
@@ -113,10 +112,8 @@ fn first_existing_pinyin_db(candidates: &[PathBuf]) -> PathBuf {
 
 /// 与 `ConfigManager._get_default_config()` 对应的默认值子集（阶段 2 扩展）。
 ///
-/// 注：设计 §4.5 的注释文字写「新增 12 字段」，但该节代码块与字段表**实际逐项列出
-/// 的只有 11 个**（4 既有 + 11 新增 = 15 个字段）；本轮再加 `taskbar_show_seal`
-/// 共 16 个字段。此处以明确的字段清单为准实现，`Default` 覆盖结构体全部 16 个字段、
-/// 无一项遗漏；数字冲突已登记在交付说明中。
+/// 注：设计 §4.5 的字段清单经后续轮次裁剪；本结构体只保留当前仍接线或明确保留的
+/// 配置位，`Default` 覆盖全部字段，无一项遗漏。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)] // 【必须保留】旧 config.json 只有 4 个键时仍能 load
 pub struct AppConfig {
@@ -130,14 +127,11 @@ pub struct AppConfig {
     /// 暗盘资金刷新间隔（秒）
     pub dark_secs: u64,
     // ── 阶段 2 新增字段（默认值 / 合法区间见设计 §4.5 字段表）──
-    pub auto_start: bool,
     pub font_size: u8,
     pub font_family: String,
     pub window_pos: Vec<i64>,
     /// window_pos 是否为物理像素（2026-12-15 起；旧配置缺键为 false，按逻辑像素迁移）。
     pub window_pos_physical: bool,
-    /// 主行情窗上次是否「收起」到托盘；下次启动保持隐藏（旧配置缺键 → false）。
-    pub main_hidden: bool,
     pub taskbar_quote_enabled: bool,
     pub taskbar_carousel_interval: u64,
     pub taskbar_per_page: u32,
@@ -152,32 +146,9 @@ pub struct AppConfig {
     /// 主界面翻页 / 轮播切换间隔（秒，1-60；默认 5）。
     pub main_carousel_interval: u64,
     pub pinyin_db_path: Option<String>,
-    // ── 阶段 3 新增 8 个配置位（S3-05；Rust 新增，无可对拍基准）──
+    // ── 阶段 3 保留 2 个配置位（S3-05；Rust 新增，无可对拍基准）──
     pub close_export_enabled: bool,
     pub export_dir: Option<String>,
-    pub push_enabled: bool,
-    pub push_mode: Option<String>,
-    pub wecom_webhook: Option<String>,
-    pub wecom_corpid: Option<String>,
-    pub wecom_corpsecret: Option<String>,
-    pub wecom_agentid: Option<String>,
-    // ── 阶段 4 新增 8 个配置位（S4-06；键名/默认值对齐 PRD_STAGE4.md:260）──
-    /// 量化扫描总开关（Rust 新增能力，本轮不接后台线程，D7 顺延）。
-    pub quant_enabled: bool,
-    /// 扫描间隔（秒），对齐 `quant_page.py:69` 默认 300。
-    pub quant_scan_interval: u64,
-    /// 最低推送评分，对齐 `quant_page.py:459` 默认 2。
-    pub quant_min_push_score: i32,
-    /// 信号冷却（秒），对齐 `quant_worker.py:821` 默认 1800。
-    pub quant_alert_cooldown: u64,
-    /// 评分显著变化阈值，对齐 `quant_worker.py:822` 默认 2。
-    pub quant_alert_score_threshold: i32,
-    /// 是否合并同标的信号，对齐 `quant_page.py` SETTINGS_KEYS 默认 true。
-    pub quant_alert_merge_enabled: bool,
-    /// 每日复盘触发时刻，对齐 `quant_worker.py:44` `["11:35","15:05"]`。
-    pub daily_report_times: Vec<String>,
-    /// 复盘触发窗口（分钟），对齐 `quant_worker.py:243` 默认 30。
-    pub report_trigger_window_minutes: i64,
     // ── 封单骤降提醒（9 个配置位，键名/默认值对齐 Python 版 seal_alert_*）──
     /// 封单骤降提醒总开关
     pub seal_alert_enabled: bool,
@@ -206,12 +177,10 @@ impl Default for AppConfig {
             refresh_secs: 5,
             breadth_secs: 60,
             dark_secs: 600,
-            auto_start: false,
             font_size: 13,
             font_family: "微软雅黑".to_string(),
             window_pos: Vec::new(),
             window_pos_physical: false,
-            main_hidden: false,
             // 第九轮实机修订（用户反馈「任务栏界面有问题」）：开箱即显示价格 /
             // 涨跌幅。Python 真源默认 false，此处为 Rust 侧有意差异，已登记在
             // docs/DECISIONS_2026-11-11.md §10。6 项接线与视口开关语义不变。
@@ -230,24 +199,9 @@ impl Default for AppConfig {
             main_per_page: 3,
             main_carousel_interval: 5,
             pinyin_db_path: None,
-            // 阶段 3：两个保险默认 false；4 个 wecom_* 恒 None（不读取、不落盘凭据）
+            // 阶段 3：仅保留收盘导出开关与导出目录（推送通道已整体移除）。
             close_export_enabled: false,
             export_dir: None,
-            push_enabled: false,
-            push_mode: None,
-            wecom_webhook: None,
-            wecom_corpid: None,
-            wecom_corpsecret: None,
-            wecom_agentid: None,
-            // 阶段 4：8 个 quant_* 默认值（PRD_STAGE4.md:260）。
-            quant_enabled: false,
-            quant_scan_interval: 300,
-            quant_min_push_score: 2,
-            quant_alert_cooldown: 1800,
-            quant_alert_score_threshold: 2,
-            quant_alert_merge_enabled: true,
-            daily_report_times: vec!["11:35".to_string(), "15:05".to_string()],
-            report_trigger_window_minutes: 30,
             // 封单骤降提醒：中性默认方案（与 Python 版逐项对齐）
             seal_alert_enabled: true,
             seal_alert_window: 180,
@@ -307,9 +261,6 @@ impl AppConfig {
         {
             self.font_family = "微软雅黑".to_string();
         }
-        // b69675a 补全（2026-12-15）：「记住隐藏态」废弃，启动一律显示主窗。
-        // 加载即清 main_hidden，旧配置里的 true 不再影响任何启动路径。
-        self.main_hidden = false;
         // window_pos：非空但非法（长度 != 2 或分量越 i32）→ 清空为 []。
         // 这里是 window::parse_window_pos 的**真实生产调用点**（非假调用）。
         // 2026-12-15 实机修复：Slint 隐藏窗口的 -21333 哨兵曾被落盘，重启后
@@ -337,40 +288,6 @@ impl AppConfig {
         {
             self.export_dir = None;
         }
-        // push_mode：只接受 None | "app" | "webhook"，空白/非法值 → None
-        let mode_ok = self
-            .push_mode
-            .as_deref()
-            .is_some_and(|m| m == "app" || m == "webhook");
-        if !mode_ok {
-            self.push_mode = None;
-        }
-        // H4 硬约束：本轮绝不读取、不落盘任何非空凭据；4 个 wecom_* 一律收敛为 None
-        self.wecom_webhook = None;
-        self.wecom_corpid = None;
-        self.wecom_corpsecret = None;
-        self.wecom_agentid = None;
-
-        // ── 阶段 4 追加规则（既有 23 字段规则逐字不变；R7 凭据收敛 4 行零改动）──
-        // daily_report_times：逐项 HH:MM 校验（复用 stock_core::parse_report_time，
-        // 对齐 quant_page.py:519-524 的正则，零新增 regex crate）；全非法 → 回落默认两项。
-        let valid_times: Vec<String> = self
-            .daily_report_times
-            .iter()
-            .filter(|t| stock_core::parse_report_time(t).is_some())
-            .cloned()
-            .collect();
-        if valid_times.is_empty() {
-            self.daily_report_times = vec!["11:35".to_string(), "15:05".to_string()];
-        } else {
-            self.daily_report_times = valid_times;
-        }
-        self.report_trigger_window_minutes = self.report_trigger_window_minutes.clamp(1, 240);
-        self.quant_alert_cooldown = self.quant_alert_cooldown.clamp(1, 86400);
-        self.quant_scan_interval = self.quant_scan_interval.clamp(30, 3600);
-        self.quant_min_push_score = self.quant_min_push_score.clamp(-5, 5);
-        self.quant_alert_score_threshold = self.quant_alert_score_threshold.clamp(0, 10);
-
         // ── 封单骤降提醒：收敛到可解释区间，避免极端配置刷屏 / 永不触发 ──
         self.seal_alert_window = self.seal_alert_window.clamp(30, 900);
         self.seal_alert_decay_ratio = self.seal_alert_decay_ratio.clamp(0.10, 0.90);
@@ -675,7 +592,6 @@ mod tests {
         assert_eq!(c.breadth_secs, 60);
         assert_eq!(c.dark_secs, 600);
         // 新增字段默认值（§4.5 字段表逐项）
-        assert!(!c.auto_start);
         assert_eq!(c.font_size, 13);
         assert_eq!(c.font_family, "微软雅黑");
         assert!(c.window_pos.is_empty());
@@ -758,7 +674,6 @@ mod tests {
         assert_eq!(c.dark_secs, 700);
 
         let d = AppConfig::default();
-        assert_eq!(c.auto_start, d.auto_start);
         assert_eq!(c.font_size, d.font_size);
         assert_eq!(c.font_family, d.font_family);
         assert_eq!(c.window_pos, d.window_pos);
@@ -775,7 +690,6 @@ mod tests {
     #[test]
     fn roundtrip_stage2_fields() {
         let c = AppConfig {
-            auto_start: true,
             font_size: 20,
             font_family: "Consolas".to_string(),
             window_pos: vec![100, -50],
@@ -871,13 +785,7 @@ mod tests {
         let c = AppConfig::default();
         // 两个保险默认关闭（H4 / 对齐真源 `_enabled=False`）
         assert!(!c.close_export_enabled);
-        assert!(!c.push_enabled);
         assert_eq!(c.export_dir, None);
-        assert_eq!(c.push_mode, None);
-        assert_eq!(c.wecom_webhook, None);
-        assert_eq!(c.wecom_corpid, None);
-        assert_eq!(c.wecom_corpsecret, None);
-        assert_eq!(c.wecom_agentid, None);
         // 既有 15 字段默认值不变
         assert_eq!(c.transparency, 86);
         assert_eq!(c.refresh_secs, 5);
@@ -885,44 +793,13 @@ mod tests {
     }
 
     #[test]
-    fn sanitize_clears_credentials_and_whitespace() {
+    fn sanitize_clears_whitespace_export_dir() {
         let mut c = AppConfig {
             export_dir: Some("   ".to_string()),
-            push_mode: Some("  ".to_string()),
-            wecom_webhook: Some("https://example.invalid/hook".to_string()),
-            wecom_corpid: Some("corp-id".to_string()),
-            wecom_corpsecret: Some("secret".to_string()),
-            wecom_agentid: Some("1000002".to_string()),
             ..AppConfig::default()
         };
         c.sanitize();
         assert_eq!(c.export_dir, None);
-        assert_eq!(c.push_mode, None);
-        // 一律收敛为 None：绝不读取、不落盘任何凭据（H4）
-        assert_eq!(c.wecom_webhook, None);
-        assert_eq!(c.wecom_corpid, None);
-        assert_eq!(c.wecom_corpsecret, None);
-        assert_eq!(c.wecom_agentid, None);
-    }
-
-    #[test]
-    fn push_mode_only_accepts_app_or_webhook() {
-        for good in ["app", "webhook"] {
-            let mut c = AppConfig {
-                push_mode: Some(good.to_string()),
-                ..AppConfig::default()
-            };
-            c.sanitize();
-            assert_eq!(c.push_mode.as_deref(), Some(good));
-        }
-        for bad in ["App", "APP", "wxwork", "0", "", "  ", "app "] {
-            let mut c = AppConfig {
-                push_mode: Some(bad.to_string()),
-                ..AppConfig::default()
-            };
-            c.sanitize();
-            assert_eq!(c.push_mode, None, "非法 push_mode {bad:?} 应收敛为 None");
-        }
     }
 
     #[test]
@@ -947,13 +824,7 @@ mod tests {
         assert_eq!(c.refresh_secs, 12);
         assert_eq!(c.font_size, 20);
         assert!(!c.close_export_enabled);
-        assert!(!c.push_enabled);
         assert_eq!(c.export_dir, None);
-        assert_eq!(c.push_mode, None);
-        assert_eq!(c.wecom_webhook, None);
-        assert_eq!(c.wecom_corpid, None);
-        assert_eq!(c.wecom_corpsecret, None);
-        assert_eq!(c.wecom_agentid, None);
     }
 
     #[test]
@@ -961,210 +832,24 @@ mod tests {
         let c = AppConfig {
             close_export_enabled: true,
             export_dir: Some(r"D:\reports".to_string()),
-            push_enabled: true,
-            push_mode: Some("app".to_string()),
             ..AppConfig::default()
         };
         let text = serde_json::to_string(&c).unwrap();
         let back: AppConfig = serde_json::from_str(&text).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), text);
         assert!(back.close_export_enabled);
-        assert!(back.push_enabled);
         assert_eq!(back.export_dir.as_deref(), Some(r"D:\reports"));
-        assert_eq!(back.push_mode.as_deref(), Some("app"));
-        // 凭据字段始终为 null
-        assert_eq!(back.wecom_webhook, None);
-        assert_eq!(back.wecom_corpsecret, None);
     }
 
-    #[test]
-    fn default_config_serializes_no_nonempty_credentials() {
-        // H4 硬断言：save() 写出的默认配置不含任何非空凭据值
-        let text = serde_json::to_string(&AppConfig::default()).unwrap();
-        assert!(text.contains("\"wecom_webhook\":null"));
-        assert!(text.contains("\"wecom_corpid\":null"));
-        assert!(text.contains("\"wecom_corpsecret\":null"));
-        assert!(text.contains("\"wecom_agentid\":null"));
-        assert!(!text.contains("https://"));
-        // 字段名本身含 "secret"（wecom_corpsecret），不能按子串断言；
-        // 直接逐个校验 4 个凭据字段的值恒为 null。
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        for key in [
-            "wecom_webhook",
-            "wecom_corpid",
-            "wecom_corpsecret",
-            "wecom_agentid",
-        ] {
-            assert!(value[key].is_null(), "默认配置 {key} 必须为 null");
-        }
-        // save() 会写出全部 44 个字段（阶段 4 后 32 + 封单提醒 9 + main_hidden 1
-        // + 方案B M1 的 main_per_page / main_carousel_interval 2 位）
-        assert_eq!(value.as_object().map(|m| m.len()), Some(45));
-    }
-
-    // ── 阶段 4 新增单测（S4-06，8 个）──
+    // ── 旧配置兼容单测 ──
 
     #[test]
-    fn default_8_quant_fields() {
-        let c = AppConfig::default();
-        assert!(!c.quant_enabled);
-        assert_eq!(c.quant_scan_interval, 300);
-        assert_eq!(c.quant_min_push_score, 2);
-        assert_eq!(c.quant_alert_cooldown, 1800);
-        assert_eq!(c.quant_alert_score_threshold, 2);
-        assert!(c.quant_alert_merge_enabled);
-        assert_eq!(c.daily_report_times, vec!["11:35", "15:05"]);
-        assert_eq!(c.report_trigger_window_minutes, 30);
-    }
-
-    #[test]
-    fn old_23_key_config_still_loads() {
-        // 旧 23 键 JSON（缺 8 个阶段 4 字段）→ #[serde(default)] 全部回退，不回写覆盖。
-        let json =
-            r#"{"transparency":70,"refresh_secs":12,"push_enabled":true,"wecom_webhook":null}"#;
+    fn old_key_config_still_loads() {
+        // 旧键 JSON 仍能反序列化；缺失字段由 #[serde(default)] 回退，不回写覆盖。
+        let json = r#"{"transparency":70,"refresh_secs":12}"#;
         let c: AppConfig = serde_json::from_str(json).unwrap();
         assert_eq!(c.transparency, 70);
         assert_eq!(c.refresh_secs, 12);
-        assert!(c.push_enabled);
-        let d = AppConfig::default();
-        assert_eq!(c.quant_enabled, d.quant_enabled);
-        assert_eq!(c.quant_scan_interval, d.quant_scan_interval);
-        assert_eq!(c.quant_min_push_score, d.quant_min_push_score);
-        assert_eq!(c.quant_alert_cooldown, d.quant_alert_cooldown);
-        assert_eq!(c.quant_alert_score_threshold, d.quant_alert_score_threshold);
-        assert_eq!(c.quant_alert_merge_enabled, d.quant_alert_merge_enabled);
-        assert_eq!(c.daily_report_times, d.daily_report_times);
-        assert_eq!(
-            c.report_trigger_window_minutes,
-            d.report_trigger_window_minutes
-        );
-    }
-
-    #[test]
-    fn hhmm_valid_and_invalid() {
-        // 对齐 quant_page.py:523 的 re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)")。
-        for good in ["11:35", "9:05", "00:00", "23:59", "15:05"] {
-            assert!(
-                stock_core::parse_report_time(good).is_some(),
-                "{good} 应为合法 HH:MM"
-            );
-        }
-        for bad in ["25:00", "11:60", "abc", "24:00", "1:5", "12:345"] {
-            assert!(
-                stock_core::parse_report_time(bad).is_none(),
-                "{bad} 应为非法 HH:MM"
-            );
-        }
-        // sanitize 过滤非法项并保留合法项；全非法 → 回落默认两项。
-        let mut c = AppConfig {
-            daily_report_times: vec![
-                "11:35".to_string(),
-                "25:00".to_string(),
-                "9:05".to_string(),
-                "abc".to_string(),
-            ],
-            ..AppConfig::default()
-        };
-        c.sanitize();
-        assert_eq!(c.daily_report_times, vec!["11:35", "9:05"]);
-        let mut d = AppConfig {
-            daily_report_times: vec!["bad".to_string()],
-            ..AppConfig::default()
-        };
-        d.sanitize();
-        assert_eq!(d.daily_report_times, vec!["11:35", "15:05"]);
-    }
-
-    #[test]
-    fn report_window_clamp() {
-        let mut hi = AppConfig {
-            report_trigger_window_minutes: 99999,
-            ..AppConfig::default()
-        };
-        hi.sanitize();
-        assert_eq!(hi.report_trigger_window_minutes, 240);
-        let mut lo = AppConfig {
-            report_trigger_window_minutes: 0,
-            ..AppConfig::default()
-        };
-        lo.sanitize();
-        assert_eq!(lo.report_trigger_window_minutes, 1);
-    }
-
-    #[test]
-    fn cooldown_clamp() {
-        let mut hi = AppConfig {
-            quant_alert_cooldown: 999999,
-            ..AppConfig::default()
-        };
-        hi.sanitize();
-        assert_eq!(hi.quant_alert_cooldown, 86400);
-        let mut lo = AppConfig {
-            quant_alert_cooldown: 0,
-            ..AppConfig::default()
-        };
-        lo.sanitize();
-        assert_eq!(lo.quant_alert_cooldown, 1);
-        // 其余量化数值位也收敛
-        let mut m = AppConfig {
-            quant_scan_interval: 0,
-            quant_min_push_score: 99,
-            quant_alert_score_threshold: 999,
-            ..AppConfig::default()
-        };
-        m.sanitize();
-        assert_eq!(m.quant_scan_interval, 30);
-        assert_eq!(m.quant_min_push_score, 5);
-        assert_eq!(m.quant_alert_score_threshold, 10);
-    }
-
-    #[test]
-    fn serde_roundtrip_36_fields() {
-        let c = AppConfig {
-            quant_enabled: true,
-            quant_scan_interval: 600,
-            quant_min_push_score: 3,
-            quant_alert_cooldown: 900,
-            quant_alert_score_threshold: 4,
-            quant_alert_merge_enabled: false,
-            daily_report_times: vec!["10:00".to_string(), "14:30".to_string()],
-            report_trigger_window_minutes: 15,
-            ..AppConfig::default()
-        };
-        let text = serde_json::to_string(&c).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        // 封单骤降提醒 9 位 + main_hidden 1 位 + 方案B M1 新增 2 位：
-        // 阶段 4 后 32 + 9 + 1 + 2 = 44 键（与默认配置断言一致）。
-        assert_eq!(value.as_object().map(|m| m.len()), Some(45));
-        let back: AppConfig = serde_json::from_str(&text).unwrap();
-        assert_eq!(serde_json::to_string(&back).unwrap(), text);
-        assert_eq!(back.daily_report_times, vec!["10:00", "14:30"]);
-        assert!(back.quant_enabled);
-        assert!(!back.quant_alert_merge_enabled);
-    }
-
-    #[test]
-    fn four_wecom_still_null() {
-        // R7：config.rs:161-165 凭据收敛零改动；注入非空值后 sanitize 仍全为 null。
-        let mut c = AppConfig {
-            wecom_webhook: Some("https://example.invalid/hook".to_string()),
-            wecom_corpid: Some("corp".to_string()),
-            wecom_corpsecret: Some("secret".to_string()),
-            wecom_agentid: Some("1000002".to_string()),
-            ..AppConfig::default()
-        };
-        c.sanitize();
-        let text = serde_json::to_string(&c).unwrap();
-        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
-        for key in [
-            "wecom_webhook",
-            "wecom_corpid",
-            "wecom_corpsecret",
-            "wecom_agentid",
-        ] {
-            assert!(value[key].is_null(), "阶段 4 后 {key} 仍必须恒为 null");
-        }
-        assert!(!text.contains("https://example.invalid"));
     }
 
     #[test]
@@ -1186,27 +871,15 @@ mod tests {
     }
 
     #[test]
-    fn field_count_some_42() {
-        // 阶段 4 后 32 字段 + 封单骤降提醒 9 + main_hidden 1
-        // + 方案B M1 新增 2 字段（main_per_page / main_carousel_interval）= 44 字段。
+    fn field_count_sanity() {
+        // 当前配置字段：基础 4 + 阶段2剩余 11 + 方案B 2 + pinyin 1
+        // + 阶段3剩余 2 + 封单骤降提醒 9 = 29 字段。
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(45));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(29));
         assert_eq!(value["main_per_page"], 3);
         assert_eq!(value["main_carousel_interval"], 5);
         assert_eq!(value["taskbar_show_seal"], true);
-        for key in [
-            "quant_enabled",
-            "quant_scan_interval",
-            "quant_min_push_score",
-            "quant_alert_cooldown",
-            "quant_alert_score_threshold",
-            "quant_alert_merge_enabled",
-            "daily_report_times",
-            "report_trigger_window_minutes",
-        ] {
-            assert!(value.get(key).is_some(), "缺少阶段 4 配置位 {key}");
-        }
     }
 
     // ── 封单骤降提醒配置位 ──
@@ -1275,24 +948,4 @@ mod tests {
         assert!((old.seal_alert_decay_ratio - def.seal_alert_decay_ratio).abs() < 1e-9);
     }
 
-    #[test]
-    fn main_hidden_ignored_on_load() {
-        // b69675a 补全（2026-12-15）：启动一律显示主窗。旧配置缺键 → false；
-        // 显式 true 可落盘/读回，但 sanitize（load_from 每次都调）将其清为 false。
-        assert!(!AppConfig::default().main_hidden);
-        let old: AppConfig = serde_json::from_str(r#"{"refresh_secs":30}"#).unwrap();
-        assert!(!old.main_hidden);
-        let mut c = AppConfig {
-            main_hidden: true,
-            ..AppConfig::default()
-        };
-        let text = serde_json::to_string(&c).unwrap();
-        assert!(
-            serde_json::from_str::<AppConfig>(&text)
-                .unwrap()
-                .main_hidden
-        );
-        c.sanitize();
-        assert!(!c.main_hidden);
-    }
 }

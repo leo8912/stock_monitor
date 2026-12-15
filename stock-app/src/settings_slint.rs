@@ -33,7 +33,6 @@ slint::slint! {
         callback reorder(int, int);
         callback drag-move(int, int);
         callback drag-end();
-        callback check-update();
     }
 
     export struct Candidate {
@@ -258,7 +257,6 @@ slint::slint! {
         default-font-family: "Microsoft YaHei UI";
 
         in property <int> page-index: 0;
-        in property <bool> auto-start;
         in property <bool> taskbar-enabled;
         in property <bool> show-price;
         in property <bool> show-change;
@@ -285,7 +283,6 @@ slint::slint! {
         in-out property <bool> undo-visible: false;
         in-out property <string> undo-code;
         in property <string> version-text;
-        in property <string> update-status;
         property <[string]> nav-labels: ["自选股", "常规", "外观", "提醒", "关于"];
 
         // ── 侧栏 280px：搜索框 + 图标导航 + 底部状态 ──
@@ -563,12 +560,6 @@ slint::slint! {
                     font-weight: 600;
                     height: 34px;
                 }
-                if root.page-index == 1: ToggleRow {
-                    label: "开机自动启动";
-                    sub: "登录 Windows 后自动运行主程序";
-                    key: "auto_start";
-                    checked: root.auto-start;
-                }
                 if root.page-index == 1: SectionTitle {
                     title: "主界面";
                 }
@@ -758,46 +749,6 @@ slint::slint! {
                         font-size: 11px;
                     }
                 }
-                if root.page-index == 4: Rectangle {
-                    height: 60px;
-                    border-radius: 8px;
-                    background: #2d2d2d;
-                    border-width: 1px;
-                    border-color: #3d3d3d;
-                    Text {
-                        x: 16px;
-                        y: (parent.height - self.height) / 2;
-                        width: parent.width - 140px;
-                        height: parent.height;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
-                        text: root.update-status == "" ? "点击「检查更新」查看当前版本与检查状态" : root.update-status;
-                        color: #9a9a9a;
-                        font-size: 11px;
-                    }
-                    Rectangle {
-                        width: 96px;
-                        height: 30px;
-                        border-radius: 8px;
-                        x: parent.width - self.width - 16px;
-                        y: 15px;
-                        background: cu.has-hover ? #6FD4FF : #4CC2FF;
-                        Text {
-                            width: parent.width;
-                            height: parent.height;
-                            text: "检查更新";
-                            color: #1f1f1f;
-                            font-size: 12px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        cu := TouchArea {
-                            clicked => {
-                                Bridge.check-update();
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -947,7 +898,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let key_str = key.as_str();
             // T7：同值重复下发不触发磁盘写入（步进器连点时仍逐次生效）。
             let unchanged = match key_str {
-                "auto_start" => st.cfg.auto_start == value,
                 "taskbar_quote_enabled" => st.cfg.taskbar_quote_enabled == value,
                 "taskbar_show_price" => st.cfg.taskbar_show_price == value,
                 "taskbar_show_change" => st.cfg.taskbar_show_change == value,
@@ -961,10 +911,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 return;
             }
             let applied = match key_str {
-                "auto_start" => {
-                    st.cfg.auto_start = value;
-                    true
-                }
                 "taskbar_quote_enabled" => {
                     st.cfg.taskbar_quote_enabled = value;
                     true
@@ -1186,18 +1132,6 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         crate::trace_log(&format!("watchlist reordered: {from} -> {to}"));
     });
 
-    // ── 关于：检查更新（占位；不发起网络请求，不伪造结论）──
-    let weak = ui.as_weak();
-    ui.global::<Bridge>().on_check_update(move || {
-        let Some(ui) = weak.upgrade() else {
-            return;
-        };
-        ui.set_update_status(SharedString::from(format!(
-            "检查更新（占位）：更新接口尚未接入，本轮未发起任何网络请求。当前版本 {}",
-            env!("CARGO_PKG_VERSION")
-        )));
-    });
-
     ui.run()?;
     crate::trace_log("settings_slint: exit");
     Ok(())
@@ -1219,7 +1153,6 @@ fn commit(ui: &SettingsUi, cfg: &mut crate::config::AppConfig, what: &str) {
         },
         Err(_) => cfg.clone(),
     };
-    merged.auto_start = cfg.auto_start;
     merged.taskbar_quote_enabled = cfg.taskbar_quote_enabled;
     merged.taskbar_show_price = cfg.taskbar_show_price;
     merged.taskbar_show_change = cfg.taskbar_show_change;
@@ -1247,7 +1180,6 @@ fn commit(ui: &SettingsUi, cfg: &mut crate::config::AppConfig, what: &str) {
 }
 
 fn sync_all(ui: &SettingsUi, cfg: &crate::config::AppConfig) {
-    ui.set_auto_start(cfg.auto_start);
     ui.set_taskbar_enabled(cfg.taskbar_quote_enabled);
     ui.set_show_price(cfg.taskbar_show_price);
     ui.set_show_change(cfg.taskbar_show_change);
