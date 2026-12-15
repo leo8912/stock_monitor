@@ -480,7 +480,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::QuantParityEmit => run_quant_parity_emit(&cli),
         CliAction::QuantLog => run_quant_log(&cli),
         // 方案B M1：独立 Slint 设置窗进程，阻塞到窗口关闭；不进单实例 Guard。
-        CliAction::SettingsUi => settings_slint::run(),
+        CliAction::SettingsUi => {
+            // 设置子进程同样释放了控制台，panic 必须落盘，否则 Silent exit 无从排查。
+            install_panic_logger();
+            settings_slint::run()
+        }
         CliAction::Gui => {
             // GUI 控制台已释放，panic 信息会写进 NUL 无人可见；
             // 这里把 panic 落盘到 exe 同目录 crash.log，供实机排查（点设置即退这类）。

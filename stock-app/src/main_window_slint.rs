@@ -28,6 +28,11 @@ slint::slint! {
         callback hide-main();
         callback quit();
         callback menu-closed();
+        // 手动拖拽：全窗 TouchArea 会吞掉 WindowMoveArea 的按下事件，
+        // 由 TouchArea 自己上报按下/移动/松开，Rust 侧调 window().set_position。
+        callback drag-begin(float, float);
+        callback drag-move(float, float);
+        callback drag-end();
     }
 
     export struct QuoteRow {
@@ -67,6 +72,8 @@ slint::slint! {
         in-out property <bool> menu-open: false;
         in-out property <float> menu-x: 0px / 1px;
         in-out property <float> menu-y: 0px / 1px;
+        in-out property <bool> dragging: false;
+        in-out property <bool> drag-moved: false;
 
         title: "A股行情监控";
         // 玻璃观感：窗口本身透明，底色由 bg-color 的 alpha（transparency 配置）决定
@@ -193,10 +200,25 @@ slint::slint! {
                     Bridge.menu-closed();
                 }
                 double-clicked => {
-                    // 双击收起主界面（与菜单「收起主界面」同路径）
-                    Bridge.hide-main();
+                    // 双击收起主界面（拖动后不误触）
+                    if !root.drag-moved { Bridge.hide-main(); }
                 }
                 pointer-event(event) => {
+                    // 全窗 TouchArea 盖在 WindowMoveArea 之上，会吞掉 its 按下事件：
+                    // 这里自己做手动拖拽（Rust 侧 set_position），保留点击/右键语义。
+                    if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                        root.dragging = true;
+                        root.drag-moved = false;
+                        Bridge.drag-begin(self.mouse-x / 1px, self.mouse-y / 1px);
+                    } else if event.kind == PointerEventKind.move && root.dragging {
+                        Bridge.drag-move(self.mouse-x / 1px, self.mouse-y / 1px);
+                    } else if event.kind == PointerEventKind.up && event.button == PointerEventButton.left && root.dragging {
+                        root.dragging = false;
+                        Bridge.drag-end();
+                    } else if event.kind == PointerEventKind.cancel && root.dragging {
+                        root.dragging = false;
+                        Bridge.drag-end();
+                    }
                     if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                         // PointerEvent 无坐标字段，用 TouchArea 的 mouse-x/mouse-y（逻辑像素）
                         root.menu-x = self.mouse-x / 1px;
@@ -376,6 +398,38 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
 
     register_callbacks(&ui, &app);
 
+    // 仅 debug 构建：用 Slint 自己的事件派发验证 TouchArea 拖拽回调链路。
+    #[cfg(debug_assertions)]
+    let _drag_test_timer = {
+        if std::env::var_os("STOCK_APP_DRAG_TEST").is_some() {
+            let weak = ui.as_weak();
+            let timer = slint::Timer::default();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(800),
+                move || {
+                    let Some(ui) = weak.upgrade() else { return };
+                    use slint::platform::{PointerEventButton, WindowEvent};
+                    let win = ui.window();
+                    win.dispatch_event(WindowEvent::PointerPressed {
+                        position: slint::LogicalPosition::new(50.0, 50.0),
+                        button: PointerEventButton::Left,
+                    });
+                    win.dispatch_event(WindowEvent::PointerMoved {
+                        position: slint::LogicalPosition::new(120.0, 90.0),
+                    });
+                    win.dispatch_event(WindowEvent::PointerReleased {
+                        position: slint::LogicalPosition::new(120.0, 90.0),
+                        button: PointerEventButton::Left,
+                    });
+                },
+            );
+            Some(timer)
+        } else {
+            None
+        }
+    };
+
     let result = ui.run();
     match &result {
         Ok(()) => crate::trace_log("main_window_slint: exit ok=true"),
@@ -390,6 +444,15 @@ pub fn run(app: Arc<Mutex<StockApp>>) -> Result<(), Box<dyn std::error::Error>> 
 /// 避免同时借用 ui 与捕获 ui 的自引用借用错误。
 fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
     let weak = ui.as_weak();
+    // 全窗 TouchArea 吞掉 WindowMoveArea 的按下事件，手动实现拖拽。
+    // 起点窗口坐标存逻辑像素（与 set_position(LogicalPosition) 同口径）。
+    #[derive(Default)]
+    struct DragState {
+        active: bool,
+        mouse: (f32, f32),
+        window: (f32, f32),
+    }
+    let drag = Arc::new(Mutex::new(DragState::default()));
     ui.global::<Bridge>().on_open_settings({
         let weak = weak.clone();
         let app = app.clone();
@@ -429,6 +492,76 @@ fn register_callbacks(ui: &MainWindowUi, app: &Arc<Mutex<StockApp>>) {
         move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_menu_open(false);
+            }
+        }
+    });
+    // TouchArea 的 mouse-x/y 是元素相对坐标：窗口一移动该值就反向变化，
+    // 用它算 delta 会来回震荡。拖窗必须用屏幕坐标（GetCursorPos）。
+    #[cfg(windows)]
+    fn cursor_logical(scale: f32, mx: f32, my: f32) -> Option<(f32, f32)> {
+        // 仅 debug 构建可用 Slint 合成事件验证拖拽路径；release 永远用真实屏幕坐标。
+        #[cfg(debug_assertions)]
+        if std::env::var_os("STOCK_APP_DRAG_TEST").is_some() {
+            return Some((mx, my));
+        }
+        let mut p = crate::win32::Point { x: 0, y: 0 };
+        if unsafe { crate::win32::GetCursorPos(&mut p) } == 0 {
+            return None;
+        }
+        Some((p.x as f32 / scale, p.y as f32 / scale))
+    }
+    #[cfg(not(windows))]
+    fn cursor_logical(_scale: f32, _mx: f32, _my: f32) -> Option<(f32, f32)> {
+        None
+    }
+    ui.global::<Bridge>().on_drag_begin({
+        let weak = weak.clone();
+        let drag = Arc::clone(&drag);
+        move |mx: f32, my: f32| {
+            let Some(ui) = weak.upgrade() else { return };
+            let scale = ui.window().scale_factor().max(0.001);
+            let Some(cursor) = cursor_logical(scale, mx, my) else { return };
+            let pos = ui.window().position();
+            *drag.lock().unwrap() = DragState {
+                active: true,
+                mouse: cursor,
+                window: (pos.x as f32 / scale, pos.y as f32 / scale),
+            };
+            ui.set_drag_moved(false);
+        }
+    });
+    ui.global::<Bridge>().on_drag_move({
+        let weak = weak.clone();
+        let drag = Arc::clone(&drag);
+        move |mx: f32, my: f32| {
+            let origin = {
+                let st = drag.lock().unwrap();
+                if !st.active {
+                    return;
+                }
+                st.window
+            };
+            let Some(ui) = weak.upgrade() else { return };
+            let scale = ui.window().scale_factor().max(0.001);
+            let Some(cursor) = cursor_logical(scale, mx, my) else { return };
+            let (dx, dy) = {
+                let st = drag.lock().unwrap();
+                (cursor.0 - st.mouse.0, cursor.1 - st.mouse.1)
+            };
+            // 3px 内的抖动视为点击，不移动窗口也不屏蔽双击
+            if dx.abs() < 3.0 && dy.abs() < 3.0 {
+                return;
+            }
+            ui.set_drag_moved(true);
+            ui.window()
+                .set_position(slint::LogicalPosition::new(origin.0 + dx, origin.1 + dy));
+        }
+    });
+    ui.global::<Bridge>().on_drag_end({
+        let drag = Arc::clone(&drag);
+        move || {
+            if let Ok(mut st) = drag.lock() {
+                st.active = false;
             }
         }
     });

@@ -74,6 +74,15 @@ slint::slint! {
         in property <bool> show-change: true;
         in property <bool> show-seal: true;
         in property <bool> show-dark: true;
+        // 列右缘（逻辑像素，由 taskbar_data::column_right_edges 下发）。
+        // 原实现所有数字列都 width=parent.width 且右对齐，文字全挤在窗口右缘。
+        in property <float> col-name-right: 0px / 1px;
+        in property <float> col-price-right: 0px / 1px;
+        in property <float> col-change-right: 0px / 1px;
+        in property <float> col-seal-right: 0px / 1px;
+        in property <float> col-dark-right: 0px / 1px;
+        in property <float> col-gap: 10px / 1px;
+        in property <float> col-edge-pad: 4px / 1px;
         // 顶部 2px 涨跌家数条分段宽度（无数据时整条红，同旧 paint_market_strip）
         in property <float> strip-up-w: 0px / 1px;
         in property <float> strip-flat-w: 0px / 1px;
@@ -166,62 +175,64 @@ slint::slint! {
                 for row in root.rows: Rectangle {
                     width: parent.width;
                     height: root.row-count > 0 ? parent.height / root.row-count : parent.height;
+                    // 名称列：左对齐，宽度到自己的右缘
                     Text {
-                        x: 0px;
+                        x: root.col-edge-pad * 1px;
                         y: 0px;
-                        width: parent.width;
+                        width: (root.col-name-right - root.col-edge-pad) * 1px;
                         height: parent.height;
                         text: row.name;
                         color: row.color;
-                        font-size: 12px;
+                        font-size: 10px;
                         font-weight: 700;
                         horizontal-alignment: left;
                         vertical-alignment: center;
                     }
+                    // 数字列：x = 上一列右缘 + 列间隙，width = 自己的右缘 - x
                     if root.show-price: Text {
-                        x: 0px;
+                        x: (root.col-name-right + root.col-gap) * 1px;
                         y: 0px;
-                        width: parent.width;
+                        width: (root.col-price-right - root.col-name-right - root.col-gap) * 1px;
                         height: parent.height;
                         text: row.price;
                         color: row.color;
-                        font-size: 12px;
+                        font-size: 10px;
                         font-weight: 700;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                     }
                     if root.show-change: Text {
-                        x: 0px;
+                        x: (root.col-price-right + root.col-gap) * 1px;
                         y: 0px;
-                        width: parent.width;
+                        width: (root.col-change-right - root.col-price-right - root.col-gap) * 1px;
                         height: parent.height;
                         text: row.change;
                         color: row.color;
-                        font-size: 12px;
+                        font-size: 10px;
                         font-weight: 700;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                     }
                     if root.show-seal: Text {
-                        x: 0px;
+                        x: (root.col-change-right + root.col-gap) * 1px;
                         y: 0px;
-                        width: parent.width;
+                        width: (root.col-seal-right - root.col-change-right - root.col-gap) * 1px;
                         height: parent.height;
                         text: row.seal;
                         color: row.seal-color;
-                        font-size: 12px;
+                        font-size: 10px;
                         font-weight: 700;
                         horizontal-alignment: right;
                         vertical-alignment: center;
                     }
                     if root.show-dark: Text {
-                        x: 0px;
+                        x: (root.show-seal ? root.col-seal-right : root.col-change-right) * 1px + root.col-gap * 1px;
                         y: 0px;
-                        width: parent.width;
+                        width: (root.col-dark-right - (root.show-seal ? root.col-seal-right : root.col-change-right) - root.col-gap) * 1px;
                         height: parent.height;
                         text: row.dark;
                         color: row.dark-color;
-                        font-size: 12px;
+                        font-size: 10px;
                         font-weight: 700;
                         horizontal-alignment: right;
                         vertical-alignment: center;
@@ -409,6 +420,23 @@ fn render(ui: &BarWindow, snap: &BarSnapshot) {
     ui.set_show_change(cols.contains(&BarColumn::Change));
     ui.set_show_seal(cols.contains(&BarColumn::Seal));
     ui.set_show_dark(cols.contains(&BarColumn::Dark));
+    // 2026-12-15 实机修复：原 Slint 所有数字列 width=parent.width + 右对齐，
+    // 文字全叠在窗口右缘。按数据层固定列宽下发各列右缘，Slint 侧分列渲染。
+    let edges = taskbar_data::column_right_edges(0.0, &cols);
+    let right_of = |c: BarColumn| {
+        cols.iter()
+            .position(|x| *x == c)
+            .and_then(|i| edges.get(i))
+            .copied()
+            .unwrap_or(0.0)
+    };
+    ui.set_col_name_right(right_of(BarColumn::Name));
+    ui.set_col_price_right(right_of(BarColumn::Price));
+    ui.set_col_change_right(right_of(BarColumn::Change));
+    ui.set_col_seal_right(right_of(BarColumn::Seal));
+    ui.set_col_dark_right(right_of(BarColumn::Dark));
+    ui.set_col_gap(taskbar_data::COL_GAP);
+    ui.set_col_edge_pad(taskbar_data::EDGE_PAD);
 
     // 涨跌家数条分段宽度（同旧 paint_market_strip：无数据整条红）
     let b = snap.breadth;
