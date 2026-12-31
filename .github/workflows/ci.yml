@@ -144,3 +144,28 @@ jobs:
         if: ${{ github.event_name == 'push' }}
         run: cargo test --test live_smoke -- --ignored --nocapture
         continue-on-error: true
+
+  # Windows 桌面版在线编译：release 构建 stock-app。GPUI 着色器编译需要 Windows
+  # SDK 的 fxc.exe，runner 上按最新 SDK 版本动态定位；只验证可在线编译，不打包不发布。
+  desktop-release-build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop
+      - name: 定位 Windows SDK fxc.exe（GPUI 着色器编译）
+        id: fxc
+        shell: pwsh
+        run: |
+          $kits = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+          $fxc = Get-ChildItem -Path (Join-Path $kits '*\x64\fxc.exe') -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found under $kits" }
+          "path=$($fxc.FullName)" >> $env:GITHUB_OUTPUT
+          Write-Host "GPUI_FXC_PATH=$($fxc.FullName)"
+      - name: release 构建 stock-app
+        run: cargo build -p stock-app --release
+        env:
+          GPUI_FXC_PATH: ${{ steps.fxc.outputs.path }}

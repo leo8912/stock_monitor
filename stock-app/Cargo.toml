@@ -1,6 +1,6 @@
 [package]
 name = "stock-app"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2021"
 description = "股票监控桌面应用（GPUI）：真实行情 + 涨跌着色 + 定时刷新"
 license = "MIT"
@@ -22,6 +22,11 @@ chrono = "0.4"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 # GPUI 文本输入组件按字素簇移动光标（gpui_input.rs，来自官方 input 示例）。
 unicode-segmentation = "1"
+# 在线更新：GitHub Release 检查（reqwest blocking + native-tls，与 easyquotation
+# 共用同一 TLS 栈）+ 多镜像加速下载 + SHA-256 校验 + zip 解压自安装。
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "gzip", "deflate", "native-tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
 
 # 仅一套 UI 栈：主窗 / 行情条 / 设置窗 / 波浪与指标弹窗全部由 GPUI 绘制。
 

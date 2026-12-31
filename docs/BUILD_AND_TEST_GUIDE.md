@@ -53,7 +53,7 @@ D:\code\stock\.venv\Scripts\python.exe -c "import easyquotation; print('venv OK'
 
 - 改 `.rs` 后（尤其经 ops_edit_file）文件修改时间可能不变，cargo 会误判「无改动」跳过重编译。改完先 touch 或核对产物时间戳：
   `(Get-Item stock-app\src\main.rs).LastWriteTime = Get-Date`
-- 每次真正重编译 `build.rs` 会递增 `target\stock-app-build-counter.txt`，读取 `Cargo.toml` 的语义版本并产出 `0.1.0+buildN.YYYYMMDD-HHMMSS`。交付时报告这个版本号，并核对部署后的 exe 与 `trace.log`。语义版本升级与运行标签规则见 [`VERSIONING.md`](VERSIONING.md)。
+- 每次真正重编译 `build.rs` 会递增 `target\stock-app-build-counter.txt`，读取 `Cargo.toml` 的语义版本并产出 `1.1.0+buildN.YYYYMMDD-HHMMSS`。交付时报告这个版本号，并核对部署后的 exe 与 `trace.log`。语义版本升级与运行标签规则见 [`VERSIONING.md`](VERSIONING.md)。
 
 ### 2.2 格式与构建
 

@@ -36,7 +36,7 @@
 - 设置窗按 docs/SETTINGS_IA_PROPOSAL.md §0 **六页**固定顺序（自选股→常规→外观→提醒→历史通知→关于；2026-12-22 用户确认保留历史通知页），除历史通知只读浏览外自动保存立即生效；未接线配置位不上 UI。`scripts/check_desktop_settings.py` 已改为扫描 `settings_gpui.rs`（六页 / 13 个开关或步进键）。
 - 部署（用户要求每次修改都自动执行）：cargo build -p stock-app --release → 结束 D:\软件\stock-app\stock-app.exe 进程 → 复制 target/release/stock-app.exe 到 D:\软件\stock-app\ 并启动。
 - 改 .rs 后（尤其经 ops_edit_file）LastWriteTime 可能不变，cargo 会误判「无改动」跳过重编译：改完先 touch 源文件或核对 exe 时间戳再 build。
-- 版本号规则（2026-12-22 规范）：四份 `Cargo.toml` 的 `[package].version` 同为 SemVer 真源（当前 0.1.0）；`stock-app/build.rs` 读取该语义版本，每次真正重编译自动在本地运行标签追加 `+buildN.YYYYMMDD-HHMMSS`（N 仅本机计数，递增；标签不是 SemVer 优先级，不手改生成物）。cargo 输出、`--help`、`trace.log` 三处可见；每次编译后必须报告版本并核对部署 exe 时间/哈希/版本。何时升 patch/minor/major 与打包流程见 `docs/VERSIONING.md`。
+- 版本号规则（2026-12-22 规范）：四份 `Cargo.toml` 的 `[package].version` 同为 SemVer 真源（当前 1.1.0，2026-12-31 正式发布）；`stock-app/build.rs` 读取该语义版本，每次真正重编译自动在本地运行标签追加 `+buildN.YYYYMMDD-HHMMSS`（N 仅本机计数，递增；标签不是 SemVer 优先级，不手改生成物）。cargo 输出、`--help`、`trace.log` 三处可见；每次编译后必须报告版本并核对部署 exe 时间/哈希/版本。何时升 patch/minor/major 与打包流程见 `docs/VERSIONING.md`。
 - 数据层/业务层改动需与 Python 真源对拍（scripts/parity*.py，用 D:\code\stock\.venv 的 python），契约以 docs/endpoint-contract.md 为准。
 - `stock-app` 的窗口层只发 `UiCommand` / 执行 `UiEffect`；业务经 `StockApp::dispatch`、`UiFrame`、`bar_snapshot()` 交互。后台行情/广度/暗盘走 `app/inbox.rs::WorkerInbox` 最新值合并，封单提醒独立 FIFO，不要在 UI 合并快照时丢掉提醒。
 - 行情、暗盘、广度轮询受 `app/polling.rs::should_poll_market_now()` 闸门控制：开市时段外、周末、节假日及午休/收盘 10 分钟后暂停，开盘自动恢复；改取数循环时保留门控。

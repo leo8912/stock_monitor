@@ -1,17 +1,35 @@
 # Changelog
 
-本文件记录 `easyquotation-rs`（4-crate workspace）在本地仓库中的交付事实。
+本文件记录本 workspace（easyquotation / pyeasyquotation / stock-core / stock-app）
+的交付事实。仓库位于 `D:\code\stock`。
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)；版本策略见
 [docs/VERSIONING.md](docs/VERSIONING.md)，语义化版本参见
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
-> **重要说明**：4 份 `Cargo.toml` 的 `version` 目前全部是 `0.1.0`，本仓库
-> **未打 tag、未发布到 crates.io、也没有 `git remote`**。因此本文件不写发布日期，
-> 也不记录任何未实际发生的版本号。下面 `[0.1.0]` 段汇总阶段 0~4 已实跑验收的交付，
-> `[Unreleased]` 段记录阶段 5 已落地但尚未发布的增量。两段都不代表「已上线」。
+> **重要说明**：4 份 `Cargo.toml` 的 `version` 统一为 `1.1.0`（2026-12-31 起正式
+> 对外发布）。仓库已于 2026-12-31 迁移到 `D:\code\stock`，远端
+> <https://github.com/leo8912/stock_monitor>；正式发布以 `v*` tag + GitHub Release
+> 为准，桌面版 zip / SHA-256 / version.json 由 CI 自动构建并挂到 Release。crates.io
+> 仍未发布。`[1.1.0]` 段汇总本次发布已实跑验收的交付；`[0.1.0]` 段保留阶段 0~4
+> 的历史交付记录。
 
 ## [Unreleased]
+
+_暂无未发布增量。_
+
+## [1.1.0] - 2026-12-31
+
+### 在线更新：检查更新 / 多镜像加速下载 / 自动安装（2026-12-31）
+- **原因**：程序此前只能手动替换 `D:\软件\stock-app` 下的 exe；仓库迁移后具备 GitHub Release 渠道，需要把设置窗的「检查更新」从占位接入真实更新源，并支持在线更新，下载走多个加速镜像自动择优。
+- **修改**：① 新增 `stock-app/src/updater.rs`：`check_latest_release()` 查询 `leo8912/stock_monitor` 的 Release 列表（`/releases?per_page=20`），忽略 draft / prerelease / 旧 Python 版 `stock_monitor_*` tag 及缺 `stock-app-*.zip` 资产的条目，取过滤后最高版本做语义三段比较；`download_and_install()` 下载 zip → 拉 `.zip.sha256` → SHA-256 校验 → 解压（`enclosed_name` 防 zip-slip）→ 包内 version.json `semantic_version` 与发布版本核对 → 复用 `stock-core::update_install` 渲染 GBK 安装脚本（BAT 全实例 taskkill + xcopy + 重启，VBS 静默执行）并启动。② 加速：内置镜像前缀 `gh-proxy.com` / `gh-proxy.org` / `ghfast.top` / `ghproxy.net` / 官方直连（2026-12-31 本机实测前两者与直连均 HTTP 200），按优先级自动切换（发布 API 与资产下载都走镜像循环），下载支持 Range 断点续传（206 续传 / 200 重下 / 416 清半成品换源），每 256KB 推送进度。③ `settings_gpui.rs` 关于页：检查更新真实接入（后台线程 + 200ms 进度泵），发现新版本时出现「下载并安装 vX.Y.Z」按钮，进度实时回填状态行，安装成功后延迟 1.5s 退出设置进程、由安装脚本重启主程序。④ `main.rs` 新增 `--check-update` CLI（退出码 0=最新 / 1=有新版 / 2=失败）与帮助文本。⑤ `stock-app/Cargo.toml` 新增 `reqwest 0.12`（blocking/json/gzip/deflate/native-tls，与 easyquotation 共用同一 TLS 栈）、`zip 2`、`sha2 0.10`。
+- **文件**：`stock-app/src/updater.rs`（新）、`stock-app/src/settings_gpui.rs`、`stock-app/src/main.rs`、`stock-app/Cargo.toml`、`Cargo.lock`、`CHANGELOG.md`。
+- **验证**：`cargo fmt --all` 通过；`cargo clippy -p stock-app -- -D warnings` 通过；`cargo test -p stock-app` **155 通过 / 0 失败**（新增 4 条：tag 解析含旧 Python tag 拒绝、语义版本比较、sha 文本解析、`pick_latest_update` 过滤与择高）；部署 `1.1.0+build8.20261231-153533` 实测 `--check-update` 输出「已是最新版本 1.1.0。」，`trace.log` 记 `fetched 20 releases via https://gh-proxy.com/`，旧 Python 的 `stock_monitor_v4.11.0` 被正确忽略。
+- **影响范围**：仅在用户点击「检查更新 / 下载并安装」或传 `--check-update` 时发起网络请求（GitHub API + Release 资产 + 镜像前缀）；不改行情取数、轮询闸门、提醒、存储与配置；安装脚本沿用 `update_install` 既有模板。
+- **回滚**：回退上述源码/清单文件后重编译；镜像列表在 `updater.rs` 的 `MIRROR_PREFIXES` 常量，失效镜像可直接删除。
+
+### 仓库迁移：合并进 D:\code\stock，旧 Python 版归档（2026-12-31）
+- **内容**：本 workspace 并入 `D:\code\stock` 仓库（保留双方 git 历史，unrelated histories merge）；旧 Python 实现（`stock_monitor`）整体移入 `_archive/2026-12-31-python-legacy/` 只读保留，`D:\code\stock\.venv` 仍供对拍脚本使用；`scripts/package_desktop.ps1` 拼音库默认路径改指归档库，`AGENTS.md` 仓库定位同步改写为「Rust 实现单一真源」。GitHub Actions 提供 Windows 在线构建与 `v*` tag 发布。
 
 ### 休市启动/改自选补取一次最新行情与收盘数据正常着色（2026-12-29）
 - **原因**：15:16（收盘宽限 10 分钟后）重启程序时，休市闸门已关闭，行情/暗盘/广度 worker 不再发请求，首次启动没有任何样本，主窗与行情条全部停在「等待」；另外 `Quotes::display` 仅按超时置灰，未区分休市时段，休市展示当日收盘价也会被灰显。

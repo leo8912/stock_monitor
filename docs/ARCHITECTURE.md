@@ -92,7 +92,7 @@ Win32 协调线程（taskbar.rs::spawn_coordinator，与渲染栈无关）
 | 行情条配置 | 进程级 `taskbar_data::BAR_CONFIG` | 由 `taskbar::configure(&AppConfig)` 下发，环境变量显式值优先 |
 | 指标观察规则与记录 | `data\indicator_lab.sqlite` + `stock-app/src/indicator_lab.rs::active_lab_rule` | 每个规则版本带创建时间；设置窗历史通知页读取该库 |
 | UI 命令 / 效果 / 帧 | `StockApp::dispatch` 的 `UiCommand` / `UiEffect` + `UiFrame` | 窗口层只执行窗口动作，不直接读写业务状态；后台经 `WorkerInbox` 交付 |
-| 构建版本 | `stock-app/build.rs` → `0.1.0+buildN.YYYYMMDD-HHMMSS` | `--help`、trace.log、cargo 输出可见；计数器 `target/stock-app-build-counter.txt` |
+| 构建版本 | `stock-app/build.rs` → `1.1.0+buildN.YYYYMMDD-HHMMSS` | `--help`、trace.log、cargo 输出可见；计数器 `target/stock-app-build-counter.txt` |
 | UI 视觉规范 | `docs/UI_STYLE_SPEC.md`（人读规范）+ `stock-app/src/gpui_theme.rs`（颜色、界面字体与占位色令牌） | 各 GPUI 窗口只从主题模块取色；字号、圆角、布局尺寸仍按组件局部 |
 
 ## 6. 质量门禁（2026-12-22 现状）

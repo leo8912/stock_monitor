@@ -1,0 +1,46 @@
+name: Release
+
+# 正式发布：推 v* tag 自动构建 Windows 桌面包并挂到 GitHub Release。
+# 资产由 scripts/package_desktop.ps1 产出：stock-app-<版本>.zip / .zip.sha256
+# （包内含 version.json，供在线更新器校验包与发布版本一致）。
+# 更新器按 stock-app- 前缀 + .zip 后缀匹配资产，SHA-256 文件名 = zip 名 + .sha256。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  package-desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: desktop-release
+      # package_desktop.ps1 自带：fmt/clippy/test/静态门禁 → fxc.exe 自动定位 →
+      # release 构建 → dist/stock-app-<version>/ + zip + SHA-256 + zip 回读校验。
+      - name: 打包桌面版（门禁 → 构建 → dist 包）
+        shell: pwsh
+        run: powershell -ExecutionPolicy Bypass -File scripts\package_desktop.ps1
+      - name: 上传构建产物（便于排查）
+        uses: actions/upload-artifact@v4
+        with:
+          name: stock-app-dist
+          path: dist/stock-app-*/*
+          if-no-files-found: error
+      - name: 发布到 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/stock-app-*.zip
+            dist/stock-app-*.zip.sha256
+          generate_release_notes: true
+          draft: false
+          prerelease: ${{ contains(github.ref_name, '-') }}

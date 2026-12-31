@@ -6,6 +6,7 @@
 
 use crate::gpui_theme as theme;
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
@@ -437,6 +438,14 @@ struct SettingsApp {
     autostart: bool,
     status: String,
     update_status: String,
+    /// 在线更新：检查 / 下载安装进行中（按钮防重入）。
+    update_busy: bool,
+    /// 泵活性：Checked / Done 事件处理后置 false，泵循环随之退出。
+    update_pumping: bool,
+    /// 检查到的新版本；非空时关于页出现「下载并安装」按钮。
+    pending_update: Option<crate::updater::PendingUpdate>,
+    /// 后台更新线程 → UI 的进度事件队列（泵每 200ms 抽干）。
+    update_events: Arc<Mutex<Vec<crate::updater::ProgressEvent>>>,
     undo: Option<(String, usize)>,
     undo_visible: bool,
     undo_gen: u64,
@@ -481,6 +490,10 @@ impl SettingsApp {
             autostart,
             status: startup_error.unwrap_or_else(|| STATUS_DEFAULT.to_string()),
             update_status: String::new(),
+            update_busy: false,
+            update_pumping: false,
+            pending_update: None,
+            update_events: Arc::new(Mutex::new(Vec::new())),
             undo: None,
             undo_visible: false,
             undo_gen: 0,
@@ -828,12 +841,138 @@ impl SettingsApp {
     }
 
     fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.update_pumping = true;
+        self.pending_update = None;
         self.update_status = format!(
-            "当前版本 {}；尚未接入更新源，无法判断是否有新版本。",
+            "当前版本 {}；正在检查更新…",
             crate::build_version::BUILD_VERSION
         );
-        crate::trace_log("check-update clicked: no update source configured");
         cx.notify();
+        let events = Arc::clone(&self.update_events);
+        std::thread::spawn(move || {
+            let result = crate::updater::check_latest_release();
+            if let Ok(mut q) = events.lock() {
+                q.push(crate::updater::ProgressEvent::Checked(result));
+            }
+        });
+        self.start_update_pump(cx);
+    }
+
+    /// 下载并安装检查到的新版本：后台线程跑完整流程，泵把进度回填到状态行。
+    fn start_download_and_install(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_update.clone() else {
+            return;
+        };
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        self.update_pumping = true;
+        self.update_status = format!("准备更新 {}…", pending.version);
+        crate::trace_log(&format!(
+            "settings_gpui update: start download {}",
+            pending.version
+        ));
+        cx.notify();
+        let events = Arc::clone(&self.update_events);
+        std::thread::spawn(move || {
+            crate::updater::download_and_install(&pending, &events);
+        });
+        self.start_update_pump(cx);
+    }
+
+    /// 200ms 泵：抽干进度队列 → 状态行；Checked / Done 后停泵。
+    /// 成功安装后延迟 1.5s 退出设置进程，由安装脚本负责重启主程序。
+    fn start_update_pump(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let batch = match this.update(cx, |this, _cx| {
+                this.update_events
+                    .lock()
+                    .map(|mut q| q.drain(..).collect::<Vec<_>>())
+                    .unwrap_or_default()
+            }) {
+                Ok(batch) => batch,
+                Err(_) => break,
+            };
+            let mut quit_success = false;
+            let alive = this
+                .update(cx, |this, cx| {
+                    for event in batch {
+                        match event {
+                            crate::updater::ProgressEvent::Msg(msg) => {
+                                this.update_status = msg;
+                            }
+                            crate::updater::ProgressEvent::Checked(result) => {
+                                this.update_busy = false;
+                                this.update_pumping = false;
+                                match result {
+                                    Ok(Some(pending)) => {
+                                        crate::trace_log(&format!(
+                                            "settings_gpui update: found {}",
+                                            pending.version
+                                        ));
+                                        this.update_status = format!(
+                                            "发现新版本 {}（当前 {}）",
+                                            pending.version,
+                                            crate::build_version::BUILD_VERSION
+                                        );
+                                        this.pending_update = Some(pending);
+                                    }
+                                    Ok(None) => {
+                                        this.update_status = format!(
+                                            "已是最新版本 {}",
+                                            crate::build_version::BUILD_VERSION
+                                        );
+                                    }
+                                    Err(e) => {
+                                        this.update_status = format!("检查更新失败：{e}");
+                                    }
+                                }
+                            }
+                            crate::updater::ProgressEvent::Done(result) => {
+                                this.update_busy = false;
+                                this.update_pumping = false;
+                                match result {
+                                    Ok(msg) => {
+                                        this.update_status = msg;
+                                        quit_success = true;
+                                    }
+                                    Err(e) => {
+                                        this.update_status = format!("更新失败：{e}");
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    cx.notify();
+                })
+                .is_ok();
+            if !alive {
+                break;
+            }
+            if quit_success {
+                // 给用户留出看清提示的时间，随后由安装脚本重启主程序。
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.quit());
+                break;
+            }
+            if !this
+                .update(cx, |this, _cx| this.update_pumping)
+                .unwrap_or(false)
+            {
+                break;
+            }
+        })
+        .detach();
     }
 
     // ── 控件 ────────────────────────────────────────────────────────
@@ -1915,6 +2054,26 @@ impl SettingsApp {
             .text_color(rgb(theme::ACCENT_SOFT))
             .on_click(cx.listener(|this, _, _, cx| this.check_update(cx)))
             .child("检查更新");
+        let install = self.pending_update.as_ref().map(|pending| {
+            let label = format!("下载并安装 v{}", pending.version);
+            div()
+                .id("install-update")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(32.0))
+                .px(px(18.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .bg(rgba(theme::ACCENT_12))
+                .border_1()
+                .border_color(rgba(theme::ACCENT_45))
+                .hover(|s| s.bg(rgba(theme::ACCENT_20)))
+                .text_size(px(12.0))
+                .text_color(rgb(theme::ACCENT_SOFT))
+                .on_click(cx.listener(|this, _, _, cx| this.start_download_and_install(cx)))
+                .child(label)
+        });
         div()
             .flex()
             .flex_col()
@@ -1956,6 +2115,7 @@ impl SettingsApp {
                     .items_center()
                     .gap(px(14.0))
                     .child(check)
+                    .children(install)
                     .when(!self.update_status.is_empty(), |s| {
                         s.child(
                             text_base(self.update_status.clone())

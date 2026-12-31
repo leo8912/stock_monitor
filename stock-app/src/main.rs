@@ -51,6 +51,7 @@ mod settings_logic;
 #[cfg(windows)]
 mod taskbar;
 mod taskbar_data;
+mod updater;
 #[cfg(windows)]
 mod win32;
 mod window;
@@ -73,6 +74,7 @@ const HELP_TEXT: &str = "\
   --push               保留参数名，等价 --push-dry-run
   --trigger-export     手动触发全部导出任务（不置位、不启动后台线程）
   --settings-ui        打开 GPUI 设置窗（独立进程；修改自动保存、立即生效）
+  --check-update       检查 GitHub Release 是否有新版本（打印结果，不下载）
   --ai-test [代码]     用一条合成的封单骤降事件跑一次 AI 解读并打印结果（不弹窗）
   --autostart          开机启动专用：启动后直接收起到托盘，不弹出主窗
   --help / -h          显示本帮助
@@ -98,6 +100,8 @@ pub enum CliAction {
     SettingsUi,
     /// `--ai-test [代码]`：跑一次 AI 解读并打印结果（不弹窗、不写提醒状态）。
     AiTest,
+    /// `--check-update`：检查在线更新并打印（退出码 0=最新 / 1=有新版 / 2=失败）。
+    CheckUpdate,
 }
 
 /// CLI 参数（阶段 3 / S3-06）。
@@ -149,6 +153,7 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
                 out.push = true;
             }
             "--trigger-export" => out.action = CliAction::TriggerExport,
+            "--check-update" => out.action = CliAction::CheckUpdate,
             "--settings-ui" => out.action = CliAction::SettingsUi,
             "--ai-test" => {
                 out.action = CliAction::AiTest;
@@ -636,6 +641,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         CliAction::PushDryRun => run_push_dry_run(&cli),
         CliAction::TriggerExport => run_trigger_export(&cli),
         CliAction::AiTest => run_ai_test(&cli),
+        // 在线更新检查：退出码即结果（0=已是最新 / 1=有新版本 / 2=检查失败）。
+        // 「有新版本」不是错误，无法用 Result 表达，非零码直接定退出码。
+        CliAction::CheckUpdate => {
+            let code = updater::cli_check_update();
+            if code != 0 {
+                std::process::exit(code);
+            }
+            Ok(())
+        }
         // 独立 GPUI 设置窗进程，阻塞到窗口关闭；不进主窗单实例 Guard。
         CliAction::SettingsUi => {
             // 设置窗防重复：命名互斥已被占用时只激活原窗口，不再开第二个。
