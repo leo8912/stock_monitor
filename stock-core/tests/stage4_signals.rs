@@ -439,6 +439,9 @@ fn cargo_lock_and_toml_unchanged() {
         "gpui_platform",
         // GPUI 文本输入组件按字素簇移动光标（gpui_input.rs，来自官方 input 示例）。
         "unicode-segmentation",
+        // 2026-12-31 v1.1.0 在线更新：SHA-256 校验与 zip 解压自安装。
+        "zip",
+        "sha2",
     ];
     let crate_tomls = [
         "stock-core/Cargo.toml",

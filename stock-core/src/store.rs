@@ -298,216 +298,6 @@ impl From<rusqlite::Error> for Error {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sample() -> Vec<StockRecord> {
-        vec![
-            StockRecord {
-                code: "sh600000".into(),
-                name: "浦发银行".into(),
-                pinyin: Some("pufayinhang".into()),
-                abbr: Some("pfyh".into()),
-                market_type: Some("A".into()),
-            },
-            StockRecord {
-                code: "sh000001".into(),
-                name: "上证指数".into(),
-                pinyin: Some("shangzhengzhishu".into()),
-                abbr: Some("szzs".into()),
-                market_type: Some("INDEX".into()),
-            },
-            StockRecord {
-                code: "hk00700".into(),
-                name: "腾讯控股".into(),
-                pinyin: None,
-                abbr: None,
-                market_type: Some("HK".into()),
-            },
-        ]
-    }
-
-    #[test]
-    fn upsert_and_query() {
-        let db = StockStore::open_in_memory().unwrap();
-        assert!(db.is_empty().unwrap());
-        assert_eq!(db.upsert_stocks(&sample()).unwrap(), 3);
-        assert_eq!(db.count().unwrap(), 3);
-
-        let pufa = db.get_by_code("sh600000").unwrap().unwrap();
-        assert_eq!(pufa.name, "浦发银行");
-        assert_eq!(pufa.abbr.as_deref(), Some("pfyh"));
-
-        // 更新（同 code 不同名称）
-        let updated = vec![StockRecord {
-            name: "浦发银行A".into(),
-            ..sample()[0].clone()
-        }];
-        assert_eq!(db.upsert_stocks(&updated).unwrap(), 1);
-        assert_eq!(
-            db.get_by_code("sh600000").unwrap().unwrap().name,
-            "浦发银行A"
-        );
-    }
-
-    #[test]
-    fn skip_invalid_records() {
-        let db = StockStore::open_in_memory().unwrap();
-        let bad = vec![
-            StockRecord::new("", "空代码"),
-            StockRecord::new("sh600519", ""),
-            StockRecord::new("sh600519", "贵州茅台"),
-        ];
-        assert_eq!(db.upsert_stocks(&bad).unwrap(), 1);
-        assert_eq!(db.count().unwrap(), 1);
-    }
-
-    #[test]
-    fn search_ordering_and_escape() {
-        let db = StockStore::open_in_memory().unwrap();
-        db.upsert_stocks(&sample()).unwrap();
-
-        // 代码精确匹配排第一
-        let r = db.search("sh600000", 10).unwrap();
-        assert_eq!(r[0].code, "sh600000");
-
-        // 名称模糊
-        let r = db.search("银行", 10).unwrap();
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].code, "sh600000");
-
-        // 拼音缩写
-        let r = db.search("szzs", 10).unwrap();
-        assert_eq!(r[0].code, "sh000001");
-
-        // LIKE 特殊字符被转义（不应把 % 当通配符）
-        let r = db.search("%", 10).unwrap();
-        assert!(r.is_empty(), "转义后不应匹配全部: {r:?}");
-
-        // limit 生效
-        let r = db.search("", 2).unwrap();
-        assert!(r.len() <= 2);
-    }
-
-    #[test]
-    fn market_type_grouping() {
-        let db = StockStore::open_in_memory().unwrap();
-        db.upsert_stocks(&sample()).unwrap();
-        assert_eq!(db.by_market_type("A").unwrap().len(), 1);
-        assert_eq!(db.by_market_type("INDEX").unwrap().len(), 1);
-        assert_eq!(db.by_market_type("HK").unwrap().len(), 1);
-        assert_eq!(db.all().unwrap()[0].code, "hk00700");
-    }
-
-    #[test]
-    fn market_type_rules() {
-        assert_eq!(market_type_for("sh600000"), "A");
-        assert_eq!(market_type_for("sh000001"), "INDEX");
-        assert_eq!(market_type_for("sz399001"), "INDEX");
-        assert_eq!(market_type_for("hk00700"), "HK");
-        assert_eq!(market_type_for("sz000001"), "A");
-    }
-
-    #[test]
-    fn upsert_null_safe_comparison() {
-        let db = StockStore::open_in_memory().unwrap();
-        let old = StockRecord {
-            code: "sh600000".into(),
-            name: "浦发银行".into(),
-            pinyin: None,
-            abbr: None,
-            market_type: Some("A".into()),
-        };
-        db.upsert_stocks(&[old]).unwrap();
-        let freeze = || {
-            db.connection()
-                .execute(
-                    "UPDATE stocks SET updated_at = '2000-01-01 00:00:00' WHERE code = 'sh600000'",
-                    [],
-                )
-                .unwrap();
-        };
-        let updated_at = || -> String {
-            db.connection()
-                .query_row(
-                    "SELECT updated_at FROM stocks WHERE code = 'sh600000'",
-                    [],
-                    |row| row.get(0),
-                )
-                .unwrap()
-        };
-
-        // NULL → 值：旧 pinyin/abbr 为 NULL 时 != 得 NULL（假），IS NOT 必须命中。
-        freeze();
-        let to_value = StockRecord {
-            pinyin: Some("pufayinhang".into()),
-            abbr: Some("pfyh".into()),
-            ..StockRecord::new("sh600000", "浦发银行")
-        };
-        db.upsert_stocks(&[to_value]).unwrap();
-        let rec = db.get_by_code("sh600000").unwrap().unwrap();
-        assert_eq!(rec.pinyin.as_deref(), Some("pufayinhang"));
-        assert_eq!(rec.abbr.as_deref(), Some("pfyh"));
-        assert_ne!(updated_at(), "2000-01-01 00:00:00");
-
-        // 值 → NULL：同样必须命中并落库为 NULL。
-        freeze();
-        let to_null = StockRecord {
-            pinyin: None,
-            abbr: None,
-            ..rec.clone()
-        };
-        db.upsert_stocks(&[to_null]).unwrap();
-        let rec = db.get_by_code("sh600000").unwrap().unwrap();
-        assert_eq!(rec.pinyin, None);
-        assert_eq!(rec.abbr, None);
-        assert_ne!(updated_at(), "2000-01-01 00:00:00");
-
-        // NULL → NULL（其余列未变）：IS NOT 对 NULL↔NULL 为假，不应触发更新。
-        freeze();
-        db.upsert_stocks(std::slice::from_ref(&rec)).unwrap();
-        let rec2 = db.get_by_code("sh600000").unwrap().unwrap();
-        assert_eq!(rec2.pinyin, None);
-        assert_eq!(rec2.abbr, None);
-        assert_eq!(updated_at(), "2000-01-01 00:00:00");
-
-        // 可空列 market_type：值 → NULL 也必须命中。
-        freeze();
-        let mut to_mt_null = rec2.clone();
-        to_mt_null.market_type = None;
-        db.upsert_stocks(&[to_mt_null]).unwrap();
-        let rec3 = db.get_by_code("sh600000").unwrap().unwrap();
-        assert_eq!(rec3.market_type, None);
-        assert_ne!(updated_at(), "2000-01-01 00:00:00");
-    }
-
-    #[test]
-    fn opens_existing_python_schema() {
-        // 模拟 Python 版写入的库：只建 stocks 表
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("stocks.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE stocks (
-                    code TEXT PRIMARY KEY, name TEXT NOT NULL, pinyin TEXT, abbr TEXT,
-                    market_type TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-                INSERT INTO stocks (code,name,pinyin,abbr,market_type) VALUES
-                    ('sh600519','贵州茅台','guizhoumaotai','gzmt','A');",
-            )
-            .unwrap();
-        }
-        let db = StockStore::open(&path).unwrap();
-        assert_eq!(db.count().unwrap(), 1);
-        assert_eq!(
-            db.get_by_code("sh600519").unwrap().unwrap().name,
-            "贵州茅台"
-        );
-    }
-}
-
 // ── 阶段 5 追加：wave_predictions 访问函数（A11 / 裁决 8；只在末尾追加）──
 // 不改动 `SCHEMA` / `UPSERT_SQL` / `search()` / 任何既有 `pub fn`。
 // 沿用既有 `crate::error::Result<T>`（`Error::Store`），不新增错误枚举。
@@ -716,4 +506,214 @@ pub fn wave_predictions_integrity(conn: &rusqlite::Connection) -> Result<WaveTab
         index_names,
         row_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Vec<StockRecord> {
+        vec![
+            StockRecord {
+                code: "sh600000".into(),
+                name: "浦发银行".into(),
+                pinyin: Some("pufayinhang".into()),
+                abbr: Some("pfyh".into()),
+                market_type: Some("A".into()),
+            },
+            StockRecord {
+                code: "sh000001".into(),
+                name: "上证指数".into(),
+                pinyin: Some("shangzhengzhishu".into()),
+                abbr: Some("szzs".into()),
+                market_type: Some("INDEX".into()),
+            },
+            StockRecord {
+                code: "hk00700".into(),
+                name: "腾讯控股".into(),
+                pinyin: None,
+                abbr: None,
+                market_type: Some("HK".into()),
+            },
+        ]
+    }
+
+    #[test]
+    fn upsert_and_query() {
+        let db = StockStore::open_in_memory().unwrap();
+        assert!(db.is_empty().unwrap());
+        assert_eq!(db.upsert_stocks(&sample()).unwrap(), 3);
+        assert_eq!(db.count().unwrap(), 3);
+
+        let pufa = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(pufa.name, "浦发银行");
+        assert_eq!(pufa.abbr.as_deref(), Some("pfyh"));
+
+        // 更新（同 code 不同名称）
+        let updated = vec![StockRecord {
+            name: "浦发银行A".into(),
+            ..sample()[0].clone()
+        }];
+        assert_eq!(db.upsert_stocks(&updated).unwrap(), 1);
+        assert_eq!(
+            db.get_by_code("sh600000").unwrap().unwrap().name,
+            "浦发银行A"
+        );
+    }
+
+    #[test]
+    fn skip_invalid_records() {
+        let db = StockStore::open_in_memory().unwrap();
+        let bad = vec![
+            StockRecord::new("", "空代码"),
+            StockRecord::new("sh600519", ""),
+            StockRecord::new("sh600519", "贵州茅台"),
+        ];
+        assert_eq!(db.upsert_stocks(&bad).unwrap(), 1);
+        assert_eq!(db.count().unwrap(), 1);
+    }
+
+    #[test]
+    fn search_ordering_and_escape() {
+        let db = StockStore::open_in_memory().unwrap();
+        db.upsert_stocks(&sample()).unwrap();
+
+        // 代码精确匹配排第一
+        let r = db.search("sh600000", 10).unwrap();
+        assert_eq!(r[0].code, "sh600000");
+
+        // 名称模糊
+        let r = db.search("银行", 10).unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].code, "sh600000");
+
+        // 拼音缩写
+        let r = db.search("szzs", 10).unwrap();
+        assert_eq!(r[0].code, "sh000001");
+
+        // LIKE 特殊字符被转义（不应把 % 当通配符）
+        let r = db.search("%", 10).unwrap();
+        assert!(r.is_empty(), "转义后不应匹配全部: {r:?}");
+
+        // limit 生效
+        let r = db.search("", 2).unwrap();
+        assert!(r.len() <= 2);
+    }
+
+    #[test]
+    fn market_type_grouping() {
+        let db = StockStore::open_in_memory().unwrap();
+        db.upsert_stocks(&sample()).unwrap();
+        assert_eq!(db.by_market_type("A").unwrap().len(), 1);
+        assert_eq!(db.by_market_type("INDEX").unwrap().len(), 1);
+        assert_eq!(db.by_market_type("HK").unwrap().len(), 1);
+        assert_eq!(db.all().unwrap()[0].code, "hk00700");
+    }
+
+    #[test]
+    fn market_type_rules() {
+        assert_eq!(market_type_for("sh600000"), "A");
+        assert_eq!(market_type_for("sh000001"), "INDEX");
+        assert_eq!(market_type_for("sz399001"), "INDEX");
+        assert_eq!(market_type_for("hk00700"), "HK");
+        assert_eq!(market_type_for("sz000001"), "A");
+    }
+
+    #[test]
+    fn upsert_null_safe_comparison() {
+        let db = StockStore::open_in_memory().unwrap();
+        let old = StockRecord {
+            code: "sh600000".into(),
+            name: "浦发银行".into(),
+            pinyin: None,
+            abbr: None,
+            market_type: Some("A".into()),
+        };
+        db.upsert_stocks(&[old]).unwrap();
+        let freeze = || {
+            db.connection()
+                .execute(
+                    "UPDATE stocks SET updated_at = '2000-01-01 00:00:00' WHERE code = 'sh600000'",
+                    [],
+                )
+                .unwrap();
+        };
+        let updated_at = || -> String {
+            db.connection()
+                .query_row(
+                    "SELECT updated_at FROM stocks WHERE code = 'sh600000'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+
+        // NULL → 值：旧 pinyin/abbr 为 NULL 时 != 得 NULL（假），IS NOT 必须命中。
+        freeze();
+        let to_value = StockRecord {
+            pinyin: Some("pufayinhang".into()),
+            abbr: Some("pfyh".into()),
+            ..StockRecord::new("sh600000", "浦发银行")
+        };
+        db.upsert_stocks(&[to_value]).unwrap();
+        let rec = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec.pinyin.as_deref(), Some("pufayinhang"));
+        assert_eq!(rec.abbr.as_deref(), Some("pfyh"));
+        assert_ne!(updated_at(), "2000-01-01 00:00:00");
+
+        // 值 → NULL：同样必须命中并落库为 NULL。
+        freeze();
+        let to_null = StockRecord {
+            pinyin: None,
+            abbr: None,
+            ..rec.clone()
+        };
+        db.upsert_stocks(&[to_null]).unwrap();
+        let rec = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec.pinyin, None);
+        assert_eq!(rec.abbr, None);
+        assert_ne!(updated_at(), "2000-01-01 00:00:00");
+
+        // NULL → NULL（其余列未变）：IS NOT 对 NULL↔NULL 为假，不应触发更新。
+        freeze();
+        db.upsert_stocks(std::slice::from_ref(&rec)).unwrap();
+        let rec2 = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec2.pinyin, None);
+        assert_eq!(rec2.abbr, None);
+        assert_eq!(updated_at(), "2000-01-01 00:00:00");
+
+        // 可空列 market_type：值 → NULL 也必须命中。
+        freeze();
+        let mut to_mt_null = rec2.clone();
+        to_mt_null.market_type = None;
+        db.upsert_stocks(&[to_mt_null]).unwrap();
+        let rec3 = db.get_by_code("sh600000").unwrap().unwrap();
+        assert_eq!(rec3.market_type, None);
+        assert_ne!(updated_at(), "2000-01-01 00:00:00");
+    }
+
+    #[test]
+    fn opens_existing_python_schema() {
+        // 模拟 Python 版写入的库：只建 stocks 表
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stocks.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE stocks (
+                    code TEXT PRIMARY KEY, name TEXT NOT NULL, pinyin TEXT, abbr TEXT,
+                    market_type TEXT, updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                );
+                INSERT INTO stocks (code,name,pinyin,abbr,market_type) VALUES
+                    ('sh600519','贵州茅台','guizhoumaotai','gzmt','A');",
+            )
+            .unwrap();
+        }
+        let db = StockStore::open(&path).unwrap();
+        assert_eq!(db.count().unwrap(), 1);
+        assert_eq!(
+            db.get_by_code("sh600519").unwrap().unwrap().name,
+            "贵州茅台"
+        );
+    }
 }

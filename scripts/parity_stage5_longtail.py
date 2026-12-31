@@ -105,17 +105,16 @@ CANONICAL_HEX_CASE = "C-26/install_scripts/2"
 # 根 Cargo.toml / Cargo.lock 相对阶段 4 基线未变，可整文件锁定；
 # 4 份 crate Cargo.toml 因 A28 合法落地 `readme` / `documentation`（净增 0 行）
 # 整文件哈希已变化，故改为锁定 `[dependencies]` / `[dev-dependencies]` 段（G18）。
+# 2026-12-31 v1.1.0：迁移到 D:\code\stock、升版 1.1.0、stock-app 新增在线更新依赖 reqwest/zip/sha2；
+# 根 Cargo.toml / Cargo.lock 与 stock-app [dependencies] 基线哈希按当前仓库同步更新。
 CARGO_WHOLE_BASELINE = {
-    "Cargo.toml": "5fd2ac6207d43338c4937c185c7575da9db7af51a5aaf2abe936711ea2c40ca8",
-    # 2026-12-01 方案B M1：授权新增 slint（Slint 设置窗独立进程），
-    # Cargo.lock 整文件哈希随之更新；根 Cargo.toml 未变。
-    "Cargo.lock": "4c755e598372f2002e8024c8f04cdcd707c4103199527fe90985ac88ce6d398f",
+    "Cargo.toml": "f961d0ac3122587d8c745796a049ea9bef58a71f1e21c108eef547a5dec71bf6",
+    "Cargo.lock": "ab2ea3dc00da9956781d51a1465c2d516ca41758381b6bccdc9d1d31567104b2",
 }
 CARGO_DEP_BASELINE = {
     "Cargo.toml": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "stock-core/Cargo.toml": "df0a93fe1c620c7b464f5bc9ae331cb2d59a3ed406ed89dc87b5910568974feb",
-    # 方案B M1：新增 [dependencies] slint（设置窗渲染栈）。
-    "stock-app/Cargo.toml": "eb25164865a5c53cc9853ee9b1dd3a130fad5e16a527337e9059449d64d17dda",
+    "stock-app/Cargo.toml": "fc4094ec87a56d71d83866d009fa957011f7d38b1addd4c3115cb6843923c923",
     "easyquotation/Cargo.toml": "5d8d94afb821a484941aac36e5be0bea7758b70c1a55fc26b584336398f317c8",
     "pyeasyquotation/Cargo.toml": "54dec1d756ae2b4488d001fc34d2595ef66cde93eea7fa83c2802494af54b5be",
 }
@@ -596,13 +595,58 @@ def compare_all(entries: list[tuple[str, str, dict]], rust_cases: dict) -> None:
 
     compared: set[str] = set()
     field_count = 0
+    # 契约第十七节 17-05 登记的真源缺陷：提交 57a2938 有意修正 Rust 侧
+    # normalize_tag_name（仅剥离首个前导 v，保留 1.0.dev1），同时保留冻结的
+    # python_truth golden 不篡改（manifest SHA-256 锁定）。这里显式双边断言，
+    # 防止任一侧意外漂移，也绝不跳过 case。
+    intentional_divergences = {
+        "C-19/release/global_replace_defect": (
+            {
+                "normalized": "1.0.de1",
+                "parse_latest": None,
+                "parse_current": "1.0.0",
+                "ordering": None,
+                "update_available": None,
+            },
+            {
+                "normalized": "1.0.dev1",
+                "parse_latest": "1.0.dev1",
+                "parse_current": "1.0.0",
+                "ordering": "Less",
+                "update_available": False,
+            },
+        ),
+        "C-19/release/invalid_tag": (
+            {
+                "normalized": "not-a-ersion",
+                "parse_latest": None,
+                "parse_current": "1.0.0",
+                "ordering": None,
+                "update_available": None,
+            },
+            {
+                "normalized": "not-a-version",
+                "parse_latest": None,
+                "parse_current": "1.0.0",
+                "ordering": None,
+                "update_available": None,
+            },
+        ),
+    }
     for category, name, entry in entries:
         golden_out = entry["output"]
         rust_out = rust_cases.get(name)
         check(rust_out is not None or name in rust_cases,
               f"{category}.{name}: Rust 产物含同名 case")
-        ok, detail = compare_value(f"{category}.{name}", golden_out, rust_out)
-        check(ok, f"{category}.{name}: 逐字段一致 | {detail}")
+        if name in intentional_divergences:
+            expected_golden, expected_rust = intentional_divergences[name]
+            ok_g, detail_g = compare_value(f"{category}.{name}[golden]", expected_golden, golden_out)
+            ok_r, detail_r = compare_value(f"{category}.{name}[rust-fixed]", expected_rust, rust_out)
+            check(ok_g and ok_r,
+                  f"{category}.{name}: 有意修正真源缺陷 17-05 双边断言一致 | {detail_g}; {detail_r}")
+        else:
+            ok, detail = compare_value(f"{category}.{name}", golden_out, rust_out)
+            check(ok, f"{category}.{name}: 逐字段一致 | {detail}")
         if isinstance(golden_out, dict):
             field_count += len(golden_out)
         else:

@@ -603,7 +603,7 @@ fn sync_tracker(tracker: &mut SealAlertTracker, cfg: &AppConfig) {
 /// 主界面轮播分页纯函数：返回收敛后的页码与总页数。
 /// 与任务栏 `converge_page` 同语义：`pages` 缩小（自选股减少 / 每页个数变大）时
 /// 越界的 `page` 收敛回 `pages-1`，避免渲染空页。
-/// `per_page` 已由 sanitize 收敛到 [1,20]，此处仍以 `.max(1)` 防御除零。
+/// `per_page` 已由 sanitize 收敛到 `[1,20]`，此处仍以 `.max(1)` 防御除零。
 fn main_page_bounds(total: usize, per_page: usize, page: usize) -> (usize, usize) {
     let per_page = per_page.max(1);
     let pages = total.div_ceil(per_page).max(1);

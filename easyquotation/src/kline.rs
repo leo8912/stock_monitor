@@ -19,7 +19,7 @@
 //! 旧域名 `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get` 目前对 **A 股**
 //! 请求返回 `501` + WAF 挑战页（无论带什么 Referer/UA），已不可用；
 //! 新域名 `https://proxy.finance.qq.com/ifzqgtimg/...` 返回结构完全一致。
-//! 港股 `hkfqkline` 两个域名都还能用（见 [`crate::daykline`]）。
+//! 港股 `hkfqkline` 两个域名都还能用（见 [`crate::hkquote`]）。
 //!
 //! ### 返回结构
 //!

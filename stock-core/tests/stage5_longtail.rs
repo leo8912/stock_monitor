@@ -1658,8 +1658,9 @@ fn cargo_toml_dependencies_unchanged() {
             // 2026-12-14 方案B M2–M4：egui/eframe 依赖已整体移除（Slint 迁移完成）；
             // 2026-12-18 GPUI 迁移（vendored gpui/gpui_platform、unicode-segmentation）后更新；
             // 2026-12-22 清理双 UI 栈：移除 Slint 依赖后重新锁定；
+            // 2026-12-31 v1.1.0：升版 1.1.0 并为 stock-app 新增在线更新依赖 HTTP 客户端 / zip / sha2；
             // 基线保持 LF（.gitattributes）。
-            "66a327a898f99c74872cb80c290d8bc648027284b404fb62893ff5cf917dc8bd",
+            "ab2ea3dc00da9956781d51a1465c2d516ca41758381b6bccdc9d1d31567104b2",
         ),
     ];
     for (rel, expected) in whole {
@@ -1684,7 +1685,8 @@ fn cargo_toml_dependencies_unchanged() {
             // 方案B M2–M4：Slint 迁移完成，egui/eframe 依赖已移除。
             // 2026-12-18 GPUI 迁移新增 gpui、gpui_platform、unicode-segmentation 三项。
             // 2026-12-22 清理双 UI 栈：移除 Slint 依赖。
-            "2a00a544bdd7a8d30d70b428264caa3e02c939b3d0b441a2162076f3a9a09e9d",
+            // 2026-12-31 v1.1.0：在线更新新增 HTTP 客户端 / zip / sha2。
+            "fc4094ec87a56d71d83866d009fa957011f7d38b1addd4c3115cb6843923c923",
         ),
         (
             "easyquotation/Cargo.toml",
