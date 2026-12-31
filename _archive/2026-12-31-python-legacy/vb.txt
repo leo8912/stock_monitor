@@ -1,0 +1,8 @@
+﻿python.exe : D:\code\stock\.venv\Scripts\python.exe: can't open file 'D:\\code\\stock\\scripts\\verify_bridge.py': [Err
+no 2] No such file or directory
+所在位置 行:1 字符: 274
++ ... pyd -Force; & D:\code\stock\.venv\Scripts\python.exe scripts\verify_b ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (D:\code\stock\....le or directory:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
