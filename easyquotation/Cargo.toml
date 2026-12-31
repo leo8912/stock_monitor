@@ -1,6 +1,6 @@
 [package]
 name = "easyquotation"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2021"
 description = "Rust 移植版 easyquotation：A 股免费实时行情（新浪/腾讯）、港股、集思录、腾讯日K线"
 license = "MIT"

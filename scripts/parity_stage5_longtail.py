@@ -109,7 +109,7 @@ CANONICAL_HEX_CASE = "C-26/install_scripts/2"
 # 根 Cargo.toml / Cargo.lock 与 stock-app [dependencies] 基线哈希按当前仓库同步更新。
 CARGO_WHOLE_BASELINE = {
     "Cargo.toml": "f961d0ac3122587d8c745796a049ea9bef58a71f1e21c108eef547a5dec71bf6",
-    "Cargo.lock": "cebf960ea0e17cb5fc56bb66ca4dfc14da9f85d3cc761277821103ffbff6dfc5",
+    "Cargo.lock": "68cc6c87dddb0ed226bcf8653baa0fd4bf067be29eb423c0044677c410e6ab91",
 }
 CARGO_DEP_BASELINE = {
     "Cargo.toml": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

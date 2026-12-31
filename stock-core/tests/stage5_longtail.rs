@@ -1660,7 +1660,7 @@ fn cargo_toml_dependencies_unchanged() {
             // 2026-12-22 清理双 UI 栈：移除 Slint 依赖后重新锁定；
             // 2026-12-31 v1.1.0：升版 1.1.0 并为 stock-app 新增在线更新依赖 HTTP 客户端 / zip / sha2；
             // 基线保持 LF（.gitattributes）。
-            "cebf960ea0e17cb5fc56bb66ca4dfc14da9f85d3cc761277821103ffbff6dfc5",
+            "68cc6c87dddb0ed226bcf8653baa0fd4bf067be29eb423c0044677c410e6ab91",
         ),
     ];
     for (rel, expected) in whole {

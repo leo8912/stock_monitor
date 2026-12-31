@@ -7,7 +7,7 @@
 [docs/VERSIONING.md](docs/VERSIONING.md)，语义化版本参见
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
-> **重要说明**：4 份 `Cargo.toml` 的 `version` 统一为 `1.1.1`（2026-12-31 起正式
+> **重要说明**：4 份 `Cargo.toml` 的 `version` 统一为 `1.1.2`（2026-12-31 起正式
 > 对外发布）。仓库已于 2026-12-31 迁移到 `D:\code\stock`，远端
 > <https://github.com/leo8912/stock_monitor>；正式发布以 `v*` tag + GitHub Release
 > 为准，桌面版 zip / SHA-256 / version.json 由 CI 自动构建并挂到 Release，Release
@@ -17,6 +17,16 @@
 ## [Unreleased]
 
 _暂无未发布增量。_
+
+## [1.1.2] - 2026-12-31
+
+### 修复中文安装路径下在线更新安装脚本编码失败（2026-12-31）
+- **原因**：实测在线更新从 `1.1.0` 升级到 `1.1.1` 时，已成功发现新版并完成多镜像下载、SHA-256 校验与解压，但在渲染 `update.bat` / `update_silent.vbs` 时因 `stock_core::update_install::GBK_MAP` 静态映射表仅收录 142 个常用汉字，遇到实际部署目录 `D:\软件\stock-app` 中的「软」字报 `GBK 无法编码字符: 软` 而中止。
+- **修改**：① `stock-app/src/updater.rs` 新增 `encode_script_bytes`：优先复用 `stock_core::update_install::encode_gbk`（保持阶段 5 静态映射表对拍契约不变），遇到表外汉字时在 Windows 上回退调用 `WideCharToMultiByte` 先按 CP936 (GBK) 编码、失败再退回 `CP_ACP` 系统本地代码页（确保英文版 Windows 与 GitHub Actions runner 也能稳定通过）。② 补充单元测试 `script_encoding_supports_chinese_install_dir` 覆盖 `D:\软件\stock-app` 安装路径。③ 4 份 `Cargo.toml` 统一升为 `1.1.2` 并同步 `Cargo.lock` 与阶段 4/5 基线哈希。
+- **文件**：`stock-app/src/updater.rs`、`easyquotation/Cargo.toml`、`stock-core/Cargo.toml`、`stock-app/Cargo.toml`、`pyeasyquotation/Cargo.toml`、`Cargo.lock`、`scripts/parity_stage4_signals.py`、`scripts/parity_stage5_longtail.py`、`stock-core/tests/stage5_longtail.rs`、`AGENTS.md`、`CHANGELOG.md`。
+- **验证**：`cargo fmt --all -- --check`、`cargo clippy`、`cargo test`（含 `script_encoding_supports_chinese_install_dir`）、`parity_stage4_signals.py`、`parity_stage5_longtail.py`、`check_publish_ready.py` 全部通过；部署带修复版在 `D:\软件\stock-app` 实测一键在线升级至 `1.1.2` 并重启生效。
+- **影响范围**：仅修复 Windows 在线更新安装脚本对任意中文安装路径的兼容，无新增 crate 依赖，不影响行情与核心业务逻辑。
+- **回滚**：回退本提交或手动用 Release zip 覆盖安装目录。
 
 ## [1.1.1] - 2026-12-31
 

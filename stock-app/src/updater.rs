@@ -445,7 +445,88 @@ fn check_package_version(source: &Path, pending: &PendingUpdate) -> Result<(), S
     Ok(())
 }
 
-/// 写 GBK 安装脚本并启动 VBS（BAT 完成替换与重启）。
+/// 将 BAT/VBS 安装脚本编码为 Windows 脚本引擎可执行的本地代码页字节。
+/// 优先复用 `stock_core::update_install::encode_gbk`（与阶段5对拍一致）；
+/// 遇到静态映射表未覆盖的中文目录字符（如 `D:\软件\stock-app`）时，
+/// 在 Windows 上回退到系统 ANSI 代码页（简体中文即 CP936/GBK）。
+fn encode_script_bytes(text: &str) -> Result<Vec<u8>, String> {
+    match stock_core::update_install::encode_gbk(text) {
+        Ok(bytes) => Ok(bytes),
+        Err(err) => {
+            #[cfg(windows)]
+            {
+                let _ = err;
+                // 先用 CP936 (GBK) 编码（即使在英文版 Windows/CI 上也有效），失败再退回 CP_ACP。
+                encode_windows_codepage(text, 936).or_else(|_| encode_windows_codepage(text, 0))
+            }
+            #[cfg(not(windows))]
+            {
+                Err(format!("渲染安装脚本失败（路径含不可编码字符？）：{err}"))
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn encode_windows_codepage(text: &str, code_page: u32) -> Result<Vec<u8>, String> {
+    const WC_NO_BEST_FIT_CHARS: u32 = 0x0400;
+    unsafe extern "system" {
+        fn WideCharToMultiByte(
+            code_page: u32,
+            flags: u32,
+            wide_char_str: *const u16,
+            wide_char_len: i32,
+            multi_byte_str: *mut u8,
+            multi_byte_len: i32,
+            default_char: *const u8,
+            used_default_char: *mut i32,
+        ) -> i32;
+    }
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut used_default: i32 = 0;
+    // SAFETY: `wide` 非空且只读；首轮传 null/0 查询目标代码页缓冲长度。
+    let needed = unsafe {
+        WideCharToMultiByte(
+            code_page,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            wide.len() as i32,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            &mut used_default,
+        )
+    };
+    if needed <= 0 {
+        return Err(format!("Windows 代码页 {code_page} 编码安装脚本失败"));
+    }
+    let mut buf = vec![0u8; needed as usize];
+    used_default = 0;
+    // SAFETY: `buf` 容量严格等于首轮返回的 `needed`，写入不会越界。
+    let written = unsafe {
+        WideCharToMultiByte(
+            code_page,
+            WC_NO_BEST_FIT_CHARS,
+            wide.as_ptr(),
+            wide.len() as i32,
+            buf.as_mut_ptr(),
+            needed,
+            std::ptr::null(),
+            &mut used_default,
+        )
+    };
+    if written <= 0 || used_default != 0 {
+        return Err(format!(
+            "安装路径包含 Windows 代码页 {code_page} 无法编码的字符"
+        ));
+    }
+    Ok(buf)
+}
+
+/// 写 GBK/ANSI 安装脚本并启动 VBS（BAT 完成替换与重启）。
 fn install_update(source: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let app_dir = exe.parent().ok_or("无法定位安装目录")?.to_path_buf();
@@ -466,10 +547,12 @@ fn install_update(source: &Path) -> Result<(), String> {
             .unwrap_or_else(|| "stock-app.exe".to_string()),
         current_pid: std::process::id(),
     };
-    let scripts = stock_core::update_install::render_install_scripts(&paths)
-        .map_err(|e| format!("渲染安装脚本失败（路径含不可编码字符？）：{e}"))?;
-    fs::write(&bat_path, &scripts.bat_bytes).map_err(|e| e.to_string())?;
-    fs::write(&vbs_path, &scripts.vbs_bytes).map_err(|e| e.to_string())?;
+    let bat_utf8 = stock_core::update_install::render_bat_utf8(&paths);
+    let vbs_utf8 = stock_core::update_install::render_vbs_utf8(&paths);
+    let bat_bytes = encode_script_bytes(&bat_utf8)?;
+    let vbs_bytes = encode_script_bytes(&vbs_utf8)?;
+    fs::write(&bat_path, &bat_bytes).map_err(|e| e.to_string())?;
+    fs::write(&vbs_path, &vbs_bytes).map_err(|e| e.to_string())?;
     // 清理上次更新的结果标记，避免读到旧结论。
     let _ = fs::remove_file(cfg_dir.join("update_complete.txt"));
     let _ = fs::remove_file(cfg_dir.join("update_failed.txt"));
@@ -661,5 +744,26 @@ mod tests {
             Some("abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789".into())
         );
         assert_eq!(parse_sha256("short"), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_encoding_supports_chinese_install_dir() {
+        let paths = stock_core::update_install::InstallPaths {
+            app_dir: r"D:\软件\stock-app".into(),
+            temp_dir: r"C:\Temp\stock-app-update-1".into(),
+            source_dir: r"C:\Temp\stock-app-update-1\extract".into(),
+            config_dir: r"D:\软件\stock-app\data".into(),
+            bat_path: r"D:\软件\stock-app\data\update.bat".into(),
+            vbs_path: r"D:\软件\stock-app\data\update_silent.vbs".into(),
+            main_exe_name: "stock-app.exe".into(),
+            current_pid: 1234,
+        };
+        let bat = stock_core::update_install::render_bat_utf8(&paths);
+        let vbs = stock_core::update_install::render_vbs_utf8(&paths);
+        let bat_bytes = encode_script_bytes(&bat).expect("bat should encode Chinese install dir");
+        let vbs_bytes = encode_script_bytes(&vbs).expect("vbs should encode Chinese install dir");
+        assert!(!bat_bytes.is_empty());
+        assert!(!vbs_bytes.is_empty());
     }
 }

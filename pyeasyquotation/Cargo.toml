@@ -1,6 +1,6 @@
 [package]
 name = "pyeasyquotation"
-version = "1.1.1"
+version = "1.1.2"
 edition = "2021"
 description = "easyquotation-rs 的 Python 绑定（PyO3），用于替换 stock_monitor 的数据底座"
 license = "MIT"
