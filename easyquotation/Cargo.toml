@@ -1,0 +1,21 @@
+[package]
+name = "easyquotation"
+version = "0.1.0"
+edition = "2021"
+description = "Rust 移植版 easyquotation：A 股免费实时行情（新浪/腾讯）、港股、集思录、腾讯日K线"
+license = "MIT"
+documentation = "https://docs.rs/easyquotation"
+keywords = ["stock", "china", "a-share", "quotation", "finance"]
+categories = ["finance", "api-bindings"]
+readme = "README.md"
+[dependencies]
+encoding_rs = "0.8"
+futures = "0.3"
+regex = "1"
+reqwest = { version = "0.12", features = ["gzip", "deflate"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

@@ -1,0 +1,178 @@
+{
+  "source": "python_truth",
+  "category": "wave_fib",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-06/fibonacci/two_up",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ]
+        ]
+      },
+      "output": {
+        "levels": {
+          "start": 10.0,
+          "end": 15.0,
+          "0.236": 13.82,
+          "0.382": 13.09,
+          "0.500": 12.5,
+          "0.618": 11.91,
+          "0.786": 11.07,
+          "1.000": 10.0,
+          "1.618": 18.09,
+          "2.618": 1.9100000000000001,
+          "1.272": 16.36
+        }
+      },
+      "truth_ref": "wave_analyzer.py:572-614（含 1.618 被延伸位覆写 / 1.272 新增）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-06/fibonacci/two_down",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0
+          ],
+          [
+            "trough",
+            12.0
+          ]
+        ]
+      },
+      "output": {
+        "levels": {
+          "start": 20.0,
+          "end": 12.0,
+          "0.236": 13.888,
+          "0.382": 15.056000000000001,
+          "0.500": 16.0,
+          "0.618": 16.944,
+          "0.786": 18.288,
+          "1.000": 20.0,
+          "1.618": 7.056,
+          "2.618": 32.944,
+          "1.272": 9.824
+        }
+      },
+      "truth_ref": "wave_analyzer.py:572-614（含 1.618 被延伸位覆写 / 1.272 新增）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-06/fibonacci/five_alternating",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "peak",
+            18.0
+          ],
+          [
+            "trough",
+            14.0
+          ]
+        ]
+      },
+      "output": {
+        "levels": {
+          "start": 18.0,
+          "end": 14.0,
+          "0.236": 14.943999999999999,
+          "0.382": 15.528,
+          "0.500": 16.0,
+          "0.618": 16.472,
+          "0.786": 17.144,
+          "1.000": 18.0,
+          "1.618": 11.528,
+          "2.618": 24.472,
+          "1.272": 12.911999999999999
+        }
+      },
+      "truth_ref": "wave_analyzer.py:572-614（含 1.618 被延伸位覆写 / 1.272 新增）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-06/fibonacci/with_current",
+      "input": {
+        "swings": [
+          [
+            "trough",
+            10.0
+          ],
+          [
+            "peak",
+            15.0
+          ],
+          [
+            "trough",
+            12.0
+          ],
+          [
+            "current",
+            13.0
+          ]
+        ]
+      },
+      "output": {
+        "levels": {
+          "start": 15.0,
+          "end": 12.0,
+          "0.236": 12.708,
+          "0.382": 13.146,
+          "0.500": 13.5,
+          "0.618": 13.854,
+          "0.786": 14.358,
+          "1.000": 15.0,
+          "1.618": 10.146,
+          "2.618": 19.854,
+          "1.272": 11.184
+        }
+      },
+      "truth_ref": "wave_analyzer.py:572-614（含 1.618 被延伸位覆写 / 1.272 新增）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-06/fibonacci/single",
+      "input": {
+        "swings": [
+          [
+            "peak",
+            20.0
+          ]
+        ]
+      },
+      "output": {
+        "levels": {}
+      },
+      "truth_ref": "wave_analyzer.py:572-614（含 1.618 被延伸位覆写 / 1.272 新增）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

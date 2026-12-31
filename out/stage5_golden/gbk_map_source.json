@@ -1,0 +1,832 @@
+{
+  "source": "python_truth",
+  "category": "gbk_map_source",
+  "truth_ref": "installer.py:84-134 / :137 / :154-158",
+  "encoding": "gbk",
+  "canonical_case": "C-26/install_scripts/2",
+  "canonical_note": "bat_gbk.bin / vbs_gbk.bin 取自 C-26 第 2 组注入路径（含中文），确保 Rust 侧 GBK_MAP 被逐字节比对实际覆盖；install_scripts.json 内另有全部 6 组路径的 hex。",
+  "note": "GBK_MAP 是常量数据（编码表）而非答案本身。登记范围 = 6 组 fixture 的 BAT/VBS 文本中实际出现的全部非 ASCII 字符（模板 `::` 注释汉字/全角标点 + 注入中文路径样本），逐字符由真源 Python codecs 'gbk' 求值；Rust 侧仍须自行编码，fixture 不是给 Rust 复制的答案。",
+  "design_correction": {
+    "doc": "DESIGN_STAGE5.md §2.8 / §4.6 / §6 17-09 称「BAT/VBS 模板通篇纯 ASCII」",
+    "truth": "installer.py:84-134 的 BAT 模板 `::` 注释含汉字与全角标点；映射表必须覆盖模板字本身，否则 canonical GBK 编码会漏字符",
+    "template_unique": 69,
+    "injected_path_unique": 19,
+    "template_and_injected_overlap": 7,
+    "fixture_text_unique": 81
+  },
+  "entries": [
+    {
+      "char": "一",
+      "gbk_hex": "D2BB",
+      "bytes": [
+        210,
+        187
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "个",
+      "gbk_hex": "B8F6",
+      "bytes": [
+        184,
+        246
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "临",
+      "gbk_hex": "C1D9",
+      "bytes": [
+        193,
+        217
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "为",
+      "gbk_hex": "CEAA",
+      "bytes": [
+        206,
+        170
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "主",
+      "gbk_hex": "D6F7",
+      "bytes": [
+        214,
+        247
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "他",
+      "gbk_hex": "CBFB",
+      "bytes": [
+        203,
+        251
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "件",
+      "gbk_hex": "BCFE",
+      "bytes": [
+        188,
+        254
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "例",
+      "gbk_hex": "C0FD",
+      "bytes": [
+        192,
+        253
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "保",
+      "gbk_hex": "B1A3",
+      "bytes": [
+        177,
+        163
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "入",
+      "gbk_hex": "C8EB",
+      "bytes": [
+        200,
+        235
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "全",
+      "gbk_hex": "C8AB",
+      "bytes": [
+        200,
+        171
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "其",
+      "gbk_hex": "C6E4",
+      "bytes": [
+        198,
+        228
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "写",
+      "gbk_hex": "D0B4",
+      "bytes": [
+        208,
+        180
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "出",
+      "gbk_hex": "B3F6",
+      "bytes": [
+        179,
+        246
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "功",
+      "gbk_hex": "B9A6",
+      "bytes": [
+        185,
+        166
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "动",
+      "gbk_hex": "B6AF",
+      "bytes": [
+        182,
+        175
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "包",
+      "gbk_hex": "B0FC",
+      "bytes": [
+        176,
+        252
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "占",
+      "gbk_hex": "D5BC",
+      "bytes": [
+        213,
+        188
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "可",
+      "gbk_hex": "BFC9",
+      "bytes": [
+        191,
+        201
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "名",
+      "gbk_hex": "C3FB",
+      "bytes": [
+        195,
+        251
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "启",
+      "gbk_hex": "C6F4",
+      "bytes": [
+        198,
+        244
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "因",
+      "gbk_hex": "D2F2",
+      "bytes": [
+        210,
+        242
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "在",
+      "gbk_hex": "D4DA",
+      "bytes": [
+        212,
+        218
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "外",
+      "gbk_hex": "CDE2",
+      "bytes": [
+        205,
+        226
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "多",
+      "gbk_hex": "B6E0",
+      "bytes": [
+        182,
+        224
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "失",
+      "gbk_hex": "CAA7",
+      "bytes": [
+        202,
+        167
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "如",
+      "gbk_hex": "C8E7",
+      "bytes": [
+        200,
+        231
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "完",
+      "gbk_hex": "CDEA",
+      "bytes": [
+        205,
+        234
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "实",
+      "gbk_hex": "CAB5",
+      "bytes": [
+        202,
+        181
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "客",
+      "gbk_hex": "BFCD",
+      "bytes": [
+        191,
+        205
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "序",
+      "gbk_hex": "D0F2",
+      "bytes": [
+        208,
+        242
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "录",
+      "gbk_hex": "C2BC",
+      "bytes": [
+        194,
+        188
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "待",
+      "gbk_hex": "B4FD",
+      "bytes": [
+        180,
+        253
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "成",
+      "gbk_hex": "B3C9",
+      "bytes": [
+        179,
+        201
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "户",
+      "gbk_hex": "BBA7",
+      "bytes": [
+        187,
+        167
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "换",
+      "gbk_hex": "BBBB",
+      "bytes": [
+        187,
+        187
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "控",
+      "gbk_hex": "BFD8",
+      "bytes": [
+        191,
+        216
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "放",
+      "gbk_hex": "B7C5",
+      "bytes": [
+        183,
+        197
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "文",
+      "gbk_hex": "CEC4",
+      "bytes": [
+        206,
+        196
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "新",
+      "gbk_hex": "D0C2",
+      "bytes": [
+        208,
+        194
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "时",
+      "gbk_hex": "CAB1",
+      "bytes": [
+        202,
+        177
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "更",
+      "gbk_hex": "B8FC",
+      "bytes": [
+        184,
+        252
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "替",
+      "gbk_hex": "CCE6",
+      "bytes": [
+        204,
+        230
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "最",
+      "gbk_hex": "D7EE",
+      "bytes": [
+        215,
+        238
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "有",
+      "gbk_hex": "D3D0",
+      "bytes": [
+        211,
+        208
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "果",
+      "gbk_hex": "B9FB",
+      "bytes": [
+        185,
+        251
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "标",
+      "gbk_hex": "B1EA",
+      "bytes": [
+        177,
+        234
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "没",
+      "gbk_hex": "C3BB",
+      "bytes": [
+        195,
+        187
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "测",
+      "gbk_hex": "B2E2",
+      "bytes": [
+        178,
+        226
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "清",
+      "gbk_hex": "C7E5",
+      "bytes": [
+        199,
+        229
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "点",
+      "gbk_hex": "B5E3",
+      "bytes": [
+        181,
+        227
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "理",
+      "gbk_hex": "C0ED",
+      "bytes": [
+        192,
+        237
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "用",
+      "gbk_hex": "D3C3",
+      "bytes": [
+        211,
+        195
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "监",
+      "gbk_hex": "BCE0",
+      "bytes": [
+        188,
+        224
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "目",
+      "gbk_hex": "C4BF",
+      "bytes": [
+        196,
+        191
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "确",
+      "gbk_hex": "C8B7",
+      "bytes": [
+        200,
+        183
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "票",
+      "gbk_hex": "C6B1",
+      "bytes": [
+        198,
+        177
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "秒",
+      "gbk_hex": "C3EB",
+      "bytes": [
+        195,
+        235
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "程",
+      "gbk_hex": "B3CC",
+      "bytes": [
+        179,
+        204
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "模板 :: 注释 + 注入路径（重叠）"
+    },
+    {
+      "char": "端",
+      "gbk_hex": "B6CB",
+      "bytes": [
+        182,
+        203
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "等",
+      "gbk_hex": "B5C8",
+      "bytes": [
+        181,
+        200
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "股",
+      "gbk_hex": "B9C9",
+      "bytes": [
+        185,
+        201
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "能",
+      "gbk_hex": "C4DC",
+      "bytes": [
+        196,
+        220
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "行",
+      "gbk_hex": "D0D0",
+      "bytes": [
+        208,
+        208
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "被",
+      "gbk_hex": "B1BB",
+      "bytes": [
+        177,
+        187
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "要",
+      "gbk_hex": "D2AA",
+      "bytes": [
+        210,
+        170
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "记",
+      "gbk_hex": "BCC7",
+      "bytes": [
+        188,
+        199
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "试",
+      "gbk_hex": "CAD4",
+      "bytes": [
+        202,
+        212
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "注入路径样本"
+    },
+    {
+      "char": "败",
+      "gbk_hex": "B0DC",
+      "bytes": [
+        176,
+        220
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "运",
+      "gbk_hex": "D4CB",
+      "bytes": [
+        212,
+        203
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "进",
+      "gbk_hex": "BDF8",
+      "bytes": [
+        189,
+        248
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "退",
+      "gbk_hex": "CDCB",
+      "bytes": [
+        205,
+        203
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "释",
+      "gbk_hex": "CACD",
+      "bytes": [
+        202,
+        205
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "重",
+      "gbk_hex": "D6D8",
+      "bytes": [
+        214,
+        216
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "间",
+      "gbk_hex": "BCE4",
+      "bytes": [
+        188,
+        228
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "险",
+      "gbk_hex": "CFD5",
+      "bytes": [
+        207,
+        213
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "需",
+      "gbk_hex": "D0E8",
+      "bytes": [
+        208,
+        232
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "额",
+      "gbk_hex": "B6EE",
+      "bytes": [
+        182,
+        238
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "（",
+      "gbk_hex": "A3A8",
+      "bytes": [
+        163,
+        168
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "）",
+      "gbk_hex": "A3A9",
+      "bytes": [
+        163,
+        169
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    },
+    {
+      "char": "：",
+      "gbk_hex": "A3BA",
+      "bytes": [
+        163,
+        186
+      ],
+      "source": "Python codecs 'gbk'(CP936) via str.encode('gbk'); 真源 installer.py:137/:158 encoding=\"gbk\"",
+      "origin": "BAT/VBS 模板 :: 注释"
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

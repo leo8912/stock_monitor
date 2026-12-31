@@ -1,0 +1,284 @@
+{
+  "source": "python_truth",
+  "category": "hk_parse",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/int_zfill",
+      "input": {
+        "columns": [
+          "code",
+          "name"
+        ],
+        "rows": [
+          [
+            7,
+            "ABC"
+          ],
+          [
+            1234,
+            "测试股份"
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00007",
+            "name": "ABC"
+          },
+          {
+            "code": "hk01234",
+            "name": "测试股份"
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/float_zfill",
+      "input": {
+        "columns": [
+          "code",
+          "name"
+        ],
+        "rows": [
+          [
+            700.0,
+            "XYZ"
+          ],
+          [
+            5.9,
+            "中国平安"
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00700",
+            "name": "XYZ"
+          },
+          {
+            "code": "hk00005",
+            "name": "中国平安"
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/text_digit",
+      "input": {
+        "columns": [
+          "code",
+          "name"
+        ],
+        "rows": [
+          [
+            "00005",
+            "ABC-DEF"
+          ],
+          [
+            "00123",
+            "测试-B"
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00005",
+            "name": "ABC"
+          },
+          {
+            "code": "hk00123",
+            "name": "测试"
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/text_nondigit",
+      "input": {
+        "columns": [
+          "code",
+          "name"
+        ],
+        "rows": [
+          [
+            "ABCDE",
+            "跳过"
+          ],
+          [
+            "00007",
+            "保留"
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00007",
+            "name": "保留"
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/null_cells",
+      "input": {
+        "columns": [
+          "code",
+          "name"
+        ],
+        "rows": [
+          [
+            null,
+            "A"
+          ],
+          [
+            3,
+            null
+          ],
+          [
+            9,
+            "B"
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00009",
+            "name": "B"
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/single_column",
+      "input": {
+        "columns": [
+          "code"
+        ],
+        "rows": [
+          [
+            7
+          ],
+          [
+            8
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": []
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/multi_column",
+      "input": {
+        "columns": [
+          "code",
+          "name",
+          "extra"
+        ],
+        "rows": [
+          [
+            7,
+            "ABC",
+            "x"
+          ],
+          [
+            "00008",
+            "测试-C",
+            "y"
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00007",
+            "name": "ABC"
+          },
+          {
+            "code": "hk00008",
+            "name": "测试"
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-29/parse_hk_rows/strip_and_dash",
+      "input": {
+        "columns": [
+          "code",
+          "name"
+        ],
+        "rows": [
+          [
+            1,
+            "  前缀空格  "
+          ],
+          [
+            2,
+            "简体-后缀"
+          ],
+          [
+            3,
+            "  -前导  "
+          ]
+        ],
+        "note": "header=1 后两列；注入 pandas.read_excel 返回值；零 HTTP"
+      },
+      "output": {
+        "stocks": [
+          {
+            "code": "hk00001",
+            "name": "前缀空格"
+          },
+          {
+            "code": "hk00002",
+            "name": "简体"
+          },
+          {
+            "code": "hk00003",
+            "name": ""
+          }
+        ]
+      },
+      "truth_ref": "fetcher.py:215-243（绕开 :239-240 吞异常容器；繁体输入不构造）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

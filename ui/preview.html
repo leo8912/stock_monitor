@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>stock-app 设置窗口 · 苹果玻璃设计稿</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="glass.css" id="glassLink">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 32px 20px 44px;
+    background: #0A0C10;
+    font-family: var(--font-ui);
+    color: var(--ui-sub);
+    display: flex; flex-direction: column; align-items: center; gap: 18px;
+  }
+  .page-head { width: 880px; max-width: 100%; }
+  .page-head h1 { margin: 0 0 7px; font-size: 17px; color: var(--ui-text); font-weight: 500; }
+  .page-head p { margin: 0; font-size: 12px; line-height: 1.75; color: var(--ui-muted); }
+  .page-head code { color: var(--ui-accent); font-family: Consolas, monospace; }
+
+  .stage { width: 880px; max-width: 100%; }
+  .chrome {
+    height: 30px; border-radius: 7px 7px 0 0;
+    background: #20252D; border: 1px solid var(--ui-line); border-bottom: 0;
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; font-size: 11px; color: var(--ui-muted);
+  }
+  .chrome .dots { display: flex; gap: 6px; }
+  .chrome .dots i { width: 9px; height: 9px; border-radius: 50%; background: #3A414C; display: block; }
+  .win {
+    width: 100%; height: 620px;
+    background: var(--ui-bg);
+    border: 1px solid var(--ui-line);
+    border-radius: 0 0 7px 7px;
+    display: grid; grid-template-rows: var(--top-h) 1fr var(--bottom-h);
+    overflow: hidden;
+  }
+  .topbar {
+    display: flex; align-items: center; gap: 14px;
+    padding: 0 18px; border-bottom: 1px solid var(--ui-line);
+    background: var(--ui-panel);
+  }
+  .brand { font-size: var(--fs-title); font-weight: 500; color: var(--ui-text); white-space: nowrap; }
+  .brand span { color: var(--ui-muted); font-weight: 400; font-size: 12px; }
+  .spacer { flex: 1; }
+  .mode-toggle { display: flex; border: 1px solid var(--ui-line); border-radius: var(--radius); overflow: hidden; }
+  .mode-toggle button {
+    border: 0; background: transparent; color: var(--ui-muted);
+    padding: 5px 10px; font-size: 11px; cursor: pointer; font-family: var(--font-ui);
+  }
+  .mode-toggle button[aria-pressed="true"] { background: var(--ui-accent-dim); color: var(--ui-accent); }
+  .lights { display: flex; gap: 10px; align-items: center; }
+  .light { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--ui-faint); white-space: nowrap; }
+  .light i { width: 6px; height: 6px; border-radius: 50%; background: var(--ui-down); display: block; }
+  .light.warn i { background: #FFD60A; }
+  .light b { color: var(--ui-sub); font-weight: 400; }
+
+  .body { display: grid; grid-template-columns: var(--nav-w) 1fr; min-height: 0; }
+  .nav { border-right: 1px solid var(--ui-line); padding-top: 12px; background: var(--ui-panel); }
+  .nav-tag { padding: 0 18px 10px; font-size: 10px; color: var(--ui-faint); letter-spacing: .08em; }
+  .content { overflow-y: auto; padding: 4px 22px 26px; min-height: 0; }
+  .content::-webkit-scrollbar { width: 8px; }
+  .content::-webkit-scrollbar-thumb { background: var(--ui-line); border-radius: 4px; }
+  .tab-summary { font-size: 12px; color: var(--ui-faint); margin: 2px 0 16px; }
+
+  .banner {
+    background: var(--ui-accent-dim); border-radius: 6px;
+    padding: 10px 12px; margin: 14px 0 4px;
+    color: var(--ui-accent); font-size: var(--fs-body);
+  }
+  details { margin-top: 10px; }
+  details > summary {
+    cursor: pointer; list-style: none; color: var(--ui-muted);
+    font-size: 11.5px; padding: 6px 0; user-select: none;
+  }
+  details > summary::-webkit-details-marker { display: none; }
+  details > summary::before { content: "› "; color: var(--ui-faint); font-size: 14px; }
+  details[open] > summary::before { content: "⌄ "; }
+  details > .wrap { padding: 2px 0 8px; }
+
+  .bottom {
+    border-top: 1px solid var(--ui-line); background: var(--ui-panel);
+    display: flex; align-items: center; gap: 10px; padding: 0 18px;
+  }
+  .bottom .status { flex: 1; font-size: 11px; color: var(--ui-faint); }
+  .bottom .kbd { font-size: 10px; color: var(--ui-faint); }
+
+  .proposal-note {
+    display: none; margin: 14px 0 4px; padding: 12px 14px;
+    border-left: 3px solid var(--ui-accent); background: var(--ui-accent-dim);
+    border-radius: 0 5px 5px 0;
+  }
+  body.show-notes .proposal-note { display: block; }
+  .proposal-note h4 { margin: 0 0 8px; font-size: 12px; color: var(--ui-accent); font-weight: 500; }
+  .proposal-note ol { margin: 0; padding-left: 18px; font-size: 11px; line-height: 1.85; color: var(--ui-sub); }
+
+  /* ---- Watchlist (round 17): one input, row-based candidates, named list ---- */
+  .wl-card {
+    background: var(--ui-input); border: 1px solid var(--ui-line);
+    border-radius: 10px; padding: 11px 12px;
+  }
+  .wl-input-row { display: flex; align-items: center; gap: 10px; }
+  .wl-input-row .ui-input { flex: 1; min-width: 0; }
+  .wl-feedback { margin-top: 8px; font-size: 11.5px; min-height: 15px; }
+  .wl-feedback.err { color: var(--ui-err); }
+  .wl-feedback.ok { color: var(--ui-accent); }
+  .wl-candidates { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; }
+  .wl-line {
+    display: flex; align-items: center; gap: 9px; min-height: 34px;
+    padding: 0 10px; background: var(--ui-input);
+    border: 1px solid var(--ui-line); border-radius: 9px;
+  }
+  .wl-idx { width: 20px; font-size: 10.5px; color: var(--ui-faint); font-family: var(--font-num); }
+  .wl-badge {
+    flex: 0 0 30px; text-align: center; font-size: 10px; color: var(--ui-muted);
+    background: rgba(255,255,255,.05); border-radius: 5px; padding: 3px 0;
+  }
+  .wl-name { font-size: 12.5px; color: var(--ui-text); min-width: 84px; }
+  .wl-code { font-size: 10.5px; color: var(--ui-muted); font-family: var(--font-num); }
+  .wl-spacer { flex: 1; }
+  .wl-mini {
+    background: none; border: 0; color: var(--ui-muted); font-size: 10.5px;
+    cursor: pointer; font-family: var(--font-ui); padding: 2px 4px;
+  }
+  .wl-mini:hover { color: var(--ui-text); }
+  .wl-mini.danger { color: var(--ui-err); }
+  .wl-mini.primary {
+    color: var(--ui-accent); border: 1px solid var(--ui-accent-dim);
+    border-radius: 5px; padding: 3px 10px;
+  }
+  .wl-mini.added { color: var(--ui-faint); cursor: default; }
+  .wl-list {
+    max-height: 176px; overflow-y: auto; display: flex;
+    flex-direction: column; gap: 4px; padding-right: 4px; margin-top: 10px;
+  }
+  .wl-list::-webkit-scrollbar { width: 6px; }
+  .wl-list::-webkit-scrollbar-thumb { background: var(--ui-line); border-radius: 3px; }
+  .wl-undo {
+    display: flex; align-items: center; gap: 10px; margin-top: 8px;
+    padding: 7px 10px; border-radius: 8px;
+    background: var(--ui-accent-dim); font-size: 11px; color: var(--ui-sub);
+  }
+  .legend { width: 880px; max-width: 100%; font-size: 11px; line-height: 1.85; color: var(--ui-faint); }
+  .legend b { color: var(--ui-sub); font-weight: 500; }
+  .legend code { color: var(--ui-accent); }
+  .nav-ico { display: inline-block; width: 20px; font-size: 11px; opacity: .75; }
+  .glass-card { }
+  .about-card { margin-top: 4px; }
+  .about-lights { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+  .about-note { font-size: 12px; color: var(--ui-sub); line-height: 1.8; }
+  .about-ver { font-size: 11px; color: var(--ui-faint); margin-top: 8px; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>设置窗口 · 苹果玻璃设计稿</h1>
+  <p>
+    数据来自 <code>ui/settings.spec.js</code>，主题来自 <code>ui/tokens.css</code> + <code>ui/glass.css</code>。
+    零编译：改 spec → 刷新本页即可看到结果。右上可切换「单色仪表 / 苹果玻璃」，
+    导航底部「关于」查看状态灯与设计说明。旧 <code>out/preview_ui.bat</code> 已归档；实机对照用 <code>scripts/capture_window.py</code> 截取当前 GPUI 窗口。
+  </p>
+</div>
+
+<div class="stage">
+  <div class="chrome">
+    <span>设置 · A 股行情监控</span>
+    <span class="dots"><i></i><i></i><i></i></span>
+  </div>
+  <div class="win" id="win">
+    <header class="topbar">
+      <div class="brand">设置 <span>/ A 股行情监控</span></div>
+      <div class="spacer"></div>
+      <div class="lights" id="lights"></div>
+      <div class="mode-toggle" id="themeToggle">
+        <button id="themeInstrument" aria-pressed="false">单色仪表</button>
+        <button id="themeGlass" aria-pressed="true">苹果玻璃</button>
+      </div>
+      <div class="mode-toggle" id="noteToggle">
+        <button id="noteOff" aria-pressed="true">简洁</button>
+        <button id="noteOn" aria-pressed="false">设计说明</button>
+      </div>
+    </header>
+    <div class="body">
+      <nav class="nav" id="nav"><div class="nav-tag">配置分组</div></nav>
+      <main class="content" id="content"></main>
+    </div>
+    <footer class="bottom">
+      <span class="status" id="bottomStatus">所有更改已保存</span>
+      <span class="kbd">Enter 保存 · Esc 取消</span>
+      <button class="ui-btn-ghost" id="btnCancel">取消</button>
+      <button class="ui-btn-primary" id="btnSave">保存设置</button>
+    </footer>
+  </div>
+</div>
+
+<div class="legend">
+  <b>真源纪律</b>：页签 / 分组 / 字段 / 范围 / 文案全部来自 <code>settings.spec.js</code>，守卫 G1–G5 由 <code>sync_ui_spec.py</code> 强制。
+  <b>涨红跌绿</b>：A 股约定，红 / 绿只用于行情数值。
+  <b>零假控件</b>：未接线能力不给可点击控件，配置字段保留但不暴露。
+  <b>玻璃边界</b>：CSS 的 <code>backdrop-filter</code> 在 egui/glow 中无对应原语，落地方案见 <code>_archive/2026-12-16-historical-ui-docs/GLASS_UI.md</code>。
+</div>
+
+<script src="settings.spec.js"></script>
+<script>
+(function () {
+  "use strict";
+  const SPEC = window.STOCK_SETTINGS_SPEC;
+  if (!SPEC) { document.getElementById("content").textContent = "settings.spec.js 加载失败"; return; }
+
+  const $ = (id) => document.getElementById(id);
+  const state = {};
+  let activeTab = SPEC.tabs[0].id;
+  let glass = SPEC.default_theme === "glass";
+  let dirty = false;
+  const ICONS = { bar: "▤", list: "☰", spark: "✧", info: "ⓘ" };
+
+  function initState() {
+    SPEC.tabs.forEach(t => (t.sections || []).forEach(s => (s.fields || []).forEach(f => {
+      if (f.kind === "chipGroup") f.items.forEach(it => { state[it.key] = it.default; });
+      else if (f.default !== undefined) state[f.key] = f.default;
+    })));
+  }
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+
+  function markDirty() {
+    dirty = true;
+    $("bottomStatus").textContent = "有未保存的更改";
+    $("bottomStatus").style.color = "var(--ui-accent)";
+    renderLights();
+  }
+
+  function hintNode(text) {
+    if (!text) return null;
+    const n = el("span", "ui-hint", text);
+    n.style.fontSize = "11px";
+    return n;
+  }
+
+  function sectionTitle(sec) { return el("div", "ui-section", sec.title); }
+
+  function buildSwitch(key, opts) {
+    const b = el("button", "ui-switch");
+    b.type = "button";
+    b.setAttribute("aria-checked", String(!!state[key]));
+    if (opts && opts.hint) b.title = opts.hint;
+    b.addEventListener("click", () => {
+      state[key] = !state[key];
+      b.setAttribute("aria-checked", String(!!state[key]));
+      markDirty();
+      if (opts && opts.preview) updatePreview();
+    });
+    return b;
+  }
+
+  function buildField(f) {
+    const row = el("div", "ui-row");
+    const label = el("div", "ui-label", f.label || "");
+    const ctrl = el("div", "ui-control");
+    const hover = [];
+    if (f.hint) hover.push(f.hint);
+    if (f.effective === "config-only") hover.push("此项仅保存偏好，暂不影响界面");
+    const title = hover.join(" · ");
+
+    if (f.kind === "bool") {
+      const sw = buildSwitch(f.key, { hint: title, preview: f.preview });
+      ctrl.appendChild(sw);
+      if (title) { label.title = title; sw.title = title; }
+      if (f.hint) { const h = hintNode(f.hint); if (h) ctrl.appendChild(h); }
+    } else if (f.kind === "chipGroup") {
+      f.items.forEach(it => {
+        const c = el("button", "ui-chip", it.label);
+        c.type = "button";
+        c.setAttribute("aria-pressed", String(!!state[it.key]));
+        if (title) c.title = title;
+        c.addEventListener("click", () => {
+          state[it.key] = !state[it.key];
+          c.setAttribute("aria-pressed", String(!!state[it.key]));
+          markDirty();
+          if (f.preview) updatePreview();
+        });
+        ctrl.appendChild(c);
+      });
+    } else if (f.kind === "range") {
+      const r = el("input", "ui-range");
+      r.type = "range"; r.min = f.min; r.max = f.max; r.step = f.step || 1;
+      r.value = state[f.key];
+      if (title) r.title = title;
+      const v = el("span", "ui-value", state[f.key] + (f.unit ? " " + f.unit : ""));
+      r.addEventListener("input", () => {
+        state[f.key] = Number(r.value);
+        v.textContent = r.value + (f.unit ? " " + f.unit : "");
+        markDirty();
+      });
+      ctrl.appendChild(r); ctrl.appendChild(v);
+      if (f.hint) { const h = hintNode(f.hint); if (h) { h.style.flex = "0 0 auto"; ctrl.appendChild(h); } }
+    } else if (f.kind === "text") {
+      const i = el("input", "ui-input");
+      i.type = "text"; i.value = state[f.key];
+      i.style.width = (f.width || 120) + "px";
+      if (title) i.title = title;
+      i.addEventListener("input", () => { state[f.key] = i.value; markDirty(); });
+      ctrl.appendChild(i);
+      if (f.hint) { const h = hintNode(f.hint); if (h) ctrl.appendChild(h); }
+    } else if (f.kind === "readonly") {
+      ctrl.appendChild(el("span", "ui-hint", f.text));
+    }
+    row.appendChild(label); row.appendChild(ctrl);
+    return row;
+  }
+
+  function buildPreview() { return el("div", "ui-bar-preview js-bar-preview"); }
+
+  function updatePreview() {
+    const on = !!state.taskbar_quote_enabled;
+    const showP = on && !!state.taskbar_show_price;
+    const showC = on && !!state.taskbar_show_change;
+    const showD = on && !!state.taskbar_show_dark_flow;
+    const html = SPEC.preview_rows.map(r => {
+      const tone = r.up ? "ui-up" : "ui-down";
+      let s = '<div class="ui-bar-row">';
+      s += '<span class="ui-bar-cell ui-bar-name">' + r.name + "</span>";
+      if (showP) s += '<span class="ui-bar-cell ui-bar-price">' + r.price + "</span>";
+      if (showC) s += '<span class="ui-bar-cell ui-bar-chg ' + tone + '">' + r.change + "</span>";
+      if (showD) s += '<span class="ui-bar-cell ui-bar-dark ' + tone + '">' + r.dark + "</span>";
+      s += "</div>";
+      return s;
+    }).join("");
+    document.querySelectorAll(".js-bar-preview").forEach(b => { b.innerHTML = html; });
+  }
+
+  /* Shared demo state: the two sections must behave like ONE screen. */
+  const WL_SEED = [
+    { code: "sh600519", name: "贵州茅台", market: "沪" },
+    { code: "sz000559", name: "万向钱潮", market: "深" },
+    { code: "hk00700", name: "腾讯控股", market: "港" }
+  ];
+  const WL = {
+    list: WL_SEED.map(x => Object.assign({}, x)),
+    catalog: [
+      { code: "sh600519", name: "贵州茅台", market: "沪" },
+      { code: "sh601318", name: "中国平安", market: "沪" },
+      { code: "sz000001", name: "平安银行", market: "深" },
+      { code: "sz000559", name: "万向钱潮", market: "深" },
+      { code: "hk00700", name: "腾讯控股", market: "港" },
+      { code: "sh000001", name: "上证指数", market: "指数" }
+    ],
+    query: "", notice: "", error: "", undo: null
+  };
+
+  /* Cancel / close discards the watchlist draft too, mirroring the Rust side. */
+  function wlReset() {
+    WL.list = WL_SEED.map(x => Object.assign({}, x));
+    WL.query = ""; WL.notice = ""; WL.error = ""; WL.undo = null;
+  }
+
+  function wlHas(code) { return WL.list.some(x => x.code === code); }
+
+  function wlCandidates() {
+    const q = WL.query.trim().toLowerCase();
+    if (!q) return [];
+    const exact = /^\d{6}$/.test(q) ? "sh" + q : q;
+    return WL.catalog.filter(c =>
+      c.code.toLowerCase() === exact ||
+      c.code.toLowerCase().includes(q) ||
+      c.name.includes(q)
+    ).slice(0, 5);
+  }
+
+  function wlAdd(c) {
+    if (wlHas(c.code)) { WL.error = "已在自选中"; WL.notice = ""; renderContent(); return; }
+    WL.list.push({ code: c.code, name: c.name, market: c.market });
+    WL.notice = "已添加 " + c.name;
+    WL.error = ""; WL.query = ""; WL.undo = null;
+    markDirty(); renderContent();
+  }
+
+  function wlSubmit() {
+    const q = WL.query.trim().toLowerCase();
+    if (!q) { WL.error = "先输入代码或名称"; WL.notice = ""; renderContent(); return; }
+    const direct = /^\d{6}$/.test(q) ? "sh" + q : null;
+    if (!direct) {
+      WL.error = "从下方选一只，或输入完整代码"; WL.notice = "";
+      renderContent(); return;
+    }
+    const c = WL.catalog.find(x => x.code === direct) ||
+              { code: direct, name: direct, market: "沪" };
+    wlAdd(c);
+  }
+
+  function wlRemove(i) {
+    if (i < 0 || i >= WL.list.length) return;
+    const item = WL.list.splice(i, 1)[0];
+    WL.undo = { index: i, item };
+    WL.error = ""; WL.notice = "";
+    markDirty(); renderContent();
+  }
+
+  function wlMove(i, delta) {
+    const j = i + delta;
+    if (j < 0 || j >= WL.list.length) return;
+    const t = WL.list[i]; WL.list[i] = WL.list[j]; WL.list[j] = t;
+    WL.undo = null; markDirty(); renderContent();
+  }
+
+  function wlUndo() {
+    if (!WL.undo) return;
+    WL.list.splice(Math.min(WL.undo.index, WL.list.length), 0, WL.undo.item);
+    WL.undo = null; markDirty(); renderContent();
+  }
+
+  function wlLine(o) {
+    const row = el("div", "wl-line");
+    if (o.index != null) row.appendChild(el("span", "wl-idx", String(o.index + 1).padStart(2, "0")));
+    row.appendChild(el("span", "wl-badge", o.market));
+    row.appendChild(el("span", "wl-name", o.name));
+    row.appendChild(el("span", "wl-code", o.code));
+    row.appendChild(el("span", "wl-spacer"));
+    return row;
+  }
+
+  function wlCandidateBox() {
+    const box = el("div", "wl-candidates");
+    box.id = "wlCandidates";
+    const hits = wlCandidates();
+    hits.forEach(c => {
+      const line = wlLine(c);
+      if (wlHas(c.code)) {
+        line.appendChild(el("span", "wl-mini added", "已在自选"));
+      } else {
+        const b = el("button", "wl-mini primary", "添加");
+        b.type = "button";
+        b.addEventListener("click", () => wlAdd(c));
+        line.appendChild(b);
+      }
+      box.appendChild(line);
+    });
+    if (WL.query.trim() && !hits.length) {
+      box.appendChild(el("div", "ui-hint", "没找到，试试完整代码或名称"));
+    }
+    return box;
+  }
+
+  function buildWatchlist(kind) {
+    if (kind === "watchlist_add") {
+      const card = el("div", "wl-card");
+      const row = el("div", "wl-input-row");
+      const input = el("input", "ui-input");
+      input.type = "text";
+      input.placeholder = "代码 / 名称 / 拼音，如 600519 或 茅台";
+      input.value = WL.query;
+      input.addEventListener("keydown", e => { if (e.key === "Enter") wlSubmit(); });
+      /* Only refresh the candidate box: rebuilding the whole page would
+         steal focus from the input after every keystroke. */
+      input.addEventListener("input", () => {
+        WL.query = input.value; WL.error = ""; WL.notice = "";
+        const old = document.getElementById("wlCandidates");
+        if (old) old.replaceWith(wlCandidateBox());
+        const fb = document.getElementById("wlFeedback");
+        if (fb) { fb.textContent = ""; fb.className = "wl-feedback"; }
+      });
+      row.appendChild(input);
+      const btn = el("button", "ui-btn-primary", "添加");
+      btn.style.height = "26px"; btn.style.padding = "0 16px";
+      btn.addEventListener("click", wlSubmit);
+      row.appendChild(btn);
+      card.appendChild(row);
+      card.appendChild(el("div", "ui-hint", "回车添加精确代码，或点选下方结果"));
+      const fb = el(
+        "div",
+        "wl-feedback " + (WL.error ? "err" : (WL.notice ? "ok" : "")),
+        WL.error || WL.notice || ""
+      );
+      fb.id = "wlFeedback";
+      card.appendChild(fb);
+      card.appendChild(wlCandidateBox());
+      return card;
+    }
+
+    if (kind === "watchlist_rows") {
+      const wrap = el("div");
+      const list = el("div", "wl-list");
+      if (!WL.list.length) {
+        list.appendChild(el("div", "ui-hint", "还没有自选股，用上方搜索添加"));
+      }
+      WL.list.forEach((c, i) => {
+        const line = wlLine(Object.assign({ index: i }, c));
+        const up = el("button", "wl-mini", "上移");
+        up.type = "button"; up.addEventListener("click", () => wlMove(i, -1));
+        const down = el("button", "wl-mini", "下移");
+        down.type = "button"; down.addEventListener("click", () => wlMove(i, 1));
+        const del = el("button", "wl-mini danger", "移除");
+        del.type = "button"; del.addEventListener("click", () => wlRemove(i));
+        line.appendChild(up); line.appendChild(down); line.appendChild(del);
+        list.appendChild(line);
+      });
+      wrap.appendChild(list);
+      wrap.appendChild(el("div", "ui-hint", "共 " + WL.list.length + " 只"));
+      if (WL.undo) {
+        const u = el("div", "wl-undo");
+        u.appendChild(el("span", "", "已移除 " + WL.undo.item.name));
+        u.appendChild(el("span", "wl-spacer"));
+        const b = el("button", "wl-mini primary", "撤销");
+        b.type = "button"; b.addEventListener("click", wlUndo);
+        u.appendChild(b);
+        wrap.appendChild(u);
+      }
+      return wrap;
+    }
+    return el("div");
+  }
+
+  function renderNav() {
+    const nav = $("nav");
+    nav.innerHTML = '<div class="nav-tag">配置分组</div>';
+    SPEC.tabs.forEach(t => {
+      const n = el("div", "ui-nav-item");
+      n.appendChild(el("span", "nav-ico", ICONS[t.icon] || "·"));
+      n.appendChild(el("span", "", t.label));
+      n.setAttribute("aria-current", String(t.id === activeTab));
+      n.addEventListener("click", () => { activeTab = t.id; renderNav(); renderContent(); });
+      nav.appendChild(n);
+    });
+    const about = el("div", "ui-nav-item");
+    about.appendChild(el("span", "nav-ico", ICONS.info));
+    about.appendChild(el("span", "", SPEC.about.title));
+    about.setAttribute("aria-current", String(activeTab === "__about"));
+    about.addEventListener("click", () => { activeTab = "__about"; renderNav(); renderContent(); });
+    nav.appendChild(about);
+    const foot = el("div", "nav-tag");
+    foot.style.cssText = "margin-top:22px;padding:0 18px;font-size:10px;line-height:1.7;color:var(--ui-faint)";
+    foot.textContent = "按任务组织 · 6 项常用设置常驻";
+    nav.appendChild(foot);
+  }
+
+  function renderLights() {
+    const box = $("lights");
+    box.innerHTML = "";
+    SPEC.about.status_lights.forEach(l => {
+      if (l.key === "dirty" && !dirty) return;
+      const d = el("div", "light" + (l.tone === "warn" ? " warn" : ""));
+      d.appendChild(el("i"));
+      d.appendChild(el("span", "", l.label + " "));
+      d.appendChild(el("b", "", l.value));
+      d.title = l.key === "dark_data" ? "暗盘资金按最近一个可用交易日展示" : "";
+      box.appendChild(d);
+    });
+  }
+
+  function renderAbout() {
+    const c = $("content");
+    const note = el("div", "proposal-note");
+    note.appendChild(el("h4", "", "设计说明 · " + SPEC.proposal.name));
+    const ol = el("ol");
+    SPEC.proposal.changes.forEach(x => ol.appendChild(el("li", "", x)));
+    note.appendChild(ol);
+    c.appendChild(note);
+
+    const card = el("div", "glass-card about-card");
+    card.appendChild(el("div", "ui-section", "运行状态"));
+    const lights = el("div", "about-lights");
+    SPEC.about.status_lights.forEach(l => {
+      const d = el("div", "light" + (l.tone === "warn" ? " warn" : ""));
+      d.appendChild(el("i"));
+      d.appendChild(el("span", "", l.label + " "));
+      d.appendChild(el("b", "", l.value));
+      lights.appendChild(d);
+    });
+    card.appendChild(lights);
+    c.appendChild(card);
+
+    const card2 = el("div", "glass-card");
+    card2.appendChild(el("div", "ui-section", "关于功能范围"));
+    card2.appendChild(el("div", "about-note", SPEC.about.experimental_note));
+    card2.appendChild(el("div", "about-ver", SPEC.about.version_hint));
+    c.appendChild(card2);
+  }
+
+  function renderContent() {
+    const c = $("content");
+    c.innerHTML = "";
+    if (activeTab === "__about") { renderAbout(); return; }
+    const tab = SPEC.tabs.find(t => t.id === activeTab);
+    if (!tab) return;
+    c.appendChild(el("div", "tab-summary", tab.summary || ""));
+
+    const note = el("div", "proposal-note");
+    note.appendChild(el("h4", "", "设计说明 · " + SPEC.proposal.name));
+    const ol = el("ol");
+    SPEC.proposal.changes.forEach(x => ol.appendChild(el("li", "", x)));
+    note.appendChild(ol);
+    c.appendChild(note);
+
+    (tab.sections || []).forEach(sec => {
+      let holder;
+      if (sec.collapsed) {
+        const d = el("details");
+        d.appendChild(el("summary", "", sec.title));
+        const w = el("div", "wrap");
+        d.appendChild(w);
+        c.appendChild(d);
+        holder = w;
+      } else {
+        holder = el("div", tab.kind === "schema" ? "glass-card" : "");
+        holder.appendChild(sectionTitle(sec));
+        c.appendChild(holder);
+      }
+
+      if (sec.hint && !sec.collapsed) {
+        const h = hintNode(sec.hint);
+        if (h) { h.style.display = "block"; h.style.marginBottom = "10px"; holder.appendChild(h); }
+      }
+      (sec.fields || []).forEach(f => holder.appendChild(buildField(f)));
+      if (sec.custom) holder.appendChild(buildWatchlist(sec.custom));
+      if (sec.custom === "bar_preview") {
+        holder.appendChild(buildPreview());
+        if (sec.hint) {
+          const h = hintNode(sec.hint);
+          if (h) { h.style.display = "block"; h.style.marginTop = "10px"; holder.appendChild(h); }
+        }
+      }
+    });
+    updatePreview();
+  }
+
+  function setTheme(g) {
+    glass = g;
+    document.body.classList.toggle("glass", g);
+    $("glassLink").disabled = !g;
+    $("themeInstrument").setAttribute("aria-pressed", String(!g));
+    $("themeGlass").setAttribute("aria-pressed", String(g));
+    renderContent();
+  }
+  $("themeInstrument").addEventListener("click", () => setTheme(false));
+  $("themeGlass").addEventListener("click", () => setTheme(true));
+  $("noteOff").addEventListener("click", () => {
+    document.body.classList.remove("show-notes");
+    $("noteOff").setAttribute("aria-pressed", "true");
+    $("noteOn").setAttribute("aria-pressed", "false");
+  });
+  $("noteOn").addEventListener("click", () => {
+    document.body.classList.add("show-notes");
+    $("noteOff").setAttribute("aria-pressed", "false");
+    $("noteOn").setAttribute("aria-pressed", "true");
+  });
+  $("btnSave").addEventListener("click", () => {
+    dirty = false;
+    $("bottomStatus").textContent = "所有更改已保存";
+    $("bottomStatus").style.color = "var(--ui-faint)";
+    renderLights();
+  });
+  $("btnCancel").addEventListener("click", () => {
+    initState(); wlReset(); dirty = false;
+    $("bottomStatus").textContent = "已放弃更改";
+    $("bottomStatus").style.color = "var(--ui-faint)";
+    renderLights(); renderContent();
+  });
+
+  initState();
+  setTheme(glass);
+  renderNav();
+  renderLights();
+  renderContent();
+})();
+</script>
+</body>
+</html>

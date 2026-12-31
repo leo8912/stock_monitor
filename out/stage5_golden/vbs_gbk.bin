@@ -1,0 +1,1 @@
+CreateObject("Wscript.Shell").Run """D:\¹ÉÆ±¼à¿Ø\Ö÷³ÌÐò\update.bat""", 0, False

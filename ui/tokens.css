@@ -1,0 +1,234 @@
+/* =====================================================================
+ * tokens.css - design tokens for the stock-app settings window
+ * =====================================================================
+ * Direction: "Trading terminal / monochrome instrument panel" (round 14).
+ * Neutral greys + ONE amber accent. Red/green are reserved for quote numbers
+ * only (A-share convention: up = red, down = green).
+ *
+ * MIRROR RULE: every --ui-* variable below has exactly one counterpart in
+ * stock-app/src/app.rs (lines 43-57). Changing a colour means editing BOTH
+ * files. A future Rust renderer should read ui/settings.spec.json instead of
+ * hard-coding Color32, so this file becomes the only place to edit.
+ * ===================================================================== */
+
+:root {
+  /* ---- Colour tokens (mirror of the 15 UI_* constants in app.rs) ---- */
+  --ui-bg:          #12151A; /* UI_BG          (18,21,26)   */
+  --ui-panel:       #171B21; /* UI_PANEL       (23,27,33)   */
+  --ui-surface:     #0C0E12; /* UI_SURFACE     (12,14,18)   */
+  --ui-line:        #2A3038; /* UI_LINE        (42,48,56)   */
+  --ui-input:       #1C2027; /* UI_INPUT       (28,32,39)   */
+  --ui-text:        #EEF1F5; /* UI_TEXT        (238,241,245)*/
+  --ui-sub:         #C9CFD8; /* UI_SUB         (201,207,216)*/
+  --ui-muted:       #8A93A0; /* UI_MUTED       (138,147,160)*/
+  --ui-faint:       #5C6572; /* UI_FAINT       (92,101,114) */
+  --ui-accent:      #E8A94A; /* UI_ACCENT      (232,169,74) */
+  --ui-accent-dim:  #221E17; /* UI_ACCENT_DIM  (34,30,23)   */
+  --ui-err:         #F0544C; /* UI_ERR         (240,84,76)  */
+  --ui-err-dim:     #341A1A; /* UI_ERR_DIM     (52,26,26)   */
+  --ui-up:          #F0544C; /* UI_UP         涨 = 红       */
+  --ui-down:        #35B27A; /* UI_DOWN       跌 = 绿       */
+
+  /* ---- Type scale ---- */
+  --fs-title: 20px;
+  --fs-body:  12px;
+  --fs-hint:  11px;
+  --fs-nav:   12.5px;
+  --fs-num:   11.5px;
+
+  /* ---- Layout (mirror of spec.layout) ---- */
+  --top-h:    56px;
+  --nav-w:    148px;
+  --bottom-h: 60px;
+  --label-w:  96px;
+  --row-h:    24px;
+  --gap:      10px;
+  --radius:   5px;
+
+  /* ---- Typography ---- */
+  --font-ui: "Microsoft YaHei", "Segoe UI", "PingFang SC", sans-serif;
+  --font-num: Consolas, "SF Mono", "Microsoft YaHei", monospace;
+}
+
+/* ---- Shared primitive classes (1:1 with settings_* helpers in app.rs) ---- */
+.ui-root {
+  background: var(--ui-bg);
+  color: var(--ui-text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+}
+
+.ui-section {                 /* settings_section() */
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 5px;
+  color: var(--ui-accent);
+  font-size: var(--fs-hint);
+  font-weight: 700;
+  letter-spacing: .04em;
+}
+.ui-section::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--ui-line);
+}
+.ui-hint {                    /* settings_hint() */
+  color: var(--ui-faint);
+  font-size: var(--fs-hint);
+  line-height: 1.5;
+}
+.ui-row {                     /* settings_field() */
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  gap: var(--gap);
+}
+.ui-row > .ui-label {
+  flex: 0 0 var(--label-w);
+  color: var(--ui-sub);
+  font-size: var(--fs-body);
+}
+.ui-row > .ui-control {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ui-value {
+  min-width: 48px;
+  text-align: right;
+  font-family: var(--font-num);
+  font-size: var(--fs-num);
+  color: var(--ui-text);
+}
+
+.ui-switch {                  /* settings_switch() */
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border-radius: 9px;
+  background: var(--ui-line);
+  border: 0;
+  cursor: pointer;
+  padding: 0;
+  transition: background .15s ease;
+}
+.ui-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ui-sub);
+  transition: transform .15s ease, background .15s ease;
+}
+.ui-switch[aria-checked="true"] { background: var(--ui-accent); }
+.ui-switch[aria-checked="true"]::after {
+  transform: translateX(16px);
+  background: var(--ui-bg);
+}
+
+.ui-chip {                    /* settings_chip() */
+  min-width: 88px;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  border: 1px solid var(--ui-line);
+  background: transparent;
+  color: var(--ui-muted);
+  font-size: var(--fs-num);
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+.ui-chip[aria-pressed="true"] {
+  border-color: var(--ui-accent);
+  background: var(--ui-accent-dim);
+  color: var(--ui-accent);
+}
+
+.ui-input {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius);
+  border: 1px solid var(--ui-line);
+  background: var(--ui-input);
+  color: var(--ui-text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  outline: none;
+}
+.ui-input:focus { border-color: var(--ui-accent); }
+
+.ui-range {                   /* egui Slider; accent comes from selection.bg_fill */
+  flex: 1;
+  min-width: 120px;
+  accent-color: var(--ui-accent);
+  height: 18px;
+}
+
+.ui-nav-item {                /* settings_nav_button() */
+  position: relative;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  padding-left: 18px;
+  color: var(--ui-muted);
+  font-size: var(--fs-nav);
+  cursor: pointer;
+  user-select: none;
+}
+.ui-nav-item:hover { background: var(--ui-input); }
+.ui-nav-item[aria-current="true"] {
+  background: var(--ui-accent-dim);
+  color: var(--ui-accent);
+}
+.ui-nav-item[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 3px;
+  background: var(--ui-accent);
+}
+
+.ui-bar-preview {             /* settings_bar_preview() */
+  background: var(--ui-surface);
+  border-radius: 6px;
+  padding: 9px 12px;
+}
+.ui-bar-row { display: flex; gap: 0; height: 18px; align-items: center; }
+.ui-bar-cell { font-size: var(--fs-body); font-family: var(--font-num); }
+.ui-bar-name  { width: 92px; color: var(--ui-text); }
+.ui-bar-price { width: 78px; color: var(--ui-text); }
+.ui-bar-chg   { width: 76px; }
+.ui-bar-dark  { width: 88px; }
+.ui-up   { color: var(--ui-up); }
+.ui-down { color: var(--ui-down); }
+
+.ui-btn-primary {
+  height: 30px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--ui-accent);
+  color: var(--ui-bg);
+  font-weight: 700;
+  font-size: var(--fs-body);
+  font-family: var(--font-ui);
+  cursor: pointer;
+}
+.ui-btn-ghost {
+  height: 30px;
+  padding: 0 14px;
+  border: 1px solid var(--ui-line);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--ui-sub);
+  font-size: var(--fs-body);
+  font-family: var(--font-ui);
+  cursor: pointer;
+}

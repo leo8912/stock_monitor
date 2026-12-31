@@ -1,0 +1,1159 @@
+{
+  "source": "python_truth",
+  "category": "wave_chart_spec",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n0_cw0",
+      "input": {
+        "n": 0,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "主升浪",
+          "confidence": 0.7,
+          "rule_check": "符合Elliott规则"
+        }
+      },
+      "output": {
+        "plot_len": 0,
+        "start_idx": 0,
+        "valid_swings": [],
+        "wave_labels": [],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 主升浪\n当前浪号: 3\n趋势类型: 多头/上升\n置信水平: 70%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n0_cw1",
+      "input": {
+        "n": 0,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "加速下跌",
+          "confidence": 0.75,
+          "rule_check": "高点降低"
+        }
+      },
+      "output": {
+        "plot_len": 0,
+        "start_idx": 0,
+        "valid_swings": [],
+        "wave_labels": [],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 加速下跌\n当前浪号: C\n趋势类型: 空头/调整\n置信水平: 75%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n1_cw0",
+      "input": {
+        "n": 1,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "主升浪",
+          "confidence": 0.7,
+          "rule_check": "符合Elliott规则"
+        }
+      },
+      "output": {
+        "plot_len": 1,
+        "start_idx": 0,
+        "valid_swings": [
+          [
+            0,
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 10.0,
+              "date": "2026-01-01"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            0,
+            "1"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 主升浪\n当前浪号: 3\n趋势类型: 多头/上升\n置信水平: 70%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n1_cw1",
+      "input": {
+        "n": 1,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "加速下跌",
+          "confidence": 0.75,
+          "rule_check": "高点降低"
+        }
+      },
+      "output": {
+        "plot_len": 1,
+        "start_idx": 0,
+        "valid_swings": [
+          [
+            0,
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 10.0,
+              "date": "2026-01-01"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            0,
+            "1"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 加速下跌\n当前浪号: C\n趋势类型: 空头/调整\n置信水平: 75%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n79_cw0",
+      "input": {
+        "n": 79,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "主升浪",
+          "confidence": 0.7,
+          "rule_check": "符合Elliott规则"
+        }
+      },
+      "output": {
+        "plot_len": 79,
+        "start_idx": 0,
+        "valid_swings": [
+          [
+            0,
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 10.0,
+              "date": "2026-01-01"
+            }
+          ],
+          [
+            20,
+            {
+              "index": 20,
+              "type": "peak",
+              "price": 15.0,
+              "date": "2026-01-21"
+            }
+          ],
+          [
+            40,
+            {
+              "index": 40,
+              "type": "trough",
+              "price": 12.0,
+              "date": "2026-02-10"
+            }
+          ],
+          [
+            60,
+            {
+              "index": 60,
+              "type": "peak",
+              "price": 18.0,
+              "date": "2026-03-02"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            0,
+            "1"
+          ],
+          [
+            20,
+            "2"
+          ],
+          [
+            40,
+            "3"
+          ],
+          [
+            60,
+            "4"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 主升浪\n当前浪号: 3\n趋势类型: 多头/上升\n置信水平: 70%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n79_cw1",
+      "input": {
+        "n": 79,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "加速下跌",
+          "confidence": 0.75,
+          "rule_check": "高点降低"
+        }
+      },
+      "output": {
+        "plot_len": 79,
+        "start_idx": 0,
+        "valid_swings": [
+          [
+            0,
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 10.0,
+              "date": "2026-01-01"
+            }
+          ],
+          [
+            20,
+            {
+              "index": 20,
+              "type": "peak",
+              "price": 15.0,
+              "date": "2026-01-21"
+            }
+          ],
+          [
+            40,
+            {
+              "index": 40,
+              "type": "trough",
+              "price": 12.0,
+              "date": "2026-02-10"
+            }
+          ],
+          [
+            60,
+            {
+              "index": 60,
+              "type": "peak",
+              "price": 18.0,
+              "date": "2026-03-02"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            0,
+            "1"
+          ],
+          [
+            20,
+            "2"
+          ],
+          [
+            40,
+            "3"
+          ],
+          [
+            60,
+            "4"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 加速下跌\n当前浪号: C\n趋势类型: 空头/调整\n置信水平: 75%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n80_cw0",
+      "input": {
+        "n": 80,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "主升浪",
+          "confidence": 0.7,
+          "rule_check": "符合Elliott规则"
+        }
+      },
+      "output": {
+        "plot_len": 80,
+        "start_idx": 0,
+        "valid_swings": [
+          [
+            0,
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 10.0,
+              "date": "2026-01-01"
+            }
+          ],
+          [
+            20,
+            {
+              "index": 20,
+              "type": "peak",
+              "price": 15.0,
+              "date": "2026-01-21"
+            }
+          ],
+          [
+            40,
+            {
+              "index": 40,
+              "type": "trough",
+              "price": 12.0,
+              "date": "2026-02-10"
+            }
+          ],
+          [
+            60,
+            {
+              "index": 60,
+              "type": "peak",
+              "price": 18.0,
+              "date": "2026-03-02"
+            }
+          ],
+          [
+            79,
+            {
+              "index": 79,
+              "type": "current",
+              "price": 16.0,
+              "date": "2026-03-21"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            0,
+            "1"
+          ],
+          [
+            20,
+            "2"
+          ],
+          [
+            40,
+            "3"
+          ],
+          [
+            60,
+            "4"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 主升浪\n当前浪号: 3\n趋势类型: 多头/上升\n置信水平: 70%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n80_cw1",
+      "input": {
+        "n": 80,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "加速下跌",
+          "confidence": 0.75,
+          "rule_check": "高点降低"
+        }
+      },
+      "output": {
+        "plot_len": 80,
+        "start_idx": 0,
+        "valid_swings": [
+          [
+            0,
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 10.0,
+              "date": "2026-01-01"
+            }
+          ],
+          [
+            20,
+            {
+              "index": 20,
+              "type": "peak",
+              "price": 15.0,
+              "date": "2026-01-21"
+            }
+          ],
+          [
+            40,
+            {
+              "index": 40,
+              "type": "trough",
+              "price": 12.0,
+              "date": "2026-02-10"
+            }
+          ],
+          [
+            60,
+            {
+              "index": 60,
+              "type": "peak",
+              "price": 18.0,
+              "date": "2026-03-02"
+            }
+          ],
+          [
+            79,
+            {
+              "index": 79,
+              "type": "current",
+              "price": 16.0,
+              "date": "2026-03-21"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            0,
+            "1"
+          ],
+          [
+            20,
+            "2"
+          ],
+          [
+            40,
+            "3"
+          ],
+          [
+            60,
+            "4"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 加速下跌\n当前浪号: C\n趋势类型: 空头/调整\n置信水平: 75%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n81_cw0",
+      "input": {
+        "n": 81,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "3",
+          "trend": "bullish",
+          "desc": "主升浪",
+          "confidence": 0.7,
+          "rule_check": "符合Elliott规则"
+        }
+      },
+      "output": {
+        "plot_len": 80,
+        "start_idx": 1,
+        "valid_swings": [
+          [
+            19,
+            {
+              "index": 20,
+              "type": "peak",
+              "price": 15.0,
+              "date": "2026-01-21"
+            }
+          ],
+          [
+            39,
+            {
+              "index": 40,
+              "type": "trough",
+              "price": 12.0,
+              "date": "2026-02-10"
+            }
+          ],
+          [
+            59,
+            {
+              "index": 60,
+              "type": "peak",
+              "price": 18.0,
+              "date": "2026-03-02"
+            }
+          ],
+          [
+            78,
+            {
+              "index": 79,
+              "type": "current",
+              "price": 16.0,
+              "date": "2026-03-21"
+            }
+          ],
+          [
+            79,
+            {
+              "index": 80,
+              "type": "peak",
+              "price": 19.0,
+              "date": "2026-03-22"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            19,
+            "1"
+          ],
+          [
+            39,
+            "2"
+          ],
+          [
+            59,
+            "3"
+          ],
+          [
+            79,
+            "4"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 主升浪\n当前浪号: 3\n趋势类型: 多头/上升\n置信水平: 70%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-14/chart_spec/n81_cw1",
+      "input": {
+        "n": 81,
+        "swings": [
+          {
+            "index": 0,
+            "type": "trough",
+            "price": 10.0,
+            "date": "2026-01-01"
+          },
+          {
+            "index": 20,
+            "type": "peak",
+            "price": 15.0,
+            "date": "2026-01-21"
+          },
+          {
+            "index": 40,
+            "type": "trough",
+            "price": 12.0,
+            "date": "2026-02-10"
+          },
+          {
+            "index": 60,
+            "type": "peak",
+            "price": 18.0,
+            "date": "2026-03-02"
+          },
+          {
+            "index": 79,
+            "type": "current",
+            "price": 16.0,
+            "date": "2026-03-21"
+          },
+          {
+            "index": 80,
+            "type": "peak",
+            "price": 19.0,
+            "date": "2026-03-22"
+          },
+          {
+            "index": 81,
+            "type": "trough",
+            "price": 13.0,
+            "date": "2026-03-23"
+          }
+        ],
+        "current_wave": {
+          "wave": "C",
+          "trend": "bearish",
+          "desc": "加速下跌",
+          "confidence": 0.75,
+          "rule_check": "高点降低"
+        }
+      },
+      "output": {
+        "plot_len": 80,
+        "start_idx": 1,
+        "valid_swings": [
+          [
+            19,
+            {
+              "index": 20,
+              "type": "peak",
+              "price": 15.0,
+              "date": "2026-01-21"
+            }
+          ],
+          [
+            39,
+            {
+              "index": 40,
+              "type": "trough",
+              "price": 12.0,
+              "date": "2026-02-10"
+            }
+          ],
+          [
+            59,
+            {
+              "index": 60,
+              "type": "peak",
+              "price": 18.0,
+              "date": "2026-03-02"
+            }
+          ],
+          [
+            78,
+            {
+              "index": 79,
+              "type": "current",
+              "price": 16.0,
+              "date": "2026-03-21"
+            }
+          ],
+          [
+            79,
+            {
+              "index": 80,
+              "type": "peak",
+              "price": 19.0,
+              "date": "2026-03-22"
+            }
+          ]
+        ],
+        "wave_labels": [
+          [
+            19,
+            "1"
+          ],
+          [
+            39,
+            "2"
+          ],
+          [
+            59,
+            "3"
+          ],
+          [
+            79,
+            "4"
+          ]
+        ],
+        "fib_colors": {
+          "0.236": "#59a14f",
+          "0.382": "#edc948",
+          "0.500": "#b07aa1",
+          "0.618": "#e15759",
+          "0.786": "#9c755f",
+          "1.272": "#76b7b2",
+          "1.618": "#ff9da7"
+        },
+        "info_text": "当前位置: 加速下跌\n当前浪号: C\n趋势类型: 空头/调整\n置信水平: 75%"
+      },
+      "truth_ref": "wave_chart.py:57-69 / :129-137 / :166-174 / :210-215（AST 真源读取，未调用 generate）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

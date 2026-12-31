@@ -1,0 +1,63 @@
+# Rust
+/target
+**/*.rs.bk
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 交付脚本纳入版本库；out 下的截图 / 日志 / 归档 / exe 仍忽略。
+# 必须用 `/out/*` + 白名单，而不是 `/out`：目录被整体忽略时，
+# 否定规则无法重新包含子文件。脚本用 %~dp0 / __file__ 定位，
+# 不要复制到 scripts/ 下，否则相对上一层就不是仓库根了。
+/out/*
+!/out/*.bat
+!/out/*.ps1
+!/out/*.py
+# 阶段 3/4/5 Python 真源 frozen golden 基准纳入版本控制：
+# CI parity job 直接读这些快照对拍，且真源 D:\code\stock 不可在 runner 上重建。
+!/out/stage3_golden/
+!/out/stage4_golden/
+!/out/stage5_golden/
+# MACD 柱 golden 由 stock-core/src/macd.rs 的 include_str! 编译期嵌入，
+# 不入库会导致任何新克隆 / CI 直接编译失败（error: couldn't read ...）。
+!/out/macd_golden/
+# BOLL 位置描述 golden 同样由 include_str! 编译期嵌入（stock-core/src/boll.rs）。
+!/out/boll_golden/
+*.jsonl
+
+# Python 字节码缓存（verify_window_behavior.pyc 曾被误跟踪）
+__pycache__/
+*.pyc
+
+# 阶段 3 导出产物（每日生成，不纳入版本控制）
+/analysis_reports/
+
+# Python 扩展构建产物（由 scripts/build_bridge.ps1 生成）
+/python/*.pyd
+/python/*.dll
+*.pyd
+
+# 临时日志
+/*.txt
+!py_keys.txt
+
+# 本地分发包与构建产物（不入库）
+/stock-app-免安装版/
+/stock-app-免安装版.zip
+/assets/user_icon_preview.png
+
+# AgentTeams 状态 / DSH 临时目录 / 归档产物（不入库）
+/.agent-teams/
+/.dsh-tmp/
+/_archive/
+
+# 发布产物 / 本地 ACL 修复残留 / 大体积实验 spike（不入库）
+/dist/
+/.acl-recovery/
+/spikes/

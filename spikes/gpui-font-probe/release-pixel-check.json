@@ -1,0 +1,28 @@
+{
+  "checkedAt": "2026-12-18T13:49:02+08:00",
+  "baseline": "window-default.png (debug build, PlatformDefault)",
+  "candidate": "window-release-default.png (release build, PlatformDefault)",
+  "roi_xyxy": [
+    32,
+    56,
+    1336,
+    912
+  ],
+  "roi_pixels": 1116224,
+  "results": [
+    {
+      "scope": "full_screenshot",
+      "different_pixels": 33496,
+      "max_channel_delta": 223,
+      "pixels_gt8": 32780,
+      "note": "differences are outside the content ROI (window chrome/titlebar/rounded edges)"
+    },
+    {
+      "scope": "content_roi",
+      "different_pixels": 0,
+      "max_channel_delta": 0,
+      "pixels_gt8": 0,
+      "note": "rendered content is pixel-identical between debug and release"
+    }
+  ]
+}

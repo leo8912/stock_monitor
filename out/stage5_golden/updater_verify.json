@@ -1,0 +1,261 @@
+{
+  "source": "python_truth",
+  "category": "updater_verify",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/no_hash_200",
+      "input": {
+        "hash_url": null,
+        "hash_response_status": 200,
+        "hash_response_text": null,
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "MissingHash"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "MissingHash",
+        "cleaned": true,
+        "http_requested": false
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/no_hash_404",
+      "input": {
+        "hash_url": null,
+        "hash_response_status": 404,
+        "hash_response_text": null,
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "MissingHash"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "MissingHash",
+        "cleaned": true,
+        "http_requested": false
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/non_official_200",
+      "input": {
+        "hash_url": "https://evil.example/sha256.txt",
+        "hash_response_status": 200,
+        "hash_response_text": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "NonOfficialHost"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "NonOfficialHost",
+        "cleaned": true,
+        "http_requested": false
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/non_official_404",
+      "input": {
+        "hash_url": "https://evil.example/sha256.txt",
+        "hash_response_status": 404,
+        "hash_response_text": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "NonOfficialHost"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "NonOfficialHost",
+        "cleaned": true,
+        "http_requested": false
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/invalid_format_200",
+      "input": {
+        "hash_url": "https://github.com/leo8912/stock_monitor/releases/download/v1/sha256.txt",
+        "hash_response_status": 200,
+        "hash_response_text": "ZZ",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "InvalidFormat"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "InvalidFormat",
+        "cleaned": true,
+        "http_requested": true
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/hash_404_not_fetched",
+      "input": {
+        "hash_url": "https://github.com/leo8912/stock_monitor/releases/download/v1/sha256.txt",
+        "hash_response_status": 404,
+        "hash_response_text": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "MissingHash"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "MissingHash",
+        "cleaned": true,
+        "http_requested": true
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/mismatch_200",
+      "input": {
+        "hash_url": "https://github.com/leo8912/stock_monitor/releases/download/v1/sha256.txt",
+        "hash_response_status": 200,
+        "hash_response_text": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "Mismatch"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "Mismatch",
+        "cleaned": true,
+        "http_requested": true
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/body_match_200",
+      "input": {
+        "hash_url": null,
+        "hash_response_status": 200,
+        "hash_response_text": "",
+        "body": "SHA256: 84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "None"
+      },
+      "output": {
+        "accepted": true,
+        "reject_reason": "None",
+        "cleaned": false,
+        "http_requested": false
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/body_regex_miss",
+      "input": {
+        "hash_url": null,
+        "hash_response_status": 200,
+        "hash_response_text": "",
+        "body": "SHA256: ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "MissingHash"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "MissingHash",
+        "cleaned": true,
+        "http_requested": false
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/accepted_official_200",
+      "input": {
+        "hash_url": "https://github.com/leo8912/stock_monitor/releases/download/v1/sha256.txt",
+        "hash_response_status": 200,
+        "hash_response_text": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": false,
+        "expected_reject_reason": "None"
+      },
+      "output": {
+        "accepted": true,
+        "reject_reason": "None",
+        "cleaned": false,
+        "http_requested": true
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/exception_200",
+      "input": {
+        "hash_url": "https://github.com/leo8912/stock_monitor/releases/download/v1/sha256.txt",
+        "hash_response_status": 200,
+        "hash_response_text": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "body": null,
+        "file_data_len": 20,
+        "compute_error": true,
+        "expected_reject_reason": "Exception"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "Exception",
+        "cleaned": true,
+        "http_requested": true
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-24/verify/exception_404_body_fallback",
+      "input": {
+        "hash_url": "https://github.com/leo8912/stock_monitor/releases/download/v1/sha256.txt",
+        "hash_response_status": 404,
+        "hash_response_text": "84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "body": "SHA256: 84734212296E02E7878775D6983B6EF358F74DD59A3914DB5C568E946BC18F4A",
+        "file_data_len": 20,
+        "compute_error": true,
+        "expected_reject_reason": "Exception"
+      },
+      "output": {
+        "accepted": false,
+        "reject_reason": "Exception",
+        "cleaned": true,
+        "http_requested": true
+      },
+      "truth_ref": "downloader.py:483-587（fail-closed 7 条分支）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

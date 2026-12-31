@@ -1,0 +1,5 @@
+[workspace]
+resolver = "2"
+members = ["easyquotation", "pyeasyquotation", "stock-core", "stock-app"]
+# 自带的官方 GPUI 源码是独立 Cargo workspace，不属于本仓库成员。
+exclude = ["third_party/gpui", "spikes"]

@@ -1,0 +1,31 @@
+[package]
+name = "stock-app"
+version = "0.1.0"
+edition = "2021"
+description = "股票监控桌面应用（GPUI）：真实行情 + 涨跌着色 + 定时刷新"
+license = "MIT"
+readme = "README.md"
+[[bin]]
+name = "stock-app"
+path = "src/main.rs"
+
+[dependencies]
+# 迁移到 GPUI：官方 main 0905f88 的本地源码副本（third_party/gpui）。
+# 仅 Windows 需要 D3D11 + DirectWrite；发布构建需要 Windows SDK 的 fxc.exe。
+gpui = { path = "../third_party/gpui/crates/gpui", default-features = false }
+gpui_platform = { path = "../third_party/gpui/crates/gpui_platform", default-features = false }
+easyquotation = { path = "../easyquotation" }
+stock-core = { path = "../stock-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = "0.4"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# GPUI 文本输入组件按字素簇移动光标（gpui_input.rs，来自官方 input 示例）。
+unicode-segmentation = "1"
+
+# 仅一套 UI 栈：主窗 / 行情条 / 设置窗 / 波浪与指标弹窗全部由 GPUI 绘制。
+
+# 仅构建期：把 assets/app_icon.ico 嵌入 exe 资源表（资源管理器 / 任务栏文件图标）。
+# 不进最终二进制依赖树，不影响 win32.rs「零运行时依赖」原则。
+[build-dependencies]
+winresource = "0.1"

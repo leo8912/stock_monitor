@@ -1,0 +1,1318 @@
+{
+  "source": "python_truth",
+  "category": "wave_report",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/1",
+      "input": {
+        "wave": "1"
+      },
+      "output": {
+        "prev": "C",
+        "next": "2"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/2",
+      "input": {
+        "wave": "2"
+      },
+      "output": {
+        "prev": "1",
+        "next": "3"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/3",
+      "input": {
+        "wave": "3"
+      },
+      "output": {
+        "prev": "2",
+        "next": "4"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/4",
+      "input": {
+        "wave": "4"
+      },
+      "output": {
+        "prev": "3",
+        "next": "5"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/5",
+      "input": {
+        "wave": "5"
+      },
+      "output": {
+        "prev": "4",
+        "next": "A"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/A",
+      "input": {
+        "wave": "A"
+      },
+      "output": {
+        "prev": "5",
+        "next": "B"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/B",
+      "input": {
+        "wave": "B"
+      },
+      "output": {
+        "prev": "A",
+        "next": "C"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/C",
+      "input": {
+        "wave": "C"
+      },
+      "output": {
+        "prev": "B",
+        "next": "1"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/unknown",
+      "input": {
+        "wave": "unknown"
+      },
+      "output": {
+        "prev": "未知",
+        "next": "未知"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/E",
+      "input": {
+        "wave": "E"
+      },
+      "output": {
+        "prev": "未知",
+        "next": "未知"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-10/get_prev_next_wave/Z",
+      "input": {
+        "wave": "Z"
+      },
+      "output": {
+        "prev": "未知",
+        "next": "未知"
+      },
+      "truth_ref": "wave_report.py:14-22（progression 为 1..5/A/B/C，无 E；E 走未知分支）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/1_bullish",
+      "input": {
+        "wave": "1",
+        "trend": "bullish",
+        "levels": {
+          "0.236": 11.0,
+          "0.618": 12.0,
+          "1.618": 15.0
+        },
+        "curr_price": 12.5
+      },
+      "output": {
+        "sub_wave": "1",
+        "sub_desc": "第1浪说明",
+        "support": "11.00 / 12.00",
+        "resistance": "15.00",
+        "explain": "筑底完成，刚刚启动上涨",
+        "hint": "建议: 底部确认后可小仓试探",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/2_bullish",
+      "input": {
+        "wave": "2",
+        "trend": "bullish",
+        "levels": {
+          "0.236": 9.0,
+          "0.618": 8.0,
+          "1.618": 7.0
+        },
+        "curr_price": 8.5
+      },
+      "output": {
+        "sub_wave": "2",
+        "sub_desc": "第2浪说明",
+        "support": "7.00 / 8.00",
+        "resistance": "9.00",
+        "explain": "上涨后回踩确认，正常调整",
+        "hint": "建议: 回调企稳是加仓机会",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/3_bullish",
+      "input": {
+        "wave": "3",
+        "trend": "bullish",
+        "levels": {
+          "start": 10.0,
+          "end": 15.0,
+          "0.618": 12.0
+        },
+        "curr_price": 12.0
+      },
+      "output": {
+        "sub_wave": "3",
+        "sub_desc": "第3浪说明",
+        "support": "12.00",
+        "resistance": "无",
+        "explain": "主升浪，涨幅最大、速度最快的阶段",
+        "hint": "建议: 持股待涨，不轻易下车",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/4_bullish",
+      "input": {
+        "wave": "4",
+        "trend": "bullish",
+        "levels": {},
+        "curr_price": 13.0
+      },
+      "output": {
+        "sub_wave": "4",
+        "sub_desc": "第4浪说明",
+        "support": "无",
+        "resistance": "无",
+        "explain": "上涨途中休整，蓄力后有望再冲高",
+        "hint": "建议: 耐心持有，等调整结束再加仓",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/5_bullish",
+      "input": {
+        "wave": "5",
+        "trend": "bullish",
+        "levels": {
+          "0.500": 14.0,
+          "0.786": 16.0
+        },
+        "curr_price": 14.0
+      },
+      "output": {
+        "sub_wave": "5",
+        "sub_desc": "第5浪说明",
+        "support": "14.00",
+        "resistance": "16.00",
+        "explain": "上涨末期，动能衰减，追高风险大",
+        "hint": "建议: 逢高减仓，锁定利润",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/A_bearish",
+      "input": {
+        "wave": "A",
+        "trend": "bearish",
+        "levels": {
+          "0.236": 11.0,
+          "0.618": 12.0
+        },
+        "curr_price": 11.5
+      },
+      "output": {
+        "sub_wave": "A",
+        "sub_desc": "第A浪说明",
+        "support": "11.00",
+        "resistance": "12.00",
+        "explain": "上涨结束，开始下跌调整",
+        "hint": "建议: 止损离场，不要死扛",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/B_bearish",
+      "input": {
+        "wave": "B",
+        "trend": "bearish",
+        "levels": {
+          "0.236": 10.0,
+          "0.500": 11.0
+        },
+        "curr_price": 10.5
+      },
+      "output": {
+        "sub_wave": "B",
+        "sub_desc": "第B浪说明",
+        "support": "10.00",
+        "resistance": "11.00",
+        "explain": "下跌途中的反弹，空间有限",
+        "hint": "建议: 反弹是逃命机会，别追",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-11/report_text/C_bearish",
+      "input": {
+        "wave": "C",
+        "trend": "bearish",
+        "levels": {
+          "1.272": 9.0,
+          "1.618": 8.0
+        },
+        "curr_price": 9.5
+      },
+      "output": {
+        "sub_wave": "C",
+        "sub_desc": "第C浪说明",
+        "support": "8.00 / 9.00",
+        "resistance": "无",
+        "explain": "加速下跌阶段，杀伤力最大",
+        "hint": "建议: 等企稳再考虑入场",
+        "explain_unknown": "",
+        "hint_default": "建议: 观望为主，等方向明确"
+      },
+      "truth_ref": "wave_report.py:36-67 / :98-125",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-12/text_analysis/0",
+      "input": {
+        "symbol": "sh600000",
+        "name": "测试股票0",
+        "timeframe_name": "日线",
+        "bars": 60,
+        "all_waves": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 10.0,
+            "to_price": 15.0,
+            "price_change": 5.0,
+            "pct_change": 50.0,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-06",
+            "to_date": "2026-01-11",
+            "duration_days": 5,
+            "from_price": 15.0,
+            "to_price": 12.0,
+            "price_change": -3.0,
+            "pct_change": -20.0,
+            "direction": "down",
+            "is_current": false
+          },
+          {
+            "label": "升2",
+            "from_date": "2026-01-11",
+            "to_date": "2026-01-16",
+            "duration_days": 5,
+            "from_price": 12.0,
+            "to_price": 18.0,
+            "price_change": 6.0,
+            "pct_change": 50.0,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降2",
+            "from_date": "2026-01-16",
+            "to_date": "2026-01-21",
+            "duration_days": 5,
+            "from_price": 18.0,
+            "to_price": 14.0,
+            "price_change": -4.0,
+            "pct_change": -22.22222222222222,
+            "direction": "down",
+            "is_current": true
+          }
+        ],
+        "remaining_space": {
+          "target_price": 20.0,
+          "remaining_pct": 3.5,
+          "remaining_days_est": 20,
+          "basis": "浪1幅度×1.618"
+        }
+      },
+      "output": {
+        "history_lines": [
+          "",
+          "近期走势:",
+          "  ↑ 升1: 01-01->01-06 (5天) +50.0%",
+          "  ↓ 降1: 01-06->01-11 (5天) -20.0%",
+          "  ↑ 升2: 01-11->01-16 (5天) +50.0%",
+          "  ↓ 降2: 01-16->01-21 (5天) -22.2% ←当前位置"
+        ],
+        "remaining_lines": [
+          "",
+          "剩余空间预估:",
+          "  目标位: 20.00 (浪1幅度×1.618)",
+          "  当前->目标: +3.5%",
+          "  预计完成: 约20个交易日"
+        ],
+        "text": "[波浪分析] 测试股票0 (sh600000)  日线\n趋势: 看跌 | 当前: 第C浪 | 置信度: 75%\n状态: 加速下跌阶段，杀伤力最大\n细分: 第C浪 (下跌趋势的加速杀跌阶段)\n规则: 高点降低，下跌趋势确认\n\n近期走势:\n  ↑ 升1: 01-01->01-09 (8天) +40.6%\n  ↓ 降1: 01-09->01-23 (14天) -57.4%\n  ↑ 升2: 01-23->02-06 (14天) +135.4%\n  ↓ 降2: 02-06->02-21 (15天) -56.0%\n  ↑ 升3: 02-21->03-01 (8天) +64.0% ←当前位置\n\n价格: 14.55\n支撑: 12.19 / 12.89 / 13.76\n阻力: 16.76 / 18.81\n\n剩余空间预估:\n  目标位: 3.13 (浪A幅度等长)\n  当前->目标: -78.5%\n  预计完成: 约11个交易日\n\n建议: 等企稳再考虑入场"
+      },
+      "truth_ref": "wave_report.py:70-95 / :128-200",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-12/text_analysis/1",
+      "input": {
+        "symbol": "sh600001",
+        "name": "测试股票1",
+        "timeframe_name": "日线",
+        "bars": 60,
+        "all_waves": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 11.0,
+            "to_price": 16.0,
+            "price_change": 5.0,
+            "pct_change": 45.45454545454545,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-06",
+            "to_date": "2026-01-11",
+            "duration_days": 5,
+            "from_price": 16.0,
+            "to_price": 13.0,
+            "price_change": -3.0,
+            "pct_change": -18.75,
+            "direction": "down",
+            "is_current": false
+          },
+          {
+            "label": "升2",
+            "from_date": "2026-01-11",
+            "to_date": "2026-01-16",
+            "duration_days": 5,
+            "from_price": 13.0,
+            "to_price": 19.0,
+            "price_change": 6.0,
+            "pct_change": 46.15384615384615,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降2",
+            "from_date": "2026-01-16",
+            "to_date": "2026-01-21",
+            "duration_days": 5,
+            "from_price": 19.0,
+            "to_price": 15.0,
+            "price_change": -4.0,
+            "pct_change": -21.052631578947366,
+            "direction": "down",
+            "is_current": true
+          }
+        ],
+        "remaining_space": {
+          "target_price": 21.0,
+          "remaining_pct": 4.5,
+          "remaining_days_est": 21,
+          "basis": "浪1幅度×1.618"
+        }
+      },
+      "output": {
+        "history_lines": [
+          "",
+          "近期走势:",
+          "  ↑ 升1: 01-01->01-06 (5天) +45.5%",
+          "  ↓ 降1: 01-06->01-11 (5天) -18.8%",
+          "  ↑ 升2: 01-11->01-16 (5天) +46.2%",
+          "  ↓ 降2: 01-16->01-21 (5天) -21.1% ←当前位置"
+        ],
+        "remaining_lines": [
+          "",
+          "剩余空间预估:",
+          "  目标位: 21.00 (浪1幅度×1.618)",
+          "  当前->目标: +4.5%",
+          "  预计完成: 约21个交易日"
+        ],
+        "text": "[波浪分析] 测试股票1 (sh600001)  日线\n趋势: 看跌 | 当前: 第C浪 | 置信度: 75%\n状态: 加速下跌阶段，杀伤力最大\n细分: 第C浪 (下跌趋势的加速杀跌阶段)\n规则: 高点降低，下跌趋势确认\n\n近期走势:\n  ↑ 升1: 01-01->01-09 (8天) +40.6%\n  ↓ 降1: 01-09->01-23 (14天) -57.4%\n  ↑ 升2: 01-23->02-06 (14天) +135.4%\n  ↓ 降2: 02-06->02-21 (15天) -56.0%\n  ↑ 升3: 02-21->03-01 (8天) +64.0% ←当前位置\n\n价格: 14.55\n支撑: 12.19 / 12.89 / 13.76\n阻力: 16.76 / 18.81\n\n剩余空间预估:\n  目标位: 3.13 (浪A幅度等长)\n  当前->目标: -78.5%\n  预计完成: 约11个交易日\n\n建议: 等企稳再考虑入场"
+      },
+      "truth_ref": "wave_report.py:70-95 / :128-200",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-12/text_analysis/2",
+      "input": {
+        "symbol": "sh600002",
+        "name": "测试股票2",
+        "timeframe_name": "日线",
+        "bars": 60,
+        "all_waves": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 12.0,
+            "to_price": 17.0,
+            "price_change": 5.0,
+            "pct_change": 41.66666666666667,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-06",
+            "to_date": "2026-01-11",
+            "duration_days": 5,
+            "from_price": 17.0,
+            "to_price": 14.0,
+            "price_change": -3.0,
+            "pct_change": -17.647058823529413,
+            "direction": "down",
+            "is_current": false
+          },
+          {
+            "label": "升2",
+            "from_date": "2026-01-11",
+            "to_date": "2026-01-16",
+            "duration_days": 5,
+            "from_price": 14.0,
+            "to_price": 20.0,
+            "price_change": 6.0,
+            "pct_change": 42.857142857142854,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降2",
+            "from_date": "2026-01-16",
+            "to_date": "2026-01-21",
+            "duration_days": 5,
+            "from_price": 20.0,
+            "to_price": 16.0,
+            "price_change": -4.0,
+            "pct_change": -20.0,
+            "direction": "down",
+            "is_current": true
+          }
+        ],
+        "remaining_space": {
+          "target_price": 22.0,
+          "remaining_pct": 5.5,
+          "remaining_days_est": 22,
+          "basis": "浪1幅度×1.618"
+        }
+      },
+      "output": {
+        "history_lines": [
+          "",
+          "近期走势:",
+          "  ↑ 升1: 01-01->01-06 (5天) +41.7%",
+          "  ↓ 降1: 01-06->01-11 (5天) -17.6%",
+          "  ↑ 升2: 01-11->01-16 (5天) +42.9%",
+          "  ↓ 降2: 01-16->01-21 (5天) -20.0% ←当前位置"
+        ],
+        "remaining_lines": [
+          "",
+          "剩余空间预估:",
+          "  目标位: 22.00 (浪1幅度×1.618)",
+          "  当前->目标: +5.5%",
+          "  预计完成: 约22个交易日"
+        ],
+        "text": "[波浪分析] 测试股票2 (sh600002)  日线\n趋势: 看跌 | 当前: 第C浪 | 置信度: 75%\n状态: 加速下跌阶段，杀伤力最大\n细分: 第C浪 (下跌趋势的加速杀跌阶段)\n规则: 高点降低，下跌趋势确认\n\n近期走势:\n  ↑ 升1: 01-01->01-09 (8天) +40.6%\n  ↓ 降1: 01-09->01-23 (14天) -57.4%\n  ↑ 升2: 01-23->02-06 (14天) +135.4%\n  ↓ 降2: 02-06->02-21 (15天) -56.0%\n  ↑ 升3: 02-21->03-01 (8天) +64.0% ←当前位置\n\n价格: 14.55\n支撑: 12.19 / 12.89 / 13.76\n阻力: 16.76 / 18.81\n\n剩余空间预估:\n  目标位: 3.13 (浪A幅度等长)\n  当前->目标: -78.5%\n  预计完成: 约11个交易日\n\n建议: 等企稳再考虑入场"
+      },
+      "truth_ref": "wave_report.py:70-95 / :128-200",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-12/text_analysis/3",
+      "input": {
+        "symbol": "sh600003",
+        "name": "测试股票3",
+        "timeframe_name": "日线",
+        "bars": 60,
+        "all_waves": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 13.0,
+            "to_price": 18.0,
+            "price_change": 5.0,
+            "pct_change": 38.46153846153847,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-06",
+            "to_date": "2026-01-11",
+            "duration_days": 5,
+            "from_price": 18.0,
+            "to_price": 15.0,
+            "price_change": -3.0,
+            "pct_change": -16.666666666666664,
+            "direction": "down",
+            "is_current": false
+          },
+          {
+            "label": "升2",
+            "from_date": "2026-01-11",
+            "to_date": "2026-01-16",
+            "duration_days": 5,
+            "from_price": 15.0,
+            "to_price": 21.0,
+            "price_change": 6.0,
+            "pct_change": 40.0,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降2",
+            "from_date": "2026-01-16",
+            "to_date": "2026-01-21",
+            "duration_days": 5,
+            "from_price": 21.0,
+            "to_price": 17.0,
+            "price_change": -4.0,
+            "pct_change": -19.047619047619047,
+            "direction": "down",
+            "is_current": true
+          }
+        ],
+        "remaining_space": {
+          "target_price": 23.0,
+          "remaining_pct": 6.5,
+          "remaining_days_est": 23,
+          "basis": "浪1幅度×1.618"
+        }
+      },
+      "output": {
+        "history_lines": [
+          "",
+          "近期走势:",
+          "  ↑ 升1: 01-01->01-06 (5天) +38.5%",
+          "  ↓ 降1: 01-06->01-11 (5天) -16.7%",
+          "  ↑ 升2: 01-11->01-16 (5天) +40.0%",
+          "  ↓ 降2: 01-16->01-21 (5天) -19.0% ←当前位置"
+        ],
+        "remaining_lines": [
+          "",
+          "剩余空间预估:",
+          "  目标位: 23.00 (浪1幅度×1.618)",
+          "  当前->目标: +6.5%",
+          "  预计完成: 约23个交易日"
+        ],
+        "text": "[波浪分析] 测试股票3 (sh600003)  日线\n趋势: 看跌 | 当前: 第C浪 | 置信度: 75%\n状态: 加速下跌阶段，杀伤力最大\n细分: 第C浪 (下跌趋势的加速杀跌阶段)\n规则: 高点降低，下跌趋势确认\n\n近期走势:\n  ↑ 升1: 01-01->01-09 (8天) +40.6%\n  ↓ 降1: 01-09->01-23 (14天) -57.4%\n  ↑ 升2: 01-23->02-06 (14天) +135.4%\n  ↓ 降2: 02-06->02-21 (15天) -56.0%\n  ↑ 升3: 02-21->03-01 (8天) +64.0% ←当前位置\n\n价格: 14.55\n支撑: 12.19 / 12.89 / 13.76\n阻力: 16.76 / 18.81\n\n剩余空间预估:\n  目标位: 3.13 (浪A幅度等长)\n  当前->目标: -78.5%\n  预计完成: 约11个交易日\n\n建议: 等企稳再考虑入场"
+      },
+      "truth_ref": "wave_report.py:70-95 / :128-200",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-12/text_analysis/4",
+      "input": {
+        "symbol": "sh600004",
+        "name": "测试股票4",
+        "timeframe_name": "日线",
+        "bars": 60,
+        "all_waves": [
+          {
+            "label": "升1",
+            "from_date": "2026-01-01",
+            "to_date": "2026-01-06",
+            "duration_days": 5,
+            "from_price": 14.0,
+            "to_price": 19.0,
+            "price_change": 5.0,
+            "pct_change": 35.714285714285715,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降1",
+            "from_date": "2026-01-06",
+            "to_date": "2026-01-11",
+            "duration_days": 5,
+            "from_price": 19.0,
+            "to_price": 16.0,
+            "price_change": -3.0,
+            "pct_change": -15.789473684210526,
+            "direction": "down",
+            "is_current": false
+          },
+          {
+            "label": "升2",
+            "from_date": "2026-01-11",
+            "to_date": "2026-01-16",
+            "duration_days": 5,
+            "from_price": 16.0,
+            "to_price": 22.0,
+            "price_change": 6.0,
+            "pct_change": 37.5,
+            "direction": "up",
+            "is_current": false
+          },
+          {
+            "label": "降2",
+            "from_date": "2026-01-16",
+            "to_date": "2026-01-21",
+            "duration_days": 5,
+            "from_price": 22.0,
+            "to_price": 18.0,
+            "price_change": -4.0,
+            "pct_change": -18.181818181818183,
+            "direction": "down",
+            "is_current": true
+          }
+        ],
+        "remaining_space": {
+          "target_price": 24.0,
+          "remaining_pct": 7.5,
+          "remaining_days_est": 24,
+          "basis": "浪1幅度×1.618"
+        }
+      },
+      "output": {
+        "history_lines": [
+          "",
+          "近期走势:",
+          "  ↑ 升1: 01-01->01-06 (5天) +35.7%",
+          "  ↓ 降1: 01-06->01-11 (5天) -15.8%",
+          "  ↑ 升2: 01-11->01-16 (5天) +37.5%",
+          "  ↓ 降2: 01-16->01-21 (5天) -18.2% ←当前位置"
+        ],
+        "remaining_lines": [
+          "",
+          "剩余空间预估:",
+          "  目标位: 24.00 (浪1幅度×1.618)",
+          "  当前->目标: +7.5%",
+          "  预计完成: 约24个交易日"
+        ],
+        "text": "[波浪分析] 测试股票4 (sh600004)  日线\n趋势: 看跌 | 当前: 第C浪 | 置信度: 75%\n状态: 加速下跌阶段，杀伤力最大\n细分: 第C浪 (下跌趋势的加速杀跌阶段)\n规则: 高点降低，下跌趋势确认\n\n近期走势:\n  ↑ 升1: 01-01->01-09 (8天) +40.6%\n  ↓ 降1: 01-09->01-23 (14天) -57.4%\n  ↑ 升2: 01-23->02-06 (14天) +135.4%\n  ↓ 降2: 02-06->02-21 (15天) -56.0%\n  ↑ 升3: 02-21->03-01 (8天) +64.0% ←当前位置\n\n价格: 14.55\n支撑: 12.19 / 12.89 / 13.76\n阻力: 16.76 / 18.81\n\n剩余空间预估:\n  目标位: 3.13 (浪A幅度等长)\n  当前->目标: -78.5%\n  预计完成: 约11个交易日\n\n建议: 等企稳再考虑入场"
+      },
+      "truth_ref": "wave_report.py:70-95 / :128-200",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-13/major_sub/w",
+      "input": {
+        "pattern": "w",
+        "bars": 60
+      },
+      "output": {
+        "major": {
+          "swings": [
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 11.4,
+              "date": "2026-01-01"
+            },
+            {
+              "index": 7,
+              "type": "peak",
+              "price": 15.59043602109225,
+              "date": "2026-01-08"
+            },
+            {
+              "index": 22,
+              "type": "trough",
+              "price": 8.401063166629642,
+              "date": "2026-01-23"
+            },
+            {
+              "index": 37,
+              "type": "peak",
+              "price": 15.598936833370358,
+              "date": "2026-02-07"
+            },
+            {
+              "index": 52,
+              "type": "trough",
+              "price": 8.40956397890775,
+              "date": "2026-02-22"
+            },
+            {
+              "index": 59,
+              "type": "peak",
+              "price": 12.599999999999998,
+              "date": "2026-03-01"
+            }
+          ],
+          "current_wave": {
+            "wave": "C",
+            "trend": "bearish",
+            "desc": "下跌趋势的加速杀跌阶段",
+            "confidence": 0.75,
+            "rule_check": "高点降低，下跌趋势确认"
+          },
+          "fib_levels": {
+            "start": 8.40956397890775,
+            "end": 12.599999999999998,
+            "0.236": 11.611057099022227,
+            "0.382": 10.999253439942759,
+            "0.500": 10.504781989453875,
+            "0.618": 10.010310538964989,
+            "0.786": 9.306317287421491,
+            "1.000": 8.40956397890775,
+            "1.618": 15.189689461035007,
+            "2.618": 1.6294384967804927,
+            "1.272": 13.739798597737089
+          },
+          "all_waves": [
+            {
+              "label": "升1",
+              "from_date": "2026-01-01",
+              "to_date": "2026-01-08",
+              "duration_days": 7,
+              "from_price": 11.4,
+              "to_price": 15.59043602109225,
+              "price_change": 4.19043602109225,
+              "pct_change": 36.75821071133552,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降1",
+              "from_date": "2026-01-08",
+              "to_date": "2026-01-23",
+              "duration_days": 15,
+              "from_price": 15.59043602109225,
+              "to_price": 8.401063166629642,
+              "price_change": -7.189372854462608,
+              "pct_change": -46.11399478972961,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升2",
+              "from_date": "2026-01-23",
+              "to_date": "2026-02-07",
+              "duration_days": 15,
+              "from_price": 8.401063166629642,
+              "to_price": 15.598936833370358,
+              "price_change": 7.1978736667407155,
+              "pct_change": 85.67812816039539,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降2",
+              "from_date": "2026-02-07",
+              "to_date": "2026-02-22",
+              "duration_days": 15,
+              "from_price": 15.598936833370358,
+              "to_price": 8.40956397890775,
+              "price_change": -7.189372854462608,
+              "pct_change": -46.088864460830365,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升3",
+              "from_date": "2026-02-22",
+              "to_date": "2026-03-01",
+              "duration_days": 7,
+              "from_price": 8.40956397890775,
+              "to_price": 12.599999999999998,
+              "price_change": 4.190436021092248,
+              "pct_change": 49.82940889209466,
+              "direction": "up",
+              "is_current": true
+            }
+          ],
+          "remaining_space": {
+            "target_price": 5.41062714553739,
+            "remaining_pct": -54.91144045385508,
+            "remaining_days_est": 11,
+            "basis": "浪A幅度等长"
+          }
+        },
+        "sub": {
+          "swings": [
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 11.4,
+              "date": "2026-01-01"
+            },
+            {
+              "index": 7,
+              "type": "peak",
+              "price": 15.59043602109225,
+              "date": "2026-01-08"
+            },
+            {
+              "index": 22,
+              "type": "trough",
+              "price": 8.401063166629642,
+              "date": "2026-01-23"
+            },
+            {
+              "index": 37,
+              "type": "peak",
+              "price": 15.598936833370358,
+              "date": "2026-02-07"
+            },
+            {
+              "index": 52,
+              "type": "trough",
+              "price": 8.40956397890775,
+              "date": "2026-02-22"
+            },
+            {
+              "index": 59,
+              "type": "peak",
+              "price": 12.599999999999998,
+              "date": "2026-03-01"
+            }
+          ],
+          "current_wave": {
+            "wave": "C",
+            "trend": "bearish",
+            "desc": "下跌趋势的加速杀跌阶段",
+            "confidence": 0.75,
+            "rule_check": "高点降低，下跌趋势确认"
+          },
+          "fib_levels": {
+            "start": 8.40956397890775,
+            "end": 12.599999999999998,
+            "0.236": 11.611057099022227,
+            "0.382": 10.999253439942759,
+            "0.500": 10.504781989453875,
+            "0.618": 10.010310538964989,
+            "0.786": 9.306317287421491,
+            "1.000": 8.40956397890775,
+            "1.618": 15.189689461035007,
+            "2.618": 1.6294384967804927,
+            "1.272": 13.739798597737089
+          },
+          "all_waves": [
+            {
+              "label": "升1",
+              "from_date": "2026-01-01",
+              "to_date": "2026-01-08",
+              "duration_days": 7,
+              "from_price": 11.4,
+              "to_price": 15.59043602109225,
+              "price_change": 4.19043602109225,
+              "pct_change": 36.75821071133552,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降1",
+              "from_date": "2026-01-08",
+              "to_date": "2026-01-23",
+              "duration_days": 15,
+              "from_price": 15.59043602109225,
+              "to_price": 8.401063166629642,
+              "price_change": -7.189372854462608,
+              "pct_change": -46.11399478972961,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升2",
+              "from_date": "2026-01-23",
+              "to_date": "2026-02-07",
+              "duration_days": 15,
+              "from_price": 8.401063166629642,
+              "to_price": 15.598936833370358,
+              "price_change": 7.1978736667407155,
+              "pct_change": 85.67812816039539,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降2",
+              "from_date": "2026-02-07",
+              "to_date": "2026-02-22",
+              "duration_days": 15,
+              "from_price": 15.598936833370358,
+              "to_price": 8.40956397890775,
+              "price_change": -7.189372854462608,
+              "pct_change": -46.088864460830365,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升3",
+              "from_date": "2026-02-22",
+              "to_date": "2026-03-01",
+              "duration_days": 7,
+              "from_price": 8.40956397890775,
+              "to_price": 12.599999999999998,
+              "price_change": 4.190436021092248,
+              "pct_change": 49.82940889209466,
+              "direction": "up",
+              "is_current": true
+            }
+          ],
+          "remaining_space": {
+            "target_price": 5.41062714553739,
+            "remaining_pct": -54.91144045385508,
+            "remaining_days_est": 11,
+            "basis": "浪A幅度等长"
+          }
+        }
+      },
+      "truth_ref": "wave_report.py:25-33",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-13/major_sub/sine2",
+      "input": {
+        "pattern": "sine2",
+        "bars": 60
+      },
+      "output": {
+        "major": {
+          "swings": [
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 99.65,
+              "date": "2026-01-01"
+            },
+            {
+              "index": 8,
+              "type": "peak",
+              "price": 115.3270464007033,
+              "date": "2026-01-09"
+            },
+            {
+              "index": 22,
+              "type": "trough",
+              "price": 84.16845637840903,
+              "date": "2026-01-23"
+            },
+            {
+              "index": 37,
+              "type": "peak",
+              "price": 115.45462196773772,
+              "date": "2026-02-07"
+            },
+            {
+              "index": 51,
+              "type": "trough",
+              "price": 84.2959192128344,
+              "date": "2026-02-21"
+            },
+            {
+              "index": 59,
+              "type": "peak",
+              "price": 100.6664467064403,
+              "date": "2026-03-01"
+            }
+          ],
+          "current_wave": {
+            "wave": "C",
+            "trend": "bearish",
+            "desc": "下跌趋势的加速杀跌阶段",
+            "confidence": 0.75,
+            "rule_check": "高点降低，下跌趋势确认"
+          },
+          "fib_levels": {
+            "start": 84.2959192128344,
+            "end": 100.6664467064403,
+            "0.236": 96.80300221794931,
+            "0.382": 94.41290520388284,
+            "0.500": 92.48118295963735,
+            "0.618": 90.54946071539186,
+            "0.786": 87.79921209646606,
+            "1.000": 84.2959192128344,
+            "1.618": 110.78343269748873,
+            "2.618": 57.80840572818008,
+            "1.272": 105.1192301847011
+          },
+          "all_waves": [
+            {
+              "label": "升1",
+              "from_date": "2026-01-01",
+              "to_date": "2026-01-09",
+              "duration_days": 8,
+              "from_price": 99.65,
+              "to_price": 115.3270464007033,
+              "price_change": 15.67704640070329,
+              "pct_change": 15.732108781438322,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降1",
+              "from_date": "2026-01-09",
+              "to_date": "2026-01-23",
+              "duration_days": 14,
+              "from_price": 115.3270464007033,
+              "to_price": 84.16845637840903,
+              "price_change": -31.158590022294263,
+              "pct_change": -27.017591271724662,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升2",
+              "from_date": "2026-01-23",
+              "to_date": "2026-02-07",
+              "duration_days": 15,
+              "from_price": 84.16845637840903,
+              "to_price": 115.45462196773772,
+              "price_change": 31.28616558932869,
+              "pct_change": 37.17089149012152,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降2",
+              "from_date": "2026-02-07",
+              "to_date": "2026-02-21",
+              "duration_days": 14,
+              "from_price": 115.45462196773772,
+              "to_price": 84.2959192128344,
+              "price_change": -31.158702754903317,
+              "pct_change": -26.98783489465689,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升3",
+              "from_date": "2026-02-21",
+              "to_date": "2026-03-01",
+              "duration_days": 8,
+              "from_price": 84.2959192128344,
+              "to_price": 100.6664467064403,
+              "price_change": 16.37052749360589,
+              "pct_change": 19.420308416440413,
+              "direction": "up",
+              "is_current": true
+            }
+          ],
+          "remaining_space": {
+            "target_price": 69.50785668414603,
+            "remaining_pct": -30.53829832885183,
+            "remaining_days_est": 11,
+            "basis": "浪A幅度等长"
+          }
+        },
+        "sub": {
+          "swings": [
+            {
+              "index": 0,
+              "type": "trough",
+              "price": 99.65,
+              "date": "2026-01-01"
+            },
+            {
+              "index": 8,
+              "type": "peak",
+              "price": 115.3270464007033,
+              "date": "2026-01-09"
+            },
+            {
+              "index": 22,
+              "type": "trough",
+              "price": 84.16845637840903,
+              "date": "2026-01-23"
+            },
+            {
+              "index": 37,
+              "type": "peak",
+              "price": 115.45462196773772,
+              "date": "2026-02-07"
+            },
+            {
+              "index": 51,
+              "type": "trough",
+              "price": 84.2959192128344,
+              "date": "2026-02-21"
+            },
+            {
+              "index": 59,
+              "type": "peak",
+              "price": 100.6664467064403,
+              "date": "2026-03-01"
+            }
+          ],
+          "current_wave": {
+            "wave": "C",
+            "trend": "bearish",
+            "desc": "下跌趋势的加速杀跌阶段",
+            "confidence": 0.75,
+            "rule_check": "高点降低，下跌趋势确认"
+          },
+          "fib_levels": {
+            "start": 84.2959192128344,
+            "end": 100.6664467064403,
+            "0.236": 96.80300221794931,
+            "0.382": 94.41290520388284,
+            "0.500": 92.48118295963735,
+            "0.618": 90.54946071539186,
+            "0.786": 87.79921209646606,
+            "1.000": 84.2959192128344,
+            "1.618": 110.78343269748873,
+            "2.618": 57.80840572818008,
+            "1.272": 105.1192301847011
+          },
+          "all_waves": [
+            {
+              "label": "升1",
+              "from_date": "2026-01-01",
+              "to_date": "2026-01-09",
+              "duration_days": 8,
+              "from_price": 99.65,
+              "to_price": 115.3270464007033,
+              "price_change": 15.67704640070329,
+              "pct_change": 15.732108781438322,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降1",
+              "from_date": "2026-01-09",
+              "to_date": "2026-01-23",
+              "duration_days": 14,
+              "from_price": 115.3270464007033,
+              "to_price": 84.16845637840903,
+              "price_change": -31.158590022294263,
+              "pct_change": -27.017591271724662,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升2",
+              "from_date": "2026-01-23",
+              "to_date": "2026-02-07",
+              "duration_days": 15,
+              "from_price": 84.16845637840903,
+              "to_price": 115.45462196773772,
+              "price_change": 31.28616558932869,
+              "pct_change": 37.17089149012152,
+              "direction": "up",
+              "is_current": false
+            },
+            {
+              "label": "降2",
+              "from_date": "2026-02-07",
+              "to_date": "2026-02-21",
+              "duration_days": 14,
+              "from_price": 115.45462196773772,
+              "to_price": 84.2959192128344,
+              "price_change": -31.158702754903317,
+              "pct_change": -26.98783489465689,
+              "direction": "down",
+              "is_current": false
+            },
+            {
+              "label": "升3",
+              "from_date": "2026-02-21",
+              "to_date": "2026-03-01",
+              "duration_days": 8,
+              "from_price": 84.2959192128344,
+              "to_price": 100.6664467064403,
+              "price_change": 16.37052749360589,
+              "pct_change": 19.420308416440413,
+              "direction": "up",
+              "is_current": true
+            }
+          ],
+          "remaining_space": {
+            "target_price": 69.50785668414603,
+            "remaining_pct": -30.53829832885183,
+            "remaining_days_est": 11,
+            "basis": "浪A幅度等长"
+          }
+        }
+      },
+      "truth_ref": "wave_report.py:25-33",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

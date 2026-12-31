@@ -1,0 +1,31 @@
+{
+  "source": "python_truth",
+  "category": "signal_names",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "signal_names_12",
+      "input": {
+        "source": "quant_engine_constants 模块常量"
+      },
+      "output": {
+        "names": [
+          "MACD底背离",
+          "MACD顶背离",
+          "OBV碎步吸筹",
+          "RSRS极强",
+          "RSRS走强",
+          "BB收口变盘",
+          "量价背离(顶)",
+          "量价背离(底)",
+          "KDJ金叉",
+          "KDJ死叉",
+          "均线金叉",
+          "均线死叉"
+        ]
+      },
+      "truth_ref": "quant_engine_constants.py:78-89",
+      "no_swallowed_exception": true
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+[package]
+name = "pyeasyquotation"
+version = "0.1.0"
+edition = "2021"
+description = "easyquotation-rs 的 Python 绑定（PyO3），用于替换 stock_monitor 的数据底座"
+license = "MIT"
+readme = "README.md"
+[lib]
+name = "pyeasyquotation"
+crate-type = ["cdylib"]
+
+[dependencies]
+easyquotation = { path = "../easyquotation" }
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py39"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

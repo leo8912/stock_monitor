@@ -1,0 +1,27 @@
+﻿{
+    "capturedAt":  "2026-12-18T13:22:58.0822355+08:00",
+    "pid":  50680,
+    "hwnd":  "0x53D075E",
+    "foregroundAtCapture":  "0x950426",
+    "title":  "GPUI 字体探针 — 外观",
+    "className":  "Zed::Window",
+    "outerRect":  {
+                      "x":  596,
+                      "y":  311,
+                      "width":  1368,
+                      "height":  939
+                  },
+    "clientRect":  {
+                       "x":  607,
+                       "y":  356,
+                       "width":  1346,
+                       "height":  883
+                   },
+    "screen":  {
+                   "x":  0,
+                   "y":  0,
+                   "width":  2560,
+                   "height":  1600
+               },
+    "screenshot":  "D:\\code\\easyquotation-rs\\spikes\\gpui-font-probe\\window-default.png"
+}

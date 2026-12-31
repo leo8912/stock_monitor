@@ -1,0 +1,113 @@
+{
+  "source": "python_truth",
+  "category": "wave_prediction_sql",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/INSERT_PREDICTION_SQL",
+      "input": {
+        "constant": "INSERT_PREDICTION_SQL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                    INSERT INTO wave_predictions\n                    (symbol, wave, trend, confidence, price_at_prediction,\n                     target_price, timeframe, notes)\n                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)\n                    "
+      },
+      "truth_ref": "wave_prediction_service.py:53-69",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/SELECT_PRICE_SQL",
+      "input": {
+        "constant": "SELECT_PRICE_SQL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "SELECT price_at_prediction FROM wave_predictions WHERE id = ?"
+      },
+      "truth_ref": "wave_prediction_service.py:105",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/UPDATE_VERIFY_SQL",
+      "input": {
+        "constant": "UPDATE_VERIFY_SQL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                    UPDATE wave_predictions\n                    SET is_verified = TRUE,\n                        verification_time = ?,\n                        actual_outcome = ?,\n                        profit_loss_pct = ?,\n                        notes = ?\n                    WHERE id = ?\n                    "
+      },
+      "truth_ref": "wave_prediction_service.py:125-141",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/STATS_SQL_SYMBOL",
+      "input": {
+        "constant": "STATS_SQL_SYMBOL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                        SELECT\n                            COUNT(*) as total,\n                            SUM(CASE WHEN actual_outcome = 'correct' THEN 1 ELSE 0 END) as correct,\n                            SUM(CASE WHEN actual_outcome = 'wrong' THEN 1 ELSE 0 END) as wrong,\n                            SUM(CASE WHEN actual_outcome = 'partial' THEN 1 ELSE 0 END) as partial,\n                            AVG(profit_loss_pct) as avg_profit,\n                            COUNT(CASE WHEN is_verified = TRUE THEN 1 END) as verified_count\n                        FROM wave_predictions\n                        WHERE symbol = ?\n                        "
+      },
+      "truth_ref": "wave_prediction_service.py:168-180",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/STATS_SQL_ALL",
+      "input": {
+        "constant": "STATS_SQL_ALL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                        SELECT\n                            COUNT(*) as total,\n                            SUM(CASE WHEN actual_outcome = 'correct' THEN 1 ELSE 0 END) as correct,\n                            SUM(CASE WHEN actual_outcome = 'wrong' THEN 1 ELSE 0 END) as wrong,\n                            SUM(CASE WHEN actual_outcome = 'partial' THEN 1 ELSE 0 END) as partial,\n                            AVG(profit_loss_pct) as avg_profit,\n                            COUNT(CASE WHEN is_verified = TRUE THEN 1 END) as verified_count\n                        FROM wave_predictions\n                        "
+      },
+      "truth_ref": "wave_prediction_service.py:184-193",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/RECENT_SQL_SYMBOL",
+      "input": {
+        "constant": "RECENT_SQL_SYMBOL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                        SELECT id, symbol, prediction_time, wave, trend, confidence,\n                               price_at_prediction, target_price, timeframe, is_verified,\n                               verification_time, actual_outcome, profit_loss_pct, notes\n                        FROM wave_predictions\n                        WHERE symbol = ?\n                        ORDER BY prediction_time DESC\n                        LIMIT ?\n                        "
+      },
+      "truth_ref": "wave_prediction_service.py:258-268",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/RECENT_SQL_ALL",
+      "input": {
+        "constant": "RECENT_SQL_ALL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                        SELECT id, symbol, prediction_time, wave, trend, confidence,\n                               price_at_prediction, target_price, timeframe, is_verified,\n                               verification_time, actual_outcome, profit_loss_pct, notes\n                        FROM wave_predictions\n                        ORDER BY prediction_time DESC\n                        LIMIT ?\n                        "
+      },
+      "truth_ref": "wave_prediction_service.py:271-280",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-15/sql/UNVERIFIED_SQL",
+      "input": {
+        "constant": "UNVERIFIED_SQL",
+        "note": "真源 cursor.execute 实际执行文本，保留换行/缩进"
+      },
+      "output": {
+        "sql": "\n                    SELECT id, symbol, prediction_time, wave, trend, confidence,\n                           price_at_prediction, target_price, timeframe, notes\n                    FROM wave_predictions\n                    WHERE is_verified = FALSE\n                      AND prediction_time >= datetime('now', ?)\n                    ORDER BY prediction_time DESC\n                    "
+      },
+      "truth_ref": "wave_prediction_service.py:323-333（逐字保留 datetime('now', ?)）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}

@@ -1,0 +1,154 @@
+{
+  "source": "python_truth",
+  "category": "volume_pulse",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "vol_const",
+      "input": {
+        "volumes": [
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0
+        ],
+        "lookback": 20,
+        "note": "F1：真源生产链路产 vol 列，此处注入 volume 列"
+      },
+      "output": {
+        "volume_ratio": 1.0,
+        "is_pulse": false,
+        "pulse_text": null
+      },
+      "truth_ref": "quant_indicators.py:366-371",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "vol_pulse",
+      "input": {
+        "volumes": [
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          1000.0,
+          3000.0
+        ],
+        "lookback": 20,
+        "note": "F1：真源生产链路产 vol 列，此处注入 volume 列"
+      },
+      "output": {
+        "volume_ratio": 2.727272727272727,
+        "is_pulse": true,
+        "pulse_text": "🚀 异常放量 (x2.7)"
+      },
+      "truth_ref": "quant_indicators.py:366-371",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "vol_exact_2x",
+      "input": {
+        "volumes": [
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          900.0,
+          1900.0
+        ],
+        "lookback": 20,
+        "note": "F1：真源生产链路产 vol 列，此处注入 volume 列"
+      },
+      "output": {
+        "volume_ratio": 2.0,
+        "is_pulse": false,
+        "pulse_text": null
+      },
+      "truth_ref": "quant_indicators.py:366-371",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "vol_avg_zero",
+      "input": {
+        "volumes": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "lookback": 20,
+        "note": "F1：真源生产链路产 vol 列，此处注入 volume 列"
+      },
+      "output": {
+        "volume_ratio": 0.0,
+        "is_pulse": false,
+        "pulse_text": null
+      },
+      "truth_ref": "quant_indicators.py:366-371",
+      "no_swallowed_exception": true
+    }
+  ]
+}

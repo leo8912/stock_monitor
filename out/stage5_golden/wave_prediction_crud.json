@@ -1,0 +1,865 @@
+{
+  "source": "python_truth",
+  "category": "wave_prediction_crud",
+  "cases": [
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/empty",
+      "input": {
+        "rows": [],
+        "symbol": null,
+        "limit": 10,
+        "days": 7,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 1,
+        "verify_ok": true,
+        "stats": {
+          "total": 1,
+          "correct": 1,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 100.0,
+          "avg_profit": 9.09,
+          "verified_count": 1
+        },
+        "rows": [
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": null,
+            "wave": "5",
+            "trend": "bullish",
+            "confidence": 0.8,
+            "price_at_prediction": 11.0,
+            "target_price": 13.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 9.090909090909092,
+            "notes": "v"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 1
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/one_old",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2000-01-01",
+            0,
+            "correct"
+          ]
+        ],
+        "symbol": null,
+        "limit": 10,
+        "days": 7,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 2,
+        "verify_ok": true,
+        "stats": {
+          "total": 2,
+          "correct": 1,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 100.0,
+          "avg_profit": 20.0,
+          "verified_count": 1
+        },
+        "rows": [
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": "2000-01-01",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 10.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 20.0,
+            "notes": "v"
+          },
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": null,
+            "wave": "5",
+            "trend": "bullish",
+            "confidence": 0.8,
+            "price_at_prediction": 11.0,
+            "target_price": 13.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": null,
+            "notes": "crud"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 2
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/one_future",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2999-12-31",
+            0,
+            null
+          ]
+        ],
+        "symbol": null,
+        "limit": 10,
+        "days": 7,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 2,
+        "verify_ok": true,
+        "stats": {
+          "total": 2,
+          "correct": 1,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 100.0,
+          "avg_profit": 20.0,
+          "verified_count": 1
+        },
+        "rows": [
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 10.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 20.0,
+            "notes": "v"
+          },
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": null,
+            "wave": "5",
+            "trend": "bullish",
+            "confidence": 0.8,
+            "price_at_prediction": 11.0,
+            "target_price": 13.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": null,
+            "notes": "crud"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 2
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/mixed_extremes",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2000-01-01",
+            0,
+            "wrong"
+          ],
+          [
+            "sh600000",
+            "2999-12-31",
+            0,
+            "correct"
+          ],
+          [
+            "hk00001",
+            "2999-12-31",
+            0,
+            null
+          ]
+        ],
+        "symbol": "sh600000",
+        "limit": 10,
+        "days": 7,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 4,
+        "verify_ok": true,
+        "stats": {
+          "total": 3,
+          "correct": 2,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 200.0,
+          "avg_profit": 10.0,
+          "verified_count": 1
+        },
+        "rows": [
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 11.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": "correct",
+            "profit_loss_pct": 0.0,
+            "notes": "n"
+          },
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": "2000-01-01",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 10.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 20.0,
+            "notes": "v"
+          },
+          {
+            "id": 4,
+            "symbol": "sh600000",
+            "prediction_time": null,
+            "wave": "5",
+            "trend": "bullish",
+            "confidence": 0.8,
+            "price_at_prediction": 11.0,
+            "target_price": 13.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": null,
+            "notes": "crud"
+          }
+        ],
+        "unverified": [
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 11.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "notes": "n"
+          },
+          {
+            "id": 3,
+            "symbol": "hk00001",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 12.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "notes": "n"
+          }
+        ],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 4
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/verified_rows",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2999-12-31",
+            1,
+            "correct"
+          ],
+          [
+            "sh600000",
+            "2999-12-31",
+            1,
+            "wrong"
+          ],
+          [
+            "sz000001",
+            "2999-12-31",
+            1,
+            "partial"
+          ]
+        ],
+        "symbol": null,
+        "limit": 2,
+        "days": 3,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 4,
+        "verify_ok": true,
+        "stats": {
+          "total": 4,
+          "correct": 1,
+          "wrong": 1,
+          "partial": 1,
+          "success_rate": 33.33,
+          "avg_profit": 6.67,
+          "verified_count": 3
+        },
+        "rows": [
+          {
+            "id": 3,
+            "symbol": "sz000001",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 12.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": null,
+            "actual_outcome": "partial",
+            "profit_loss_pct": 0.0,
+            "notes": "n"
+          },
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 11.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": null,
+            "actual_outcome": "wrong",
+            "profit_loss_pct": 0.0,
+            "notes": "n"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 4
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/symbol_filter",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2999-12-31",
+            1,
+            "correct"
+          ],
+          [
+            "hk00001",
+            "2999-12-31",
+            1,
+            "correct"
+          ],
+          [
+            "sh600000",
+            "2000-01-01",
+            0,
+            null
+          ]
+        ],
+        "symbol": "sh600000",
+        "limit": 5,
+        "days": 7,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 4,
+        "verify_ok": true,
+        "stats": {
+          "total": 3,
+          "correct": 1,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 100.0,
+          "avg_profit": 10.0,
+          "verified_count": 1
+        },
+        "rows": [
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 10.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 20.0,
+            "notes": "v"
+          },
+          {
+            "id": 3,
+            "symbol": "sh600000",
+            "prediction_time": "2000-01-01",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 12.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": 0.0,
+            "notes": "n"
+          },
+          {
+            "id": 4,
+            "symbol": "sh600000",
+            "prediction_time": null,
+            "wave": "5",
+            "trend": "bullish",
+            "confidence": 0.8,
+            "price_at_prediction": 11.0,
+            "target_price": 13.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": null,
+            "notes": "crud"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 4
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/limit_2",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2999-12-31",
+            1,
+            "correct"
+          ],
+          [
+            "sh600000",
+            "2999-12-30",
+            1,
+            "correct"
+          ],
+          [
+            "sh600000",
+            "2999-12-29",
+            1,
+            "correct"
+          ]
+        ],
+        "symbol": null,
+        "limit": 2,
+        "days": 7,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 4,
+        "verify_ok": true,
+        "stats": {
+          "total": 4,
+          "correct": 3,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 100.0,
+          "avg_profit": 6.67,
+          "verified_count": 3
+        },
+        "rows": [
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 10.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 20.0,
+            "notes": "v"
+          },
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-30",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 11.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": null,
+            "actual_outcome": "correct",
+            "profit_loss_pct": 0.0,
+            "notes": "n"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 4
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    },
+    {
+      "source": "python_truth",
+      "case": "C-17/crud/days_365",
+      "input": {
+        "rows": [
+          [
+            "sh600000",
+            "2999-12-31",
+            0,
+            null
+          ],
+          [
+            "sh600000",
+            "2000-01-01",
+            0,
+            null
+          ]
+        ],
+        "symbol": null,
+        "limit": 10,
+        "days": 365,
+        "now_iso": "2026-01-01T09:30:00",
+        "note": "sqlite3.connect(':memory:')，禁写 D:\\code\\stock 生产库"
+      },
+      "output": {
+        "record_id": 3,
+        "verify_ok": true,
+        "stats": {
+          "total": 3,
+          "correct": 1,
+          "wrong": 0,
+          "partial": 0,
+          "success_rate": 100.0,
+          "avg_profit": 10.0,
+          "verified_count": 1
+        },
+        "rows": [
+          {
+            "id": 1,
+            "symbol": "sh600000",
+            "prediction_time": "2999-12-31",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 10.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 1,
+            "verification_time": "2026-01-01T09:30:00",
+            "actual_outcome": "correct",
+            "profit_loss_pct": 20.0,
+            "notes": "v"
+          },
+          {
+            "id": 2,
+            "symbol": "sh600000",
+            "prediction_time": "2000-01-01",
+            "wave": "3",
+            "trend": "bullish",
+            "confidence": 0.7,
+            "price_at_prediction": 11.0,
+            "target_price": 12.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": 0.0,
+            "notes": "n"
+          },
+          {
+            "id": 3,
+            "symbol": "sh600000",
+            "prediction_time": null,
+            "wave": "5",
+            "trend": "bullish",
+            "confidence": 0.8,
+            "price_at_prediction": 11.0,
+            "target_price": 13.0,
+            "timeframe": "daily",
+            "is_verified": 0,
+            "verification_time": null,
+            "actual_outcome": null,
+            "profit_loss_pct": null,
+            "notes": "crud"
+          }
+        ],
+        "unverified": [],
+        "integrity": {
+          "column_count": 14,
+          "column_names": [
+            "id",
+            "symbol",
+            "prediction_time",
+            "wave",
+            "trend",
+            "confidence",
+            "price_at_prediction",
+            "target_price",
+            "timeframe",
+            "is_verified",
+            "verification_time",
+            "actual_outcome",
+            "profit_loss_pct",
+            "notes"
+          ],
+          "index_names": [
+            "idx_wp_symbol",
+            "idx_wp_time",
+            "idx_wp_verified"
+          ],
+          "row_count": 3
+        }
+      },
+      "truth_ref": "wave_prediction_service.py:22-356 / store.rs:96-114（内存 SQLite 复刻）",
+      "no_swallowed_exception": true
+    }
+  ],
+  "captured_warnings": 0,
+  "no_fallback": true,
+  "generated_by": "D:\\code\\stock\\.venv\\Scripts\\python.exe"
+}
