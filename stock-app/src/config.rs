@@ -764,11 +764,8 @@ mod tests {
         let data = std::path::Path::new(r"C:\app\bin\data");
         let list = pinyin_db_candidates(exe, data);
         assert_eq!(list.len(), 3);
-        assert_eq!(
-            list[0],
-            PathBuf::from(r"C:\app\bin\resources\stocks_base.db")
-        );
-        assert_eq!(list[1], PathBuf::from(r"C:\app\bin\stocks_base.db"));
+        assert_eq!(list[0], exe.join("resources").join(PINYIN_DB_FILENAME));
+        assert_eq!(list[1], exe.join(PINYIN_DB_FILENAME));
         assert_eq!(list[2], data.join(PINYIN_DB_FILENAME));
     }
 

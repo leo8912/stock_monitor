@@ -137,11 +137,14 @@ jobs:
           python -c "import sys; sys.path.insert(0, 'python');
           import pyeasyquotation as e;
           assert e.__version__, 'empty __version__';
-          assert hasattr(e, 'use') and hasattr(e, 'stock_codes'), 'missing API';
-          codes = e.stock_codes();
-          assert len(codes) > 5000, len(codes);
+          assert hasattr(e, 'use') and hasattr(e, 'Quotation'), 'missing API';
+          q = e.use('sina');
+          assert hasattr(q, 'real') and hasattr(q, 'market_snapshot') and hasattr(q, 'stock_list'), 'missing Quotation API';
+          batches = q.stock_list;
+          codes = sum(len(b.split(',')) for b in batches if b);
+          assert codes > 5000, codes;
           print('offline bridge smoke OK: py', sys.version.split()[0],
-          'module', e.__file__, 'codes', len(codes))"
+          'module', e.__file__, 'batches', len(batches), 'codes', codes)"
       - name: 联网冒烟（仅 push；第三方限流不设门禁，告警输出保留在日志）
         if: ${{ github.event_name == 'push' }}
         run: cargo test --test live_smoke -- --ignored --nocapture
