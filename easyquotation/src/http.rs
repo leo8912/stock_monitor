@@ -135,6 +135,11 @@ fn shared_client() -> Result<&'static Client> {
         .connect_timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .gzip(true)
         .deflate(true)
+        // 行情源（新浪/腾讯/东财/腾讯 K 线/集思录）均为国内接口，直连即可。
+        // 2026-12-21 事故：启动时 Clash 系统代理开启，reqwest 建客户端时读一次
+        // 系统代理并缓存；之后 Clash 退出、7897 端口关闭，长驻客户端仍往死端口
+        // 发请求，全部行情 12s 超时显示「过期」。强制不走代理，Clash 开关不再影响。
+        .no_proxy()
         .build()?;
     Ok(CLIENT.get_or_init(|| client))
 }

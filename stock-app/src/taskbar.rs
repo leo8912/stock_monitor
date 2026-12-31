@@ -9,23 +9,13 @@
 //! 开始菜单/搜索是 Shell 沉浸层，画在一切置顶窗口之上——这是系统设计，任何
 //! 应用都盖不住；我们只保证「菜单一关就回来」，这是事件驱动能 100% 做到的。
 //!
-//! 结构（方案B M3 起）：
-//! - `taskbar_slint.rs`：Slint 渲染线程（行情行 + 涨跌色 + 顶部红绿条，
+//! 结构：
+//! - `gpui_taskbar.rs`：GPUI 行情条（行情行 + 涨跌色 + 顶部红绿条，
 //!   左键翻页 / 滚轮翻页 / 右键菜单 / 拖拽）；
 //! - `taskbar_data.rs`：与渲染栈无关的纯数据层（配置下发 / 行数据 / 列布局）；
 //! - 本文件：Win32 协调线程（托盘 / 热键 / 边框剥离 / 几何与 z 序独占 /
-//!   显隐兜底）——渲染栈无关的通用 FFI 全部保留调用。
-//!
-//! M3 迁移说明：
-//! - egui 二级视口（`bar_ui` / `ViewportBuilder` / `EGUI_CTX`）随 eframe 退役，
-//!   由 Slint `BarWindow` 承接；左键翻页与右键菜单不再需要主线程
-//!   WH_GETMESSAGE 钩子兜底（`BAR_CLICK` / `BAR_HOOK` 一并删除），
-//!   Slint 自己收鼠标消息并按按钮显式分发。
-//! - 行情条 HWND 由 Slint 线程创建；协调线程仍按「标题 + PID」枚举查找
-//!   （`find_bar_window`），与旧 egui 版同一实机验证路径。
-//! - 退出路径：右键菜单「退出」由 `std::process::exit(0)` 结束进程——
-//!   Slint `run()` 阻塞调用线程，`ViewportCommand::Close` 不再存在；
-//!   进程退出即释放单实例互斥锁（OS 语义），与旧 eframe 退出等价。
+//!   显隐兜底），通过窗口标题和 PID 查找 GPUI 创建的 HWND。
+//! - 退出路径：右键菜单「退出」结束整个进程，由 OS 释放单实例互斥锁。
 //!
 //! 本轮接线：`config.json` 的 7 个 `taskbar_*` 配置位通过 `configure` 下发到
 //! `taskbar_data::BAR_CONFIG`，优先级为「环境变量显式设置 > configure 的值 > 旧默认值」。
@@ -36,7 +26,7 @@
 //! 「视口内的内容列」：false 时行情条照常创建，只是只显示名称、不显示价格 /
 //! 涨跌幅 / 暗盘三列。
 
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -46,7 +36,7 @@ use crate::taskbar_data;
 // Win32 FFI 声明层在 `win32.rs`（零行为改动）；这里沿用其类型 / 常量 / extern。
 use crate::win32::*;
 
-// ── 跨线程共享（Slint 渲染线程 ↔ Win32 协调线程） ──────────────
+// ── 跨线程共享（GPUI 渲染线程 ↔ Win32 协调线程） ──────────────
 
 /// 行情条逻辑尺寸（w<<32|h），渲染线程每帧写入；0 = 尚未写入（哨兵）。
 static BAR_LOGICAL: AtomicU64 = AtomicU64::new(0);
@@ -63,12 +53,14 @@ static TRAY_QUOTE_ON: AtomicBool = AtomicBool::new(false);
 static TRAY_QUOTE_TEXT: Mutex<String> = Mutex::new(String::new());
 /// 上一次写入托盘的文本，避免 250ms tick 重复 NIM_MODIFY。
 static TRAY_LAST_TIP: Mutex<String> = Mutex::new(String::new());
-/// 主窗口「设置」请求（行情条右键菜单）
-static SETTINGS: AtomicBool = AtomicBool::new(false);
 /// 主窗口「显示主界面」请求（行情条右键菜单）
 static SHOW_MAIN: AtomicBool = AtomicBool::new(false);
 /// 原生菜单打开期间冻结行情条 z 序 / 几何调整：否则定时 SetWindowPos 会把菜单挤掉。
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+/// 设置窗已打开：主窗临时让出 TOPMOST，避免把独立的设置窗压到后面。
+static SETTINGS_MAIN_DEMOTED: AtomicBool = AtomicBool::new(false);
+/// 设置子进程从 spawn 到创建出可见窗口之间的保护期（tick_ms 截止时刻，0 = 无）。
+static SETTINGS_LAUNCH_DEADLINE: AtomicU64 = AtomicU64::new(0);
 
 /// 渲染线程每帧回写内容逻辑尺寸（协调线程据此换算物理宽度）。
 pub(crate) fn push_bar_logical_size(w: f32, h: f32) {
@@ -104,22 +96,29 @@ fn bar_dpr() -> f32 {
     }
 }
 
-/// 主窗口每帧轮询一次：行情条是否点了「设置」
-pub fn take_settings_request() -> bool {
-    SETTINGS.swap(false, Ordering::Relaxed)
-}
-
 /// 主窗口每帧轮询一次：行情条是否点了「显示主界面」
 pub fn take_show_main_request() -> bool {
     SHOW_MAIN.swap(false, Ordering::Relaxed)
 }
 
-/// 启动恢复隐藏态：由独立线程按 OS 可见性重试，不依赖渲染帧率（窗口隐藏后
-/// Slint 主循环仍会泵事件，但几何确认必须走 OS 层 ShowWindow 语义）。
+/// 启动恢复隐藏态：由独立线程按 OS 可见性重试，不依赖渲染帧率；
+/// 几何确认必须走 OS 层 ShowWindow 语义。
 static STARTUP_HIDE: AtomicBool = AtomicBool::new(false);
 
 pub fn cancel_startup_hide() {
     STARTUP_HIDE.store(false, Ordering::Relaxed);
+}
+
+/// 开机启动（`--autostart`）：在协调线程已运行的前提下追加隐藏重试线程。
+/// 与 `spawn_coordinator(true)` 互斥使用，避免重复启动协调消息循环。
+pub fn begin_startup_hide() {
+    if STARTUP_HIDE.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::Builder::new()
+        .name("startup-hide".into())
+        .spawn(keep_hidden_until_confirmed)
+        .ok();
 }
 
 fn keep_hidden_until_confirmed() {
@@ -138,9 +137,7 @@ fn keep_hidden_until_confirmed() {
 }
 
 /// 启动协调线程（在 app 创建时调用一次）。
-/// 方案B M3：渲染已迁 Slint（`taskbar_slint::run`，由 main.rs Gui 分支启动）；
-/// 本协调线程（托盘 / 热键 / 边框剥离 / 显隐兜底 / 几何与 z 序）保留，
-/// WH_GETMESSAGE 钩子随 egui 一起退役。
+/// GPUI 主应用负责绘制行情条；本线程只做托盘 / 热键 / 边框剥离 / 显隐兜底 / 几何与 z 序。
 pub fn spawn_coordinator(start_hidden: bool) {
     if start_hidden {
         STARTUP_HIDE.store(true, Ordering::Relaxed);
@@ -153,15 +150,6 @@ pub fn spawn_coordinator(start_hidden: bool) {
         .name("taskbar-coordinator".into())
         .spawn(run_message_loop)
         .expect("spawn taskbar coordinator");
-}
-
-/// Slint 渲染线程右键 → 委托托盘线程弹原生菜单（与旧钩子 PostMessage 路径同构）。
-pub(crate) fn request_bar_menu() {
-    let class = wide(TRAY_CLASS);
-    let tray = unsafe { FindWindowW(class.as_ptr(), class.as_ptr()) };
-    if tray != 0 {
-        unsafe { PostMessageW(tray, BAR_MENU_REQUEST, 0, 0) };
-    }
 }
 
 /// 系统 DPI 缩放（96 = 100%）。旧实现硬编码 1.5，在其它缩放比下都会偏。
@@ -222,12 +210,16 @@ fn window_rect(hwnd: Hwnd) -> Option<(i32, i32, i32, i32)> {
 
 /// 通用按「标题 + 本进程 PID」找顶层窗口。
 /// 【白边根因修复】FindWindowW / FindWindowExW 对这些 winit 窗口实测返回 0，
-/// 导致 strip_main_window_frame 从未执行：ROOT 一直带着 WS_CAPTION/WS_BORDER/
+/// 导致边框剥离从未执行：ROOT 一直带着 WS_CAPTION/WS_BORDER/
 /// WS_EX_WINDOWEDGE，系统按默认浅色主题画标题栏 + 1px 边框（用户看到的白边，
 /// 激活时还会闪一下）。统一改用 EnumWindows 枚举 + 标题/PID 精确过滤。
 struct TitleLookup {
     title: Vec<u16>,
     found: Hwnd,
+    /// false：只查本进程窗口（主窗 / 行情条）；true：跨进程查（设置窗在独立子进程）。
+    any_process: bool,
+    /// true：还要核对窗口所属进程与当前进程是同一可执行文件（排除同名外部窗口）。
+    same_executable: bool,
 }
 
 unsafe extern "system" fn enum_find_title(hwnd: Hwnd, lparam: isize) -> i32 {
@@ -243,7 +235,16 @@ unsafe extern "system" fn enum_find_title(hwnd: Hwnd, lparam: isize) -> i32 {
     if n as usize == tlen && tlen > 0 && buf[..tlen] == s.title[..tlen] {
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        if pid == unsafe { GetCurrentProcessId() } {
+        let pid_matches = if s.same_executable {
+            pid != unsafe { GetCurrentProcessId() }
+                && same_executable_path(
+                    process_exe_path(pid).as_deref(),
+                    process_exe_path(unsafe { GetCurrentProcessId() }).as_deref(),
+                )
+        } else {
+            s.any_process || pid == unsafe { GetCurrentProcessId() }
+        };
+        if pid_matches {
             s.found = hwnd;
             return 0;
         }
@@ -255,33 +256,279 @@ fn find_window_by_title(title: &str) -> Hwnd {
     let mut s = TitleLookup {
         title: wide(title),
         found: 0,
+        any_process: false,
+        same_executable: false,
     };
     unsafe { EnumWindows(enum_find_title, &mut s as *mut _ as isize) };
     s.found
 }
 
+/// 跨进程查找「设置 · A股行情监控」的可见顶层窗口。
+/// 设置窗由独立进程承载，不能用本进程 PID 过滤（旧激活路径正是因此失效）。
+fn find_window_by_title_any_process(title: &str) -> Hwnd {
+    let mut s = TitleLookup {
+        title: wide(title),
+        found: 0,
+        any_process: true,
+        same_executable: false,
+    };
+    unsafe { EnumWindows(enum_find_title, &mut s as *mut _ as isize) };
+    s.found
+}
+
+/// 查询进程完整 exe 路径（只申请查询权限，不读写目标进程）。失败返回 None。
+fn process_exe_path(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return None;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle == 0 {
+            return None;
+        }
+        let mut buf = vec![0u16; 32_768];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len);
+        CloseHandle(handle);
+        (ok != 0).then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
+/// 比较两个进程的 exe 路径；查询失败（None）绝不匹配，路径按 Windows 规则忽略 ASCII 大小写。
+fn same_executable_path(candidate: Option<&str>, current: Option<&str>) -> bool {
+    matches!((candidate, current), (Some(a), Some(b)) if a.eq_ignore_ascii_case(b))
+}
+
+/// 跨进程找主行情窗时不能只认标题：本机另一个 Qt 应用也用了同名标题。
+/// 设置窗与主窗是同一个 stock-app.exe，按「标题 + 同 exe + 非本 PID」找。
+fn find_main_window_for_settings(title: &str) -> Hwnd {
+    let mut s = TitleLookup {
+        title: wide(title),
+        found: 0,
+        any_process: true,
+        same_executable: true,
+    };
+    unsafe { EnumWindows(enum_find_title, &mut s as *mut _ as isize) };
+    s.found
+}
+
+/// GPUI 主行情窗共用同一物理坐标约定：鼠标屏幕位置 / 顶层窗口矩形。
+pub fn cursor_position_physical() -> Option<(i32, i32)> {
+    let mut p = Point { x: 0, y: 0 };
+    if unsafe { GetCursorPos(&mut p) } != 0 {
+        Some((p.x, p.y))
+    } else {
+        None
+    }
+}
+
+/// 当前进程可见主行情窗的物理屏幕矩形：(left, top, width, height)。
+pub fn main_window_visible_rect() -> Option<(i32, i32, i32, i32)> {
+    let hwnd = find_window_by_title(ROOT_TITLE);
+    if hwnd == 0 || unsafe { IsWindowVisible(hwnd) } == 0 {
+        return None;
+    }
+    let mut r = RectL {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+        return None;
+    }
+    Some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+}
+
+/// GPUI 主窗在自绘区域拖动时更新物理位置；不改变尺寸、Z 序和焦点。
+pub fn move_main_window_physical(x: i32, y: i32) -> bool {
+    let hwnd = find_window_by_title(ROOT_TITLE);
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) != 0
+    }
+}
+
+/// 当前进程行情条窗口的物理屏幕矩形：(left, top, width, height)。
+pub fn bar_window_visible_rect() -> Option<(i32, i32, i32, i32)> {
+    let hwnd = find_bar_window();
+    if hwnd == 0 || unsafe { IsWindowVisible(hwnd) } == 0 {
+        return None;
+    }
+    window_rect(hwnd)
+}
+
+/// GPUI 行情条拖动：仅改位置，尺寸与置顶由协调线程维持。
+pub fn move_bar_window_physical(x: i32, y: i32) -> bool {
+    let hwnd = find_bar_window();
+    if hwnd == 0 {
+        return false;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            0,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        ) != 0
+    }
+}
+
+/// GPUI 主窗沿用本应用统一的无边框剥离去掉 WS_CAPTION 残留；可安全每拍调用。
+pub fn strip_main_window_frame() -> bool {
+    let hwnd = find_window_by_title(ROOT_TITLE);
+    hwnd != 0 && strip_window_frame(hwnd)
+}
+
 /// 设置窗已存在时激活原窗口（防重复打开的第二条路径）。
 pub fn activate_existing_settings_window() -> bool {
-    let hwnd = find_window_by_title(SETTINGS_TITLE);
+    let hwnd = find_window_by_title_any_process(SETTINGS_TITLE);
     if hwnd == 0 {
         return false;
     }
     unsafe {
         ShowWindow(hwnd, crate::win32::SW_RESTORE);
+        style_settings_glass(hwnd);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
         SetForegroundWindow(hwnd);
     }
     true
 }
 
+/// 设置窗的天然玻璃底层：Windows 11 Acrylic 透底模糊 + 深色标题栏 + 圆角。
+/// GPUI 画半透明烟雾渐变与卡片；此处让 DWM 提供桌面背景的轻柔模糊。
+/// 旧版 Windows / 不支持 Acrylic 时 DWM 调用静默忽略，GPUI 自己的半透明层仍生效。
+unsafe fn style_settings_glass(hwnd: Hwnd) {
+    if hwnd == 0 {
+        return;
+    }
+    let dark = 1u32;
+    let backdrop = DWMSBT_TRANSIENTWINDOW;
+    let corner = DWMWCP_ROUND;
+    let caption = 0x0022_201E; // #1E2022 (COLORREF 0x00BBGGRR)
+    let caption_text = 0x00F4_F3F2; // #F2F3F4
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption, 4);
+        DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &caption_text, 4);
+        restore_settings_taskbar_button(hwnd);
+    }
+}
+
+const WS_EX_APPWINDOW: u32 = 0x0004_0000;
+const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+/// `GWLP_HWNDPARENT` 按文档在对话框语义下表示 owner（拥有者），不是父窗口。
+const GWLP_HWNDPARENT: i32 = -8;
+
+/// 设置窗的扩展样式：普通标题栏窗口，但不由任务栏单独建标签。
+///
+/// 旧 Slint/winit 版为了让设置窗不占任务栏按钮，曾强行加上 `WS_EX_TOOLWINDOW`；
+/// 但 Windows 会把工具窗当小标题栏窗处理，原生标题栏只画关闭按钮，
+/// 最小化/最大化即使 `WS_BORDER` 的 `WS_MINIMIZEBOX`/`WS_MAXIMIZEBOX` 都在也不显示，
+/// 命中测试同样只返回 `HTCLOSE`。
+///
+/// 改为：清掉 `WS_EX_TOOLWINDOW`（恢复全部原生标题栏按钮），同时清掉
+/// `WS_EX_APPWINDOW`（owned window 不强制在任务栏建标签；实测只设 owner
+/// 而保留 APPWINDOW 时，启动早于显示的窗口仍可能在任务栏留下按钮，且 owner
+/// 设置后不会自行刷新）。其它扩展位（含 NOREDIRECTIONBITMAP）保持不变。
+fn settings_window_ex_style(ex_style: u32) -> u32 {
+    ex_style & !(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)
+}
+
+/// 选择设置窗的 owner：只接受行情主窗，忽略无效值和自引用。
+/// owned window 不单独占任务栏按钮，同时保留普通窗口的完整原生标题栏。
+fn settings_window_owner(settings: Hwnd, main: Hwnd, current_owner: Hwnd) -> Option<Hwnd> {
+    (main != 0 && main != settings && current_owner != main).then_some(main)
+}
+
+/// 去掉工具窗/强制任务栏样式，并把设置窗挂到同 exe 的行情主窗名下。
+/// 样式与 owner 分别幂等，可被启动流程与 `present_settings_window` 重复调用。
+unsafe fn restore_settings_taskbar_button(hwnd: Hwnd) {
+    if hwnd == 0 {
+        return;
+    }
+    let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 };
+    let wanted = settings_window_ex_style(ex);
+    if ex != wanted {
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted as isize);
+            // NOMOVE|NOSIZE|NOZORDER|NOACTIVATE|FRAMECHANGED
+            SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020,
+            );
+        }
+    }
+    let main = find_main_window_for_settings(ROOT_TITLE);
+    let current_owner = unsafe { GetWindowLongPtrW(hwnd, GWLP_HWNDPARENT) as Hwnd };
+    if let Some(owner) = settings_window_owner(hwnd, main, current_owner) {
+        unsafe { SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, owner) };
+    }
+}
+
+/// 设置子进程在 `ui.show()` 之后调用：把自己的普通层级窗口提到 Z 序顶端并请求焦点。
+/// 主窗已由协调线程暂时降为普通层级，因此这里的 HWND_TOP 足以让设置窗显示在最前；
+/// 之后用户点击其他窗口，系统会按普通窗口规则把设置窗放到后面，不会强行粘在最前。
+pub fn present_settings_window() {
+    let hwnd = find_window_by_title(SETTINGS_TITLE);
+    if hwnd == 0 {
+        crate::trace_log("settings front: own hwnd not found");
+        return;
+    }
+    unsafe {
+        style_settings_glass(hwnd);
+        SetWindowPos(
+            hwnd,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        SetForegroundWindow(hwnd);
+    }
+    crate::trace_log("settings front: own window presented");
+}
+
 /// 行情条 HWND（按标题 + PID 过滤，排除同名外部窗口）。
-/// M3：HWND 由 Slint 线程创建，但查找路径与旧 egui 版一致（实机验证过）。
+/// HWND 由 GPUI 窗口创建，协调线程按窗口标题 + PID 查找。
 pub(crate) fn find_bar_window() -> Hwnd {
     find_window_by_title(taskbar_data::VIEWPORT_TITLE)
 }
 
 /// 剥掉 OS 层残留的 1px 边框样式并关闭 DWM 非客户区渲染。
 /// 幂等：样式已干净时不发任何 Win32 写调用，可安全地每轮（250ms）调用；
-/// 窗口被 explorer / Slint 重建后样式会回到带边框状态，届时自动重做。
+/// 窗口被 explorer / GPUI 重建后样式会回到带边框状态，届时自动重做。
 pub fn strip_window_frame(hwnd: Hwnd) -> bool {
     // 回退开关：某台机器若因 DWM 表现异常需保留原样，设此 env 即完全跳过剥离。
     if std::env::var("STOCK_APP_KEEP_BORDER").is_ok() {
@@ -331,6 +578,9 @@ pub fn strip_window_frame(hwnd: Hwnd) -> bool {
 /// 枚举全部顶层窗口，按「标题 + 进程 ID」精确过滤（实机验证可行）。
 struct MainWindowScan {
     hide: bool,
+    restore: bool,
+    topmost: bool,
+    demote: bool,
     found: usize,
     visible: usize,
 }
@@ -352,6 +602,46 @@ unsafe extern "system" fn enum_main_window(hwnd: Hwnd, lparam: isize) -> i32 {
                 }
                 if s.hide {
                     unsafe { ShowWindow(hwnd, 0) }; // SW_HIDE
+                } else if s.restore {
+                    unsafe {
+                        ShowWindow(hwnd, SW_RESTORE);
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                        );
+                        SetForegroundWindow(hwnd);
+                    }
+                } else if s.topmost {
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
+                } else if s.demote {
+                    // 设置窗打开期间主窗回到普通层级：设置窗可被正常聚焦 / 交互，
+                    // 用户点击其他窗口时设置窗也会按系统普通层级退到后面。
+                    unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_NOTOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                        );
+                    }
                 }
             }
         }
@@ -359,9 +649,12 @@ unsafe extern "system" fn enum_main_window(hwnd: Hwnd, lparam: isize) -> i32 {
     1
 }
 
-fn scan_main_windows(hide: bool) -> MainWindowScan {
+fn scan_main_windows(hide: bool, restore: bool, topmost: bool, demote: bool) -> MainWindowScan {
     let mut s = MainWindowScan {
         hide,
+        restore,
+        topmost,
+        demote,
         found: 0,
         visible: 0,
     };
@@ -371,87 +664,58 @@ fn scan_main_windows(hide: bool) -> MainWindowScan {
 
 /// 逐个隐藏所有同标题 ROOT 窗口。
 pub fn force_hide_main_window() -> bool {
-    scan_main_windows(true).found > 0
+    scan_main_windows(true, false, false, false).found > 0
 }
 
 /// 所有同标题窗口都不可见才算隐藏成功；HWND 未就绪返回 false 继续重试。
 pub fn main_window_is_hidden() -> bool {
-    let s = scan_main_windows(false);
+    let s = scan_main_windows(false, false, false, false);
     s.found > 0 && s.visible == 0
 }
 
-/// 主行情窗 ROOT：按标题找 HWND，用进程 ID 排除同名外部窗口（如 Python 版）。
-/// 窗口创建完成才有 HWND；调用方在失败时下帧重试。
-pub fn strip_main_window_frame() -> bool {
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    let hwnd = find_window_by_title(ROOT_TITLE);
-    if !LOGGED.swap(true, Ordering::Relaxed) {
-        let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 };
-        crate::trace_log(&format!("strip_main hwnd={hwnd} style=0x{style:X}"));
-    }
-    if hwnd == 0 {
-        return false;
-    }
-    strip_window_frame(hwnd)
+/// Restore, activate and pin the main window after a tray request.
+pub fn show_main_window() -> bool {
+    scan_main_windows(false, true, false, false).found > 0
 }
 
-/// 设置视口要保留系统标题栏（可拖动 / ✕），不能清 `WS_CAPTION`；
-/// 只把 DWM 边框染成窗口底色并关掉 Win11 圆角，消掉边缘那圈亮色描边。
-/// 窗口关闭时自动复位，下次打开会重新处理。
-pub fn tint_settings_border() {
-    static DONE: AtomicBool = AtomicBool::new(false);
-    let hwnd = find_window_by_title(SETTINGS_TITLE);
-    if hwnd == 0 {
-        DONE.store(false, Ordering::Relaxed);
-        return;
-    }
-    if DONE.load(Ordering::Relaxed) {
-        return;
-    }
-    unsafe {
-        let color = DWM_BORDER_DARK;
-        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color, 4);
-        let pref = DWMWCP_DONOTROUND;
-        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref, 4);
-        // 第十八轮：设置视口保留系统标题栏（要能拖动 / 关闭），默认却是浅色
-        // chrome，与深色玻璃内容区割裂。DWM 沉浸式深色模式让标题栏跟随变深，
-        // 不改 decorations、不碰第十一轮修好的无边框逻辑。不支持时返回非 0，无害。
-        let dark = 1u32;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, 4);
-    }
-    DONE.store(true, Ordering::Relaxed);
+/// Reassert main-window topmost state without moving or activating it.
+fn pin_main_window() {
+    let _ = scan_main_windows(false, false, true, false);
 }
 
-/// 玻璃方案 B（真模糊）：给设置视口申请 Win11 系统亚克力背景。
-///
-/// Slint 无法采样窗口背后像素，真正的 backdrop-filter 只能由 DWM 承载。
-/// 仅在支持该属性的系统（Win11）生效；不支持时 DwmSetWindowAttribute 返回非 0，
-/// 无害降级为方案 A 的纯色玻璃观感，保留系统标题栏 / 拖动 / ✕ 与既有边框修复。
-///
-/// 设 `STOCK_APP_GLASS=0` 可整体关闭本效果，回到方案 A 原状。
-pub fn apply_settings_backdrop() {
-    if std::env::var("STOCK_APP_GLASS")
-        .map(|v| v == "0")
-        .unwrap_or(false)
-    {
+/// 设置窗打开期间把主窗从 TOPMOST 带回普通层级；只在状态切换时调用。
+fn demote_main_window_for_settings() {
+    let _ = scan_main_windows(false, false, false, true);
+}
+
+/// 设置窗存在 / 启动保护期内暂停主窗置顶，关闭后恢复 MAIN 的 TOPMOST。
+/// 250ms 协调线程每拍调用；幂等，状态未变时只读窗口标题枚举。
+fn sync_main_window_for_settings() {
+    if MENU_OPEN.load(Ordering::Relaxed) {
+        return; // 弹出菜单位于主窗之上时，暂停每拍置顶，避免遮住菜单
+    }
+    let settings_visible = find_window_by_title_any_process(SETTINGS_TITLE) != 0;
+    if settings_visible {
+        SETTINGS_LAUNCH_DEADLINE.store(0, Ordering::Relaxed);
+        if !SETTINGS_MAIN_DEMOTED.swap(true, Ordering::Relaxed) {
+            crate::trace_log("settings front: visible; main demoted");
+            demote_main_window_for_settings();
+        }
         return;
     }
-    static DONE: AtomicBool = AtomicBool::new(false);
-    let hwnd = find_window_by_title(SETTINGS_TITLE);
-    if hwnd == 0 {
-        DONE.store(false, Ordering::Relaxed);
+    let deadline = SETTINGS_LAUNCH_DEADLINE.load(Ordering::Relaxed);
+    if deadline != 0 && tick_ms() < deadline {
+        // 子进程刚 spawn，native 窗口可能尚未出现：维持让出状态直到它可见。
+        if !SETTINGS_MAIN_DEMOTED.swap(true, Ordering::Relaxed) {
+            demote_main_window_for_settings();
+        }
         return;
     }
-    if DONE.load(Ordering::Relaxed) {
-        return;
+    SETTINGS_LAUNCH_DEADLINE.store(0, Ordering::Relaxed);
+    if SETTINGS_MAIN_DEMOTED.swap(false, Ordering::Relaxed) {
+        crate::trace_log("settings front: closed; main topmost restored");
     }
-    unsafe {
-        let host = 1u32;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &host, 4);
-        let acrylic = DWMSBT_TRANSIENTWINDOW;
-        DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &acrylic, 4);
-    }
-    DONE.store(true, Ordering::Relaxed);
+    pin_main_window();
 }
 
 // ── 协调线程核心 ────────────────────────────────────────────
@@ -478,177 +742,217 @@ unsafe extern "system" fn on_foreground(
 
 unsafe extern "system" fn on_tick(_: Hwnd, _: u32, _: usize, _: u32) {
     reposition_and_pin();
+    sync_main_window_for_settings();
     tick_tray_quote_fallback();
 }
 
 // ── 托盘图标 / 全局热键（第二十四轮） ────────────────────────
 // 控制面：Ctrl+Shift+S 全局唤起主界面；托盘图标左键显示主界面、右键菜单
-// （显示主界面 / 设置 / 退出）。全部复用现有 SHOW_MAIN / SETTINGS 信号与
-// 退出路径，与行情条右键菜单完全同构。
-/// 菜单项命令 ID（两个菜单共用同一组 ID，但 bar_mode 下不追加 SHOW 项）。
-const TRAY_MENU_SHOW: usize = 1;
-const TRAY_MENU_SETTINGS: usize = 2;
-const TRAY_MENU_EXIT: usize = 3;
-/// 自绘暗色菜单：深底 / 浅字，选中项略亮；分隔条用不可选自绘占位项。
-const MENU_BG: u32 = 0x001E_1E1E;
-const MENU_BG_HOVER: u32 = 0x0034_2D2A; // #2A2D34 (COLORREF 0x00BBGGRR)
-const MENU_TEXT: u32 = 0x00ED_EAE8; // #E8EAED
-const MENU_LINE: u32 = 0x0044_4444;
+// （显示主界面 / 设置 / 退出）。设置走 spawn_settings_ui，其余复用 SHOW_MAIN
+// 信号与退出路径，与行情条右键菜单完全同构。
+/// 托盘线程只上报菜单请求，由 GPUI 主窗 tick 在 UI 线程创建共享弹出窗口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuRequest {
+    Taskbar,
+    Tray,
+}
+static MENU_REQUEST: AtomicU8 = AtomicU8::new(0);
 
-/// 行情条右键菜单请求：Slint 渲染线程 PostMessage 到托盘线程，
-/// 由 tray_wndproc 统一弹原生菜单（唯一一份，不与 Slint 抢焦点）。
-const BAR_MENU_REQUEST: u32 = WM_APP + 2;
+pub(crate) fn take_menu_request() -> Option<MenuRequest> {
+    match MENU_REQUEST.swap(0, Ordering::Relaxed) {
+        1 => Some(MenuRequest::Taskbar),
+        2 => Some(MenuRequest::Tray),
+        _ => None,
+    }
+}
 
-/// 在 `hwnd` 所在线程上弹原生右键菜单，唯一入口（托盘图标 / 行情条共用）。
-/// `bar_mode=true`（行情条）只显示「设置 / 退出」两项；false（托盘图标）显示
-/// 「显示主界面 / 设置 / 退出」三项。
-///
-/// **根因修复**：菜单点击后未发 WM_NULL，菜单仍持有鼠标捕获，下一次点击"穿透"
-/// 到下面的窗口，表现为点「设置」却误触「退出」。现在：
-/// 1) 菜单唯一（egui 那份早已删除，Slint 侧不自绘菜单）；
-/// 2) TrackPopupMenu(TPM_RETURNCMD) 之后 PostMessage(WM_NULL) 让菜单正确消散；
-/// 3) 命令 ID 用守卫臂精确匹配，SHOW 项在 bar_mode 下不会出现也不会被误派发。
-///
-/// 方案B M1：拉起自身 `--settings-ui` 子进程（独立 Slint 事件循环）。
-fn spawn_settings_ui() {
+/// 共享 GPUI 菜单已显示：继续冻结行情条的置顶与几何调整直到菜单关闭。
+pub(crate) fn set_popup_menu_open(open: bool) {
+    MENU_OPEN.store(open, Ordering::Relaxed);
+}
+
+/// GPUI 菜单窗口创建后按捕获的原生屏幕坐标定位并提升到 HWND_TOPMOST。
+pub(crate) fn pin_popup_menu(cursor: Option<(i32, i32)>) {
+    // GPUI 的 open_window future 在原生 HWND 变为 WS_VISIBLE 之前就可能完成；
+    // 延后短暂重试，避免 EnumWindows 因窗口尚不可见而漏掉菜单。
+    let _ = std::thread::Builder::new()
+        .name("popup-topmost".into())
+        .spawn(move || {
+            for _ in 0..20 {
+                let hwnd = find_window_by_title(crate::gpui_menu::popup_title());
+                if hwnd != 0 {
+                    let point = cursor.or_else(|| {
+                        let mut point = Point { x: 0, y: 0 };
+                        (unsafe { GetCursorPos(&mut point) } != 0).then_some((point.x, point.y))
+                    });
+                    let mut rect = RectL {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    let has_rect = unsafe { GetWindowRect(hwnd, &mut rect) } != 0;
+                    let Some((cursor_x, cursor_y)) = point else {
+                        crate::trace_log("gpui menu: cursor position unavailable; kept initial bounds");
+                        return;
+                    };
+                    let width = (rect.right - rect.left).max(1);
+                    let height = (rect.bottom - rect.top).max(1);
+                    let monitor = unsafe {
+                        MonitorFromPoint(
+                            Point {
+                                x: cursor_x,
+                                y: cursor_y,
+                            },
+                            MONITOR_DEFAULTTONEAREST,
+                        )
+                    };
+                    let mut info = MonitorInfo {
+                        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                        rc_monitor: RectL {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        },
+                        rc_work: RectL {
+                            left: 0,
+                            top: 0,
+                            right: 0,
+                            bottom: 0,
+                        },
+                        dw_flags: 0,
+                    };
+                    let has_work_area = monitor != 0
+                        && unsafe { GetMonitorInfoW(monitor, &mut info) } != 0;
+                    let (mut x, mut y) = (cursor_x, cursor_y);
+                    if has_rect && has_work_area {
+                        if x + width > info.rc_work.right {
+                            x -= width;
+                        }
+                        if y + height > info.rc_work.bottom {
+                            y -= height;
+                        }
+                        x = x.clamp(info.rc_work.left, (info.rc_work.right - width).max(info.rc_work.left));
+                        y = y.clamp(info.rc_work.top, (info.rc_work.bottom - height).max(info.rc_work.top));
+                    }
+                    let ok = unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            HWND_TOPMOST,
+                            x,
+                            y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOACTIVATE,
+                        ) != 0
+                    };
+                    crate::trace_log(&format!(
+                        "gpui menu: positioned at {x},{y} for cursor {cursor_x},{cursor_y}; topmost ok={ok}"
+                    ));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            crate::trace_log("gpui menu: popup HWND not found for topmost after retry");
+        });
+}
+
+/// 鼠标在物理像素中的位置与所在显示器；GPUI 用同一 HMONITOR 标识显示器并换算逻辑坐标。
+pub(crate) fn cursor_monitor_rect(x: i32, y: i32) -> Option<(gpui::DisplayId, i32, i32, i32, i32)> {
+    let mut info = crate::win32::MonitorInfo {
+        cb_size: std::mem::size_of::<crate::win32::MonitorInfo>() as u32,
+        rc_monitor: RectL {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        rc_work: RectL {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        },
+        dw_flags: 0,
+    };
+    // SAFETY: monitor 由系统按坐标返回；info 为正确布局的可写结构且尺寸由 cb_size 指定。
+    unsafe {
+        let monitor =
+            crate::win32::MonitorFromPoint(Point { x, y }, crate::win32::MONITOR_DEFAULTTONEAREST);
+        if monitor == 0 || crate::win32::GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let r = info.rc_monitor;
+        Some((
+            gpui::DisplayId::new(monitor as u64),
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+        ))
+    }
+}
+
+/// 拉起自身 `--settings-ui` 子进程（独立 GPUI 事件循环，与主窗各占一个进程）。
+/// 返回是否成功创建进程；成功后把设置子进程加入前台授权名单。
+fn spawn_settings_ui() -> bool {
     let exe = match std::env::current_exe() {
         Ok(p) => p,
         Err(e) => {
             crate::trace_log(&format!("settings spawn failed (current_exe): {e}"));
-            return;
+            return false;
         }
     };
-    match std::process::Command::new(exe).arg("--settings-ui").spawn() {
+    // 主进程与设置窗都是 GUI 子系统，本身不分配控制台（CLI 输出由入口单独接回）。
+    // 仍为子进程保留 CREATE_NO_WINDOW，避免 console 父进程拉起时额外分配控制台。
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--settings-ui");
+    {
+        use std::os::windows::process::CommandExt as _;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    match cmd.spawn() {
         Ok(child) => {
-            crate::trace_log(&format!("settings child spawned pid={}", child.id()));
-            // 不 join：子进程生命周期独立，主进程继续跑 Slint 事件循环。
+            let pid = child.id();
+            // 允许设置子进程把自身窗口设为前台；不改变它的窗口层级。
+            unsafe {
+                AllowSetForegroundWindow(pid);
+            }
+            crate::trace_log(&format!("settings child spawned pid={pid}"));
+            // 不 join：子进程生命周期独立，主进程继续跑 GPUI 事件循环。
+            true
         }
-        Err(e) => crate::trace_log(&format!("settings spawn failed: {e}")),
+        Err(e) => {
+            crate::trace_log(&format!("settings spawn failed: {e}"));
+            false
+        }
     }
 }
 
-unsafe fn popup_context_menu(hwnd: Hwnd, bar_mode: bool) {
-    crate::trace_log(&format!("popup enter bar_mode={bar_mode}"));
-    let menu = CreatePopupMenu();
-    if menu == 0 {
-        return;
-    }
-    // 自绘项：lpNewItem 传宽字符串指针，WM_DRAWITEM 从 item_data 取文本绘制。
-    // 宽字符串必须绑定到局部变量，TrackPopupMenu 模态期间不能悬垂。
-    let label_show = wide("显示主界面");
-    let label_settings = wide("设置");
-    let label_exit = wide("退出");
-    // 行情条菜单按用户要求不显示「显示主界面」；托盘菜单保留。
-    if !bar_mode {
-        AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_SHOW, label_show.as_ptr());
-    }
-    AppendMenuW(
-        menu,
-        MF_OWNERDRAW,
-        TRAY_MENU_SETTINGS,
-        label_settings.as_ptr(),
-    );
-    // 不可选自绘占位项（item_data=0）画分隔线：即使误点第二行也不会触发退出。
-    AppendMenuW(menu, MF_OWNERDRAW | MF_DISABLED, 0, std::ptr::null());
-    AppendMenuW(menu, MF_OWNERDRAW, TRAY_MENU_EXIT, label_exit.as_ptr());
-    let mut p = Point { x: 0, y: 0 };
-    if GetCursorPos(&mut p) != 0 {
-        // 2026-12-15 实机根因：菜单在任务栏底部 y≈1050 弹出，78/104px 高的菜单
-        // 会被系统向上翻转，光标正好压在最后一项「退出」上；随后任意一次点击或
-        // 按键都被当成选择退出（trace: popup cmd=3 → dispatch EXIT → 进程消失）。
-        // 这里按菜单高度预算位置：贴近屏幕底部时放到光标上方并留 6px 空隙，
-        // 保证光标不压任何菜单项；右侧超出屏宽时同样内收。
-        let menu_h = (if bar_mode { 3 } else { 4 }) * 26;
-        let screen_w = crate::win32::GetSystemMetrics(0);
-        let screen_h = crate::win32::GetSystemMetrics(1);
-        let mut menu_x = p.x;
-        let mut menu_y = p.y;
-        if screen_h > 0 && menu_y + menu_h + 4 > screen_h {
-            menu_y = (menu_y - menu_h - 6).max(0);
+/// 打开设置窗（主窗右键菜单与托盘 / 行情条菜单共用唯一入口）。
+/// 先临时让出主窗的 TOPMOST，再拉起 / 激活设置窗；设置窗关闭后由协调线程恢复置顶。
+pub fn open_settings_window() {
+    if find_window_by_title_any_process(SETTINGS_TITLE) != 0 {
+        SETTINGS_LAUNCH_DEADLINE.store(0, Ordering::Relaxed);
+        if !SETTINGS_MAIN_DEMOTED.swap(true, Ordering::Relaxed) {
+            demote_main_window_for_settings();
         }
-        if screen_w > 0 && menu_x + 194 > screen_w {
-            menu_x = (screen_w - 194).max(0);
-        }
+        let activated = activate_existing_settings_window();
         crate::trace_log(&format!(
-            "popup place cursor={},{} menu={},{} h={}",
-            p.x, p.y, menu_x, menu_y, menu_h
+            "settings front: existing window activated ok={activated}"
         ));
-        // 菜单打开时冻结行情条重定位：250ms 定时器的 SetWindowPos 会让
-        // 菜单失去前台并在约 1s 后「跑到后台 / 自动消失」（用户实机反馈）。
-        MENU_OPEN.store(true, Ordering::Relaxed);
-        SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(
-            menu,
-            TPM_RIGHTBUTTON | TPM_RETURNCMD,
-            menu_x,
-            menu_y,
-            0,
-            hwnd,
-            std::ptr::null(),
-        );
-        // 关键：菜单消散。否则菜单继续捕获鼠标，点击"穿透"误触其它控件。
-        PostMessageW(hwnd, WM_NULL, 0, 0);
-        MENU_OPEN.store(false, Ordering::Relaxed);
-        DestroyMenu(menu);
-        crate::trace_log(&format!("popup cmd={cmd} bar_mode={bar_mode}"));
-        match cmd as usize {
-            TRAY_MENU_SHOW => {
-                crate::trace_log("dispatch SHOW");
-                SHOW_MAIN.store(true, Ordering::Relaxed);
-                // Slint 主窗渲染线程 30ms 一拍自行重绘，无需 request_repaint 唤醒。
-            }
-            TRAY_MENU_SETTINGS => {
-                crate::trace_log("dispatch SETTINGS");
-                // 方案B M1：设置窗改为独立 Slint 进程（--settings-ui）。
-                // 绝不发送 Close / 退出；主窗渲染零改动。
-                spawn_settings_ui();
-            }
-            TRAY_MENU_EXIT => {
-                crate::trace_log("dispatch EXIT");
-                // M3：egui ViewportCommand::Close 随 eframe 退役；Slint run()
-                // 阻塞调用线程，进程退出即整体收尾（单实例互斥锁由 OS 释放）。
-                std::process::exit(0);
-            }
-            _ => {}
-        }
-    } else {
-        DestroyMenu(menu);
-    }
-}
-
-/// 自绘暗色菜单项：深底 + 浅字；选中项亮一档；item_data=0 画分隔线。
-unsafe fn draw_dark_menu_item(d: &DrawItemStruct) {
-    let hover = (d.item_state & ODS_SELECTED) != 0;
-    let brush = CreateSolidBrush(if hover { MENU_BG_HOVER } else { MENU_BG });
-    FillRect(d.hdc, &d.rc_item, brush);
-    DeleteObject(brush);
-    if d.item_data == 0 {
-        let mid = (d.rc_item.top + d.rc_item.bottom) / 2;
-        let line = RectL {
-            left: d.rc_item.left + 12,
-            top: mid,
-            right: d.rc_item.right - 12,
-            bottom: mid + 1,
-        };
-        let brush = CreateSolidBrush(MENU_LINE);
-        FillRect(d.hdc, &line, brush);
-        DeleteObject(brush);
         return;
     }
-    let text = d.item_data as *const u16;
-    let mut len = 0usize;
-    while *text.add(len) != 0 {
-        len += 1;
+    // 先在协调线程看到设置窗之前就让出置顶，并保留 4s 启动保护期，
+    // 避免子进程创建窗口前的 250ms tick 把主窗重新置顶。
+    SETTINGS_LAUNCH_DEADLINE.store(tick_ms().saturating_add(4000), Ordering::Relaxed);
+    if !SETTINGS_MAIN_DEMOTED.swap(true, Ordering::Relaxed) {
+        demote_main_window_for_settings();
     }
-    SetBkMode(d.hdc, TRANSPARENT_BK);
-    SetTextColor(d.hdc, MENU_TEXT);
-    let mut r = RectL {
-        left: d.rc_item.left + 14,
-        top: d.rc_item.top,
-        right: d.rc_item.right - 10,
-        bottom: d.rc_item.bottom,
-    };
-    DrawTextW(d.hdc, text, len as i32, &mut r, DT_SINGLELINE | DT_VCENTER);
+    if !spawn_settings_ui() {
+        SETTINGS_LAUNCH_DEADLINE.store(0, Ordering::Relaxed);
+    }
 }
 
 /// 托盘隐藏窗口的 WndProc。热键与托盘消息都投递到这个窗口。
@@ -672,50 +976,10 @@ unsafe extern "system" fn tray_wndproc(
                 WM_RBUTTONUP => {
                     // 托盘图标：三项菜单（显示主界面 / 设置 / 退出）。
                     crate::trace_log("tray RBUTTONUP");
-                    popup_context_menu(hwnd, false);
+                    MENU_REQUEST.store(2, Ordering::Relaxed);
                 }
                 _ => {}
             }
-            0
-        }
-        // 自绘菜单的尺寸 / 绘制：系统默认菜单是白底，与暗色 UI 不符。
-        WM_MEASUREITEM => {
-            let m = &mut *(lparam as *mut MeasureItemStruct);
-            crate::trace_log(&format!(
-                "MEASURE ctl_type={} item_id={}",
-                m.ctl_type, m.item_id
-            ));
-            if m.ctl_type == ODT_MENU {
-                m.item_width = 168;
-                m.item_height = 26;
-                1
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-        }
-        WM_DRAWITEM => {
-            let d = &*(lparam as *const DrawItemStruct);
-            crate::trace_log(&format!(
-                "DRAW ctl_type={} item_id={} data={} rect={},{},{},{}",
-                d.ctl_type,
-                d.item_id,
-                d.item_data,
-                d.rc_item.left,
-                d.rc_item.top,
-                d.rc_item.right,
-                d.rc_item.bottom
-            ));
-            if d.ctl_type == ODT_MENU {
-                draw_dark_menu_item(d);
-                1
-            } else {
-                DefWindowProcW(hwnd, msg, wparam, lparam)
-            }
-        }
-        // 行情条右键：Slint 渲染线程 PostMessage 委托到这里（设置 / 分隔线 / 退出）。
-        BAR_MENU_REQUEST => {
-            crate::trace_log("BAR_MENU_REQUEST received");
-            popup_context_menu(hwnd, true);
             0
         }
         WM_DESTROY => 0,
@@ -943,8 +1207,7 @@ fn tick_tray_quote_fallback() {
         if hwnd == 0 {
             return;
         }
-        let icon =
-            load_tray_icon().unwrap_or_else(|| LoadIconW(0, IDI_APPLICATION as *const u16));
+        let icon = load_tray_icon().unwrap_or_else(|| LoadIconW(0, IDI_APPLICATION as *const u16));
         let mut data = NotifyIconDataW {
             cb_size: std::mem::size_of::<NotifyIconDataW>() as u32,
             hwnd,
@@ -1038,8 +1301,8 @@ fn silent_repin() {
 
 /// 行情条扩展样式目标值：WS_EX_TOOLWINDOW（不在任务栏 / Alt-Tab 出现）+
 /// WS_EX_NOACTIVATE（点击不激活、不抢前台）。恢复旧 egui builder 的
-/// with_taskbar(false) / with_active(false) 语义——Slint API 无这两个开关，
-/// 只能由协调线程在 Win32 层补齐。幂等：已合规时返回原值，调用方据此跳过写。
+/// with_taskbar(false) / with_active(false) 语义，由协调线程在 Win32 层补齐。
+/// 幂等：已合规时返回原值，调用方据此跳过写。
 fn bar_ex_style(ex_style: u32) -> u32 {
     const WS_EX_APPWINDOW: u32 = 0x0004_0000;
     const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
@@ -1154,15 +1417,7 @@ fn reposition_embedded_child() {
         let Some((x, y, w, h)) = compute_bar_rect(w_phys, h_phys) else {
             return;
         };
-        SetWindowPos(
-            hwnd,
-            0,
-            x,
-            y,
-            w,
-            h,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
+        SetWindowPos(hwnd, 0, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
 
@@ -1177,10 +1432,10 @@ fn reposition_overlay() {
         if hwnd == 0 {
             return;
         }
-        // 【第十一轮】先剥掉 winit/Slint 残留的 WS_BORDER / WS_EX_WINDOWEDGE（幂等）。
+        // 先剥掉窗口残留的 WS_BORDER / WS_EX_WINDOWEDGE（幂等）。
         strip_window_frame(hwnd);
-        // M3：补齐 WS_EX_TOOLWINDOW + WS_EX_NOACTIVATE（Slint API 无此开关，
-        // 见 bar_ex_style）；写回后 SetWindowPos FRAMECHANGED 触发重算非客户区。
+        // 补齐 WS_EX_TOOLWINDOW + WS_EX_NOACTIVATE（见 bar_ex_style）；
+        // 写回后 SetWindowPos FRAMECHANGED 触发重算非客户区。
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         let want = bar_ex_style(ex_style);
         if ex_style != want {
@@ -1204,7 +1459,7 @@ fn reposition_overlay() {
             std::mem::size_of::<u32>() as u32,
         );
 
-        // DPR 由 Slint 渲染线程每帧回写（scale_factor）；未就绪时回落系统 DPI。
+        // DPR 由 GPUI 渲染线程每帧回写；未就绪时回落系统 DPI。
         let dpr = bar_dpr();
         let (w_l, _h_l) = bar_logical_size();
         let w_l = w_l.max(120.0);
@@ -1317,6 +1572,58 @@ mod tests {
             bar_ex_style(WS_EX_TOOLWINDOW_LOCAL | 0x0000_0100),
             WS_EX_TOOLWINDOW_LOCAL | WS_EX_NOACTIVATE_LOCAL | 0x0000_0100
         );
+    }
+
+    #[test]
+    fn settings_window_ex_style_keeps_caption_without_taskbar_tab() {
+        // GPUI 创建普通窗口时的扩展样式（含 NOREDIRECTIONBITMAP）。
+        let gpui_normal = 0x0020_0000 | WS_EX_APPWINDOW | 0x0000_0100;
+        // 旧设置窗守卫的产物：清掉 APPWINDOW 并塞入 TOOLWINDOW。
+        let legacy_toolwindow = (gpui_normal & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW;
+        // 期望：普通标题栏窗口，无 TOOLWINDOW（不会少最小化/最大化），无 APPWINDOW（不占任务栏标签）。
+        let expected = 0x0020_0000 | 0x0000_0100;
+        assert_eq!(
+            settings_window_ex_style(gpui_normal),
+            expected,
+            "GPUI 普通窗口只清 APPWINDOW，应保留 NOREDIRECTIONBITMAP 等其它位"
+        );
+        assert_eq!(
+            settings_window_ex_style(legacy_toolwindow),
+            expected,
+            "旧工具窗样式应恢复为普通标题栏窗口，并由 owner 避免任务栏标签"
+        );
+        let restored = settings_window_ex_style(legacy_toolwindow);
+        assert_eq!(restored & WS_EX_TOOLWINDOW, 0);
+        assert_eq!(restored & WS_EX_APPWINDOW, 0);
+        assert_eq!(restored & 0x0000_0100, 0x0000_0100);
+        assert_eq!(settings_window_ex_style(restored), restored, "幂等");
+    }
+
+    #[test]
+    fn settings_window_owner_is_main_window_once() {
+        assert_eq!(settings_window_owner(20, 10, 0), Some(10));
+        assert_eq!(settings_window_owner(20, 10, 10), None);
+        assert_eq!(settings_window_owner(20, 0, 0), None);
+        assert_eq!(settings_window_owner(20, 20, 0), None);
+    }
+
+    #[test]
+    fn owner_lookup_accepts_only_same_executable() {
+        let ours = r"D:\软件\stock-app\stock-app.exe";
+        assert!(same_executable_path(Some(ours), Some(ours)));
+        assert!(same_executable_path(
+            Some(ours),
+            Some(r"d:\软件\STOCK-APP\stock-app.exe")
+        ));
+        // 同名标题但另一个 Qt 应用：不是同一个 exe，不能当成行情主窗。
+        assert!(!same_executable_path(
+            Some(ours),
+            Some(r"D:\software\qingjian\qingjian.exe")
+        ));
+        // 进程查询失败不得把两个 None 误判为同一程序。
+        assert!(!same_executable_path(None, None));
+        assert!(!same_executable_path(Some(ours), None));
+        assert_eq!(process_exe_path(u32::MAX), None);
     }
 
     #[test]

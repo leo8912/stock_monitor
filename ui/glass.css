@@ -4,7 +4,7 @@
  * Loaded ON TOP of tokens.css. Every --ui-* token is redefined here, so the
  * same markup renders a completely different theme with one <link> toggle.
  *
- * FIDELITY CONTRACT (read docs/GLASS_UI.md before translating to egui):
+ * FIDELITY CONTRACT (read _archive/2026-12-16-historical-ui-docs/GLASS_UI.md before translating to egui):
  *   - CSS backdrop-filter blur  -> egui glow CANNOT sample the desktop behind
  *     the window. Real blur needs Windows DWM Mica/Acrylic (plan B).
  *   - Plan A (recommended) keeps the window OPAQUE and fakes glass with:

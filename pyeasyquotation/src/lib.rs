@@ -186,7 +186,6 @@ impl Quotation {
             .collect();
         easyquotation::base::gen_request_batches(&prefixed, max_num)
     }
-
 }
 
 /// `pyeasyquotation.use(source)`（与 Python 版 `easyquotation.use` 同名同义）

@@ -96,6 +96,7 @@ pub use schedule::{
 
 // ── 阶段 4 新增模块（T01；既有 11 个 `pub mod` / 12 组 `pub use` 一行不改）──
 pub mod quant;
+pub mod quant_review;
 
 pub use quant::{
     atomic_write_json,
@@ -201,6 +202,7 @@ pub use quant::{
     VOLUME_PULSE_MULTIPLIER,
     VOLUME_PULSE_TEXT_PREFIX,
 };
+pub use quant_review::{SignalReviewStore, SignalReviewSummary};
 
 // ── 阶段 5：长尾模块（只追加 pub mod；pub use 重导出在收口统一追加）──
 pub mod hk_codes;
@@ -221,3 +223,21 @@ pub mod macd;
 // ── P0-2 量化扫描：布林带位置描述（逐字对齐真源 get_bbands_position_desc）──
 // 同上只追加 pub mod，通过 `stock_core::boll::*` 访问。
 pub mod boll;
+
+// 新版指标研究：确认摆点 + ATR 尺度、历史事件复盘、独立通知历史。
+pub mod indicator_journal;
+pub mod indicator_lab;
+
+// 桌面推送通知（封单预警 / AI 解读）的统一历史，历史页与指标观察合并展示。
+pub mod notification_journal;
+
+// ── 阶段 6：AI 解读纯逻辑（桌面层新能力，无 Python 真源对应，不做 parity 对拍）──
+// 只含纯函数（提示词构造 / 请求体组装 / 解析校验 / 文案排版），绝不发 HTTP；
+// HTTP 客户端与触发编排在 stock-app/src/ai.rs。
+pub mod ai;
+pub use ai::{
+    ai_toast_title, evidence_from_event, format_ai_body, normalize, parse_interpretation,
+    request_body, user_prompt, AiBias, AiConfig, AiEvidence, AiInterpretation, AiParseError,
+    NormalizedInterpretation, AI_RESPONSE_SCHEMA, DEFAULT_AI_ENDPOINT, DEFAULT_AI_MAX_TOKENS,
+    DEFAULT_AI_MODEL, DEFAULT_AI_TIMEOUT_SECS, SYSTEM_PROMPT,
+};

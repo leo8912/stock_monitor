@@ -27,6 +27,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - run: python scripts/check_desktop_settings.py
       - run: python out/sync_ui_spec.py --check
 
   # 发布就绪静态检查：纯标准库 / 零网络 / 零凭据，校验 4 crate 元数据、

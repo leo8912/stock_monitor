@@ -150,7 +150,7 @@
     "name": "苹果玻璃 / Liquid Glass (拟态实现)",
     "layers": [
       { "name": "桌面层", "css": "渐变底色 + 模糊光斑", "egui": "不可实现（窗口外内容不可采样）" },
-      { "name": "窗口层", "css": "backdrop-filter: blur(30px) saturate(180%)", "egui": "需 Windows DWM Mica/Acrylic，见 docs/GLASS_UI.md 方案 B" },
+      { "name": "窗口层", "css": "backdrop-filter: blur(30px) saturate(180%)", "egui": "需 Windows DWM Mica/Acrylic，见 _archive/2026-12-16-historical-ui-docs/GLASS_UI.md 方案 B" },
       { "name": "面板层", "css": "半透明 + 1px 内高光 + 20px 圆角", "egui": "可实现：Color32 alpha + Stroke + CornerRadius" },
       { "name": "控件层", "css": "iOS 开关 / 分段控件", "egui": "可实现：Shape::rect_filled + circle_filled 自绘" },
       { "name": "深度层", "css": "多层柔和外阴影", "egui": "可实现：Frame::shadow(Shadow)" }

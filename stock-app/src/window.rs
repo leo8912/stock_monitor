@@ -14,7 +14,7 @@ pub fn parse_window_pos(pos: &[i64]) -> Option<(i32, i32)> {
     }
 }
 
-/// Slint/winit 隐藏窗口的离屏哨兵坐标（实测 -21333,-21333）。
+/// 旧版 winit 隐藏窗口的离屏哨兵坐标（实测 -21333,-21333）。
 /// 隐藏期间 position() 返回该值，绝不能当成用户位置落盘/恢复。
 pub const HIDDEN_POS_SENTINEL: i32 = -21333;
 
@@ -122,7 +122,7 @@ mod tests {
 
     #[test]
     fn plausible_pos_rejects_hidden_sentinel_and_absurd_coords() {
-        // Slint 隐藏窗口哨兵：两个分量任一命中都拒绝
+        // 旧版隐藏窗口哨兵：两个分量任一命中都拒绝
         assert!(!is_plausible_window_pos((-21333, -21333)));
         assert!(!is_plausible_window_pos((-21333, 100)));
         assert!(!is_plausible_window_pos((100, -21333)));

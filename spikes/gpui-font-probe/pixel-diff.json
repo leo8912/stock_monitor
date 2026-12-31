@@ -1,0 +1,308 @@
+{
+  "sizes": {
+    "default": [
+      1368,
+      939
+    ],
+    "grayscale": [
+      1368,
+      939
+    ],
+    "subpixel": [
+      1368,
+      939
+    ]
+  },
+  "content_roi_xyxy": [
+    32,
+    56,
+    1336,
+    912
+  ],
+  "pairs": {
+    "default_vs_grayscale": {
+      "pixels_considered": 1116224,
+      "different_pixels": 42374,
+      "max_channel_delta": 171,
+      "mean_abs_delta_over_different_pixels": 20.4817,
+      "diff_bbox_xyxy_content_local": [
+        9,
+        26,
+        1252,
+        841
+      ],
+      "different_pixels_with_channel_delta_spread_gt_2": 39828,
+      "different_pixels_with_channel_delta_spread_gt_8": 32072
+    },
+    "default_vs_subpixel": {
+      "pixels_considered": 1116224,
+      "different_pixels": 0,
+      "max_channel_delta": 0,
+      "mean_abs_delta_over_different_pixels": 0.0,
+      "diff_bbox_xyxy_content_local": null,
+      "different_pixels_with_channel_delta_spread_gt_2": 0,
+      "different_pixels_with_channel_delta_spread_gt_8": 0
+    },
+    "grayscale_vs_subpixel": {
+      "pixels_considered": 1116224,
+      "different_pixels": 42374,
+      "max_channel_delta": 171,
+      "mean_abs_delta_over_different_pixels": 20.4817,
+      "diff_bbox_xyxy_content_local": [
+        9,
+        26,
+        1252,
+        841
+      ],
+      "different_pixels_with_channel_delta_spread_gt_2": 39828,
+      "different_pixels_with_channel_delta_spread_gt_8": 32072
+    }
+  },
+  "rois": {
+    "header_title_waiguan": {
+      "default_vs_grayscale": {
+        "pixels_considered": 8840,
+        "different_pixels": 1007,
+        "max_channel_delta": 151,
+        "mean_abs_delta_over_different_pixels": 28.5369,
+        "diff_bbox_xyxy_content_local": [
+          13,
+          9,
+          109,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 984,
+        "different_pixels_with_channel_delta_spread_gt_8": 913
+      },
+      "default_vs_subpixel": {
+        "pixels_considered": 8840,
+        "different_pixels": 0,
+        "max_channel_delta": 0,
+        "mean_abs_delta_over_different_pixels": 0.0,
+        "diff_bbox_xyxy_content_local": null,
+        "different_pixels_with_channel_delta_spread_gt_2": 0,
+        "different_pixels_with_channel_delta_spread_gt_8": 0
+      },
+      "grayscale_vs_subpixel": {
+        "pixels_considered": 8840,
+        "different_pixels": 1007,
+        "max_channel_delta": 151,
+        "mean_abs_delta_over_different_pixels": 28.5369,
+        "diff_bbox_xyxy_content_local": [
+          13,
+          9,
+          109,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 984,
+        "different_pixels_with_channel_delta_spread_gt_8": 913
+      }
+    },
+    "tile_name_guizhou": {
+      "default_vs_grayscale": {
+        "pixels_considered": 6210,
+        "different_pixels": 1127,
+        "max_channel_delta": 146,
+        "mean_abs_delta_over_different_pixels": 27.6708,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          6,
+          119,
+          33
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 992,
+        "different_pixels_with_channel_delta_spread_gt_8": 781
+      },
+      "default_vs_subpixel": {
+        "pixels_considered": 6210,
+        "different_pixels": 0,
+        "max_channel_delta": 0,
+        "mean_abs_delta_over_different_pixels": 0.0,
+        "diff_bbox_xyxy_content_local": null,
+        "different_pixels_with_channel_delta_spread_gt_2": 0,
+        "different_pixels_with_channel_delta_spread_gt_8": 0
+      },
+      "grayscale_vs_subpixel": {
+        "pixels_considered": 6210,
+        "different_pixels": 1127,
+        "max_channel_delta": 146,
+        "mean_abs_delta_over_different_pixels": 27.6708,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          6,
+          119,
+          33
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 992,
+        "different_pixels_with_channel_delta_spread_gt_8": 781
+      }
+    },
+    "tile_number_1486": {
+      "default_vs_grayscale": {
+        "pixels_considered": 9250,
+        "different_pixels": 1013,
+        "max_channel_delta": 146,
+        "mean_abs_delta_over_different_pixels": 27.7822,
+        "diff_bbox_xyxy_content_local": [
+          19,
+          8,
+          169,
+          41
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 972,
+        "different_pixels_with_channel_delta_spread_gt_8": 841
+      },
+      "default_vs_subpixel": {
+        "pixels_considered": 9250,
+        "different_pixels": 0,
+        "max_channel_delta": 0,
+        "mean_abs_delta_over_different_pixels": 0.0,
+        "diff_bbox_xyxy_content_local": null,
+        "different_pixels_with_channel_delta_spread_gt_2": 0,
+        "different_pixels_with_channel_delta_spread_gt_8": 0
+      },
+      "grayscale_vs_subpixel": {
+        "pixels_considered": 9250,
+        "different_pixels": 1013,
+        "max_channel_delta": 146,
+        "mean_abs_delta_over_different_pixels": 27.7822,
+        "diff_bbox_xyxy_content_local": [
+          19,
+          8,
+          169,
+          41
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 972,
+        "different_pixels_with_channel_delta_spread_gt_8": 841
+      }
+    },
+    "market_row_guizhou": {
+      "default_vs_grayscale": {
+        "pixels_considered": 43200,
+        "different_pixels": 2627,
+        "max_channel_delta": 171,
+        "mean_abs_delta_over_different_pixels": 20.3744,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          7,
+          714,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 2446,
+        "different_pixels_with_channel_delta_spread_gt_8": 2029
+      },
+      "default_vs_subpixel": {
+        "pixels_considered": 43200,
+        "different_pixels": 0,
+        "max_channel_delta": 0,
+        "mean_abs_delta_over_different_pixels": 0.0,
+        "diff_bbox_xyxy_content_local": null,
+        "different_pixels_with_channel_delta_spread_gt_2": 0,
+        "different_pixels_with_channel_delta_spread_gt_8": 0
+      },
+      "grayscale_vs_subpixel": {
+        "pixels_considered": 43200,
+        "different_pixels": 2627,
+        "max_channel_delta": 171,
+        "mean_abs_delta_over_different_pixels": 20.3744,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          7,
+          714,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 2446,
+        "different_pixels_with_channel_delta_spread_gt_8": 2029
+      }
+    },
+    "market_row_ningde": {
+      "default_vs_grayscale": {
+        "pixels_considered": 43200,
+        "different_pixels": 2339,
+        "max_channel_delta": 146,
+        "mean_abs_delta_over_different_pixels": 19.421,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          8,
+          714,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 2133,
+        "different_pixels_with_channel_delta_spread_gt_8": 1801
+      },
+      "default_vs_subpixel": {
+        "pixels_considered": 43200,
+        "different_pixels": 0,
+        "max_channel_delta": 0,
+        "mean_abs_delta_over_different_pixels": 0.0,
+        "diff_bbox_xyxy_content_local": null,
+        "different_pixels_with_channel_delta_spread_gt_2": 0,
+        "different_pixels_with_channel_delta_spread_gt_8": 0
+      },
+      "grayscale_vs_subpixel": {
+        "pixels_considered": 43200,
+        "different_pixels": 2339,
+        "max_channel_delta": 146,
+        "mean_abs_delta_over_different_pixels": 19.421,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          8,
+          714,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 2133,
+        "different_pixels_with_channel_delta_spread_gt_8": 1801
+      }
+    },
+    "market_row_zhongguo": {
+      "default_vs_grayscale": {
+        "pixels_considered": 43200,
+        "different_pixels": 2283,
+        "max_channel_delta": 142,
+        "mean_abs_delta_over_different_pixels": 22.5532,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          8,
+          713,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 2116,
+        "different_pixels_with_channel_delta_spread_gt_8": 1824
+      },
+      "default_vs_subpixel": {
+        "pixels_considered": 43200,
+        "different_pixels": 0,
+        "max_channel_delta": 0,
+        "mean_abs_delta_over_different_pixels": 0.0,
+        "diff_bbox_xyxy_content_local": null,
+        "different_pixels_with_channel_delta_spread_gt_2": 0,
+        "different_pixels_with_channel_delta_spread_gt_8": 0
+      },
+      "grayscale_vs_subpixel": {
+        "pixels_considered": 43200,
+        "different_pixels": 2283,
+        "max_channel_delta": 142,
+        "mean_abs_delta_over_different_pixels": 22.5532,
+        "diff_bbox_xyxy_content_local": [
+          10,
+          8,
+          713,
+          57
+        ],
+        "different_pixels_with_channel_delta_spread_gt_2": 2116,
+        "different_pixels_with_channel_delta_spread_gt_8": 1824
+      }
+    }
+  },
+  "notes": {
+    "platform_default_equals": "subpixel (system ClearType active at startup)",
+    "mode_label_exclusion_xyxy_full_screenshot": [
+      40,
+      752,
+      235,
+      800
+    ],
+    "excluded_border": "Pixels outside CONTENT_ROI are window chrome/transparent rounded-corner margins showing desktop background behind each probe window; they are not used for text rendering verdicts.",
+    "method": "Exact RGB pixel comparison after screenshot capture; screenshots are of the same logical layout in three processes. ROIS are full-screenshot xyxy coordinates; diff bboxes are content-local."
+  }
+}

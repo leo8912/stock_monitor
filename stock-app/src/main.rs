@@ -1,5 +1,5 @@
-//! 股票监控 GUI（方案B M2：主行情窗 Slint 渲染；设置窗独立 Slint 进程）
-//! + 阶段 3 收盘导出 CLI。
+//! 股票监控桌面应用（GPUI 主窗 / 任务栏行情条 / 设置窗 / 波浪与指标弹窗）
+//! + 命令行动作。GUI 仅支持 Windows；CLI 取数、统计与导出动作不依赖窗口。
 //!
 //! ```sh
 //! cargo run -p stock-app                          # 打开窗口
@@ -13,29 +13,44 @@
 //! 设计要点（原型阶段）：
 //! - 取数与渲染分离：后台线程用 tokio 拉数据，界面线程只消费通道消息
 //! - 数据/计算全部来自 `easyquotation` + `stock-core`，不依赖 Python
-//! - 中文字体从系统加载（Slint 默认字体不含 CJK；STOCK_APP_FONT 接线留 M3/M4）
+//! - 中文字体从系统加载，GPUI 文本布局使用系统 DirectWrite 字体；STOCK_APP_FONT 覆盖入口保留
 //! - 阶段 3：所有组表 / 状态机 / 消息 / payload 纯逻辑下沉 `stock-core`，
 //!   `stock-app` 只做参数解析、IO 与网络薄壳（H6：不命名 chrono/rusqlite 类型）
 
+// Windows 发布程序必须是 GUI 子系统：否则 Explorer / 开机启动会在进入 main 前
+// 先分配一个控制台窗口，事后再 FreeConsole 仍会闪一下。CLI 输出在 main 开头
+// 由 win_console 按需接回父终端或保留管道（见下）。测试执行器保持控制台子系统。
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+mod ai;
 mod app;
+#[cfg(windows)]
+mod autostart;
 /// 构建号 / 时间戳：由 build.rs 每次重编译生成（避免拿旧测试程序误判）。
 mod build_version {
     include!(concat!(env!("OUT_DIR"), "/build_version.rs"));
 }
 mod config;
 mod export_jobs;
-mod main_window_slint;
+#[cfg(windows)]
+mod gpui_dialogs;
+mod gpui_input;
+#[cfg(windows)]
+mod gpui_main;
+#[cfg(windows)]
+mod gpui_menu;
+#[cfg(windows)]
+mod gpui_taskbar;
+mod gpui_theme;
+mod indicator_lab;
 mod model;
 mod quant_jobs;
+#[cfg(windows)]
+mod settings_gpui;
 mod settings_logic;
-mod settings_slint;
-mod wave_slint;
-mod compare_slint;
 #[cfg(windows)]
 mod taskbar;
 mod taskbar_data;
-#[cfg(windows)]
-mod taskbar_slint;
 #[cfg(windows)]
 mod win32;
 mod window;
@@ -43,6 +58,7 @@ mod window;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+#[cfg(windows)]
 use app::StockApp;
 
 /// Q-F：`--help` 明写「本轮不实发」。
@@ -56,7 +72,9 @@ const HELP_TEXT: &str = "\
   --push-dry-run       只打印推送消息 / 通道 / payload 预览
   --push               保留参数名，等价 --push-dry-run
   --trigger-export     手动触发全部导出任务（不置位、不启动后台线程）
-  --settings-ui        打开 Slint 设置窗（独立进程；修改自动保存、立即生效）
+  --settings-ui        打开 GPUI 设置窗（独立进程；修改自动保存、立即生效）
+  --ai-test [代码]     用一条合成的封单骤降事件跑一次 AI 解读并打印结果（不弹窗）
+  --autostart          开机启动专用：启动后直接收起到托盘，不弹出主窗
   --help / -h          显示本帮助
 
 选项：
@@ -76,8 +94,10 @@ pub enum CliAction {
     PushDryRun,
     TriggerExport,
     Help,
-    // ── 方案B M1：独立 Slint 设置窗进程（docs/SLINT_MIGRATION_PLAN.md §3b）──
+    /// 独立设置窗口进程（避免设置窗与主窗争抢单实例锁）。
     SettingsUi,
+    /// `--ai-test [代码]`：跑一次 AI 解读并打印结果（不弹窗、不写提醒状态）。
+    AiTest,
 }
 
 /// CLI 参数（阶段 3 / S3-06）。
@@ -89,6 +109,10 @@ pub struct CliArgs {
     pub output: Option<String>,
     /// `--push` 保留参数名，映射为 dry-run
     pub push: bool,
+    /// `--autostart`：由注册表 Run 项传入，GUI 启动后隐藏主窗（收起到托盘）。
+    pub autostart: bool,
+    /// `--ai-test [代码]` 的股票代码（可选；缺省取自选股第一只）。
+    pub ai_test_code: Option<String>,
 }
 
 impl Default for CliArgs {
@@ -99,6 +123,8 @@ impl Default for CliArgs {
             days: 5,
             output: None,
             push: false,
+            autostart: false,
+            ai_test_code: None,
         }
     }
 }
@@ -124,6 +150,17 @@ pub fn parse_cli(args: &[String]) -> CliArgs {
             }
             "--trigger-export" => out.action = CliAction::TriggerExport,
             "--settings-ui" => out.action = CliAction::SettingsUi,
+            "--ai-test" => {
+                out.action = CliAction::AiTest;
+                // 可选代码参数：下一个参数不以 -- 开头才视为代码。
+                if let Some(raw) = args.get(i + 1) {
+                    if !raw.starts_with("--") {
+                        out.ai_test_code = model::normalize_code(raw);
+                        i += 1;
+                    }
+                }
+            }
+            "--autostart" => out.autostart = true,
             "--codes" => {
                 if let Some(raw) = args.get(i + 1) {
                     out.codes = Some(
@@ -191,7 +228,9 @@ impl Drop for TraceLock {
 struct TraceLock;
 #[cfg(not(windows))]
 impl TraceLock {
-    fn acquire() -> Self { Self }
+    fn acquire() -> Self {
+        Self
+    }
 }
 
 /// 诊断日志（追加写 exe 同目录 trace.log）：定位「点设置就退出」的真实退出路径。
@@ -286,7 +325,7 @@ pub fn current_exe_path() -> std::path::PathBuf {
 }
 
 /// lbh 2026-11-30：桌面主窗口不显示任务栏按钮。
-/// Slint/winit 同样没有「跳过任务栏」开关，等窗口创建后用 Win32 补 WS_EX_TOOLWINDOW；
+/// GPUI 没有「跳过任务栏」开关，等窗口创建后用 Win32 补 WS_EX_TOOLWINDOW；
 /// 用进程 id 校验归属，避免误改其他进程的同名窗口。窗口重建（极少数路径）
 /// 后样式可能丢失，此处只保证常规启动路径生效。
 #[cfg(windows)]
@@ -364,47 +403,75 @@ fn fetch_stats(cli: &CliArgs) -> Option<stock_core::DarkTradeStats> {
     rt.block_on(model::fetch_dark_stats(&codes, &names))
 }
 
-// ── Windows 控制台分离（实机修复：GUI 模式不再残留后台命令行窗口）──────────
+// ── Windows 控制台（GUI 子系统不自动分配控制台；CLI 需要时接回终端）────────
 #[cfg(windows)]
 mod win_console {
     use std::os::windows::io::AsRawHandle;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn FreeConsole() -> i32;
+        fn AttachConsole(process_id: u32) -> i32;
+        fn GetStdHandle(id: u32) -> isize;
         fn SetStdHandle(id: u32, handle: isize) -> i32;
     }
 
     const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // -11i32 as u32
     const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // -12i32 as u32
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
 
-    /// 释放系统分配给本进程的控制台窗口，并把 stdout/stderr 指向 `NUL`。
-    ///
-    /// 不用 `#![windows_subsystem = "windows"]`：那会让 `--help` 等 CLI 动作
-    /// 的 stdout 从控制台与管道中消失，破坏既有 dry-run 链路。本函数只在
-    /// `CliAction::Gui` 分支调用，CLI 行为逐字不变。
-    ///
-    /// 必须重定向到 NUL：FreeConsole 后 std handles 失效，而 Rust 的
-    /// `println!` / `eprintln!` 在写失败时会 panic（GUI 侧有若干日志输出），
-    /// 只调 FreeConsole 会让主窗口崩溃。
-    pub fn detach() {
-        unsafe {
-            let nul = std::fs::OpenOptions::new().write(true).open("NUL").ok();
-            if let Some(f) = &nul {
-                let h = f.as_raw_handle() as isize;
-                SetStdHandle(STD_OUTPUT_HANDLE, h);
-                SetStdHandle(STD_ERROR_HANDLE, h);
+    /// NULL 与 INVALID_HANDLE_VALUE 都表示这个标准流没有可写目标。
+    pub(crate) fn handle_is_usable(handle: isize) -> bool {
+        handle != 0 && handle != -1
+    }
+
+    fn bind(id: u32, device: &str) {
+        if let Ok(file) = std::fs::OpenOptions::new().write(true).open(device) {
+            let handle = file.as_raw_handle() as isize;
+            unsafe {
+                SetStdHandle(id, handle);
             }
-            let _ = FreeConsole();
-            // NUL 句柄需在进程生命周期内保持有效，故刻意不 close。
-            std::mem::forget(nul);
+            // SetStdHandle 不接管句柄所有权；必须保持到进程退出，不能在这里 close。
+            std::mem::forget(file);
+        }
+    }
+
+    /// 在第一次 stdout/stderr 输出之前整理标准流。
+    ///
+    /// GUI 进程被资源管理器/开机启动拉起时没有控制台。把 stdout/stderr 指向
+    /// `NUL`，使既有 `println!`/`eprintln!` 日志不因空句柄写失败而 panic。
+    ///
+    /// CLI 若继承到管道/文件（`--help` 被脚本捕获），原样保留；只有缺失的
+    /// 标准流才尝试附加到父终端并打开 `CONOUT$`。附加失败时退回 `NUL`，
+    /// 不让命令因控制台不可用而崩溃。
+    pub fn prepare(gui: bool) {
+        unsafe {
+            if gui {
+                // 旧实现 FreeConsole 后再接 NUL；现在系统一开始就不创建控制台。
+                bind(STD_OUTPUT_HANDLE, "NUL");
+                bind(STD_ERROR_HANDLE, "NUL");
+                return;
+            }
+            let stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+            let stderr = GetStdHandle(STD_ERROR_HANDLE);
+            let stdout_ok = handle_is_usable(stdout);
+            let stderr_ok = handle_is_usable(stderr);
+            if stdout_ok && stderr_ok {
+                return;
+            }
+            let attached = AttachConsole(ATTACH_PARENT_PROCESS) != 0;
+            let device = if attached { "CONOUT$" } else { "NUL" };
+            if !stdout_ok {
+                bind(STD_OUTPUT_HANDLE, device);
+            }
+            if !stderr_ok {
+                bind(STD_ERROR_HANDLE, device);
+            }
         }
     }
 }
 
-/// 纯函数：只有 GUI 动作需要释放控制台；所有 CLI 动作保留 stdout/stderr。
-/// 抽成函数让「CLI 零回退」成为可离线断言的事实。
-fn should_detach_console(action: CliAction) -> bool {
+/// 纯函数：桌面动作静默使用 NUL；所有 CLI 动作保留或接回 stdout/stderr。
+fn is_desktop_action(action: CliAction) -> bool {
     matches!(action, CliAction::Gui | CliAction::SettingsUi)
 }
 
@@ -413,19 +480,9 @@ fn should_detach_console(action: CliAction) -> bool {
 /// Guard 生命周期覆盖整次 GUI 运行；CLI 分支完全不进入这段代码。
 #[cfg(windows)]
 mod single_instance {
-    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateMutexW(
-            attributes: *mut c_void,
-            initial_owner: i32,
-            name: *const u16,
-        ) -> *mut c_void;
-        fn GetLastError() -> u32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-    }
+    use crate::win32::{CloseHandle, CreateMutexW, GetLastError};
 
     const ERROR_ALREADY_EXISTS: u32 = 183;
     const MUTEX_NAME: &str = r"Local\stock-app-single-instance-v1";
@@ -437,14 +494,14 @@ mod single_instance {
             .collect()
     }
 
-    pub struct Guard(*mut c_void);
+    pub struct Guard(isize);
 
     impl Guard {
         pub fn acquire() -> Option<Self> {
             let name = wide_name();
             unsafe {
-                let handle = CreateMutexW(std::ptr::null_mut(), 1, name.as_ptr());
-                if handle.is_null() {
+                let handle = CreateMutexW(std::ptr::null(), 1, name.as_ptr());
+                if handle == 0 {
                     return None;
                 }
                 if GetLastError() == ERROR_ALREADY_EXISTS {
@@ -469,26 +526,15 @@ mod single_instance {
 /// 设置窗单实例：与 GUI 主实例的互斥分开命名，允许设置窗独立存在但禁止重复开。
 #[cfg(windows)]
 mod settings_instance {
-    use std::ffi::c_void;
     use std::os::windows::ffi::OsStrExt;
 
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn CreateMutexW(
-            attrs: *const c_void,
-            initial_owner: i32,
-            name: *const u16,
-        ) -> *mut c_void;
-        fn WaitForSingleObject(handle: *mut c_void, milliseconds: u32) -> u32;
-        fn ReleaseMutex(handle: *mut c_void) -> i32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-    }
+    use crate::win32::{CloseHandle, CreateMutexW, ReleaseMutex, WaitForSingleObject};
 
     const MUTEX_NAME: &str = r"Local\stock-app-settings-ui-v1";
     const WAIT_OBJECT_0: u32 = 0;
 
     pub struct Guard {
-        handle: *mut c_void,
+        handle: isize,
         acquired: bool,
     }
 
@@ -499,9 +545,12 @@ mod settings_instance {
                 .chain(std::iter::once(0))
                 .collect();
             unsafe {
-                let handle = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
-                if handle.is_null() {
-                    return Self { handle: std::ptr::null_mut(), acquired: true };
+                let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                if handle == 0 {
+                    return Self {
+                        handle: 0,
+                        acquired: true,
+                    };
                 }
                 let acquired = WaitForSingleObject(handle, 0) == WAIT_OBJECT_0;
                 Self { handle, acquired }
@@ -519,7 +568,7 @@ mod settings_instance {
                 if self.acquired {
                     let _ = ReleaseMutex(self.handle);
                 }
-                if !self.handle.is_null() {
+                if self.handle != 0 {
                     let _ = CloseHandle(self.handle);
                 }
             }
@@ -531,8 +580,12 @@ mod settings_instance {
 mod settings_instance {
     pub struct Guard;
     impl Guard {
-        pub fn acquire() -> Self { Self }
-        pub fn acquired(&self) -> bool { true }
+        pub fn acquire() -> Self {
+            Self
+        }
+        pub fn acquired(&self) -> bool {
+            true
+        }
     }
 }
 
@@ -545,12 +598,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         build_version::BUILD_STAMP
     ));
 
-    // 实机修复：GUI 模式立即释放系统分配的控制台窗口，避免「命令行界面
-    // 一直在后台」。CLI 动作（--help / --once / --stats / 导出）保留控制台，零回退。
+    // GUI 子系统不再由系统分配控制台；这里仅整理 stdout/stderr：
+    // 桌面动作接 NUL，CLI 保留已重定向的管道或按需接回父终端。
     #[cfg(windows)]
-    if should_detach_console(cli.action) {
-        win_console::detach();
-    }
+    win_console::prepare(is_desktop_action(cli.action));
 
     // 绿色版：启动时先把旧版 %LOCALAPPDATA%\stock-app 的数据文件迁移到 exe 旁 data\，
     // 再做任何读取（holidays.json / config.json / watchlist.json / *.db 都走 data_dir()）。
@@ -567,10 +618,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match cli.action {
         CliAction::Help => {
             print!("{HELP_TEXT}");
-            println!(
-                "版本: {}（本地构建，未发布）",
-                build_version::BUILD_VERSION
-            );
+            println!("版本: {}（本地构建，未发布）", build_version::BUILD_VERSION);
             Ok(())
         }
         CliAction::Once | CliAction::Stats => {
@@ -587,89 +635,68 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         CliAction::PushDryRun => run_push_dry_run(&cli),
         CliAction::TriggerExport => run_trigger_export(&cli),
-        // 方案B M1：独立 Slint 设置窗进程，阻塞到窗口关闭；不进单实例 Guard。
+        CliAction::AiTest => run_ai_test(&cli),
+        // 独立 GPUI 设置窗进程，阻塞到窗口关闭；不进主窗单实例 Guard。
         CliAction::SettingsUi => {
             // 设置窗防重复：命名互斥已被占用时只激活原窗口，不再开第二个。
-            let guard = settings_instance::Guard::acquire();
-            if !guard.acquired() {
-                let _ = taskbar::activate_existing_settings_window();
-                return Ok(());
-            }
-            // 设置子进程同样释放了控制台，panic 必须落盘，否则 Silent exit 无从排查。
-            install_panic_logger();
-            settings_slint::run()
-        }
-        CliAction::Gui => {
-            // GUI 控制台已释放，panic 信息会写进 NUL 无人可见；
-            // 这里把 panic 落盘到 exe 同目录 crash.log，供实机排查（点设置即退这类）。
-            install_panic_logger();
-            // 单实例锁：仅 GUI 模式；CLI（--help / --once / --stats / 导出）不受影响。
             #[cfg(windows)]
-            let _single_instance = match single_instance::Guard::acquire() {
-                Some(guard) => guard,
-                None => {
-                    eprintln!("已有实例正在运行，本次启动退出");
+            {
+                let guard = settings_instance::Guard::acquire();
+                if !guard.acquired() {
+                    let _ = taskbar::activate_existing_settings_window();
                     return Ok(());
                 }
-            };
-
-            // 空自选股是合法状态（GUI 不退出）：可以在设置页里再添加。
-            let codes = resolve_codes(&cli);
-            let app_cfg = config::load();
-
-            #[cfg(windows)]
-            spawn_hide_taskbar_button();
-            // StockApp 实例先绑定到 Arc：主窗渲染线程与行情条渲染线程共享
-            // （通道消费权归主窗 tick()，行情条只读快照，见 BarSnapshot）。
-            let app = Arc::new(Mutex::new(StockApp::new(codes, app_cfg)));
-            // 方案B M3：任务栏行情条（STOCK_APP_TASKBAR=0 关闭）。
-            // 必须与主窗共用同一个 Slint 事件循环：第二个 ui.run() 会报
-            // `EventLoop can't be recreated`，窗口根本不会创建。
-            #[cfg(windows)]
-            let taskbar_handle = if taskbar::enabled() {
-                match taskbar_slint::setup(Arc::clone(&app)) {
-                    Ok(h) => Some(h),
-                    Err(e) => {
-                        trace_log(&format!("taskbar_slint setup failed: {e}"));
-                        // 托盘行情轮播降级：任务栏行情条起不来时，用托盘 tip 兜底显示行情，
-                        // 对齐 Python 真源 system_tray.TrayQuotePanel 的降级语义。
-                        taskbar::enable_tray_quote_fallback();
-                        let feed_app = Arc::clone(&app);
-                        std::thread::spawn(move || loop {
-                            let text = match feed_app.lock() {
-                                Ok(g) => {
-                                    let snap = g.bar_snapshot();
-                                    let per = crate::taskbar_data::per_page().max(1);
-                                    snap.rows
-                                        .iter()
-                                        .take(per)
-                                        .map(crate::taskbar_data::BarRow::from)
-                                        .map(|r| format!("{} {} {}", r.name.trim(), r.price, r.change))
-                                        .collect::<Vec<_>>()
-                                        .join("  ")
-                                }
-                                Err(_) => String::new(),
-                            };
-                            taskbar::set_tray_quote_text(text);
-                            std::thread::sleep(std::time::Duration::from_secs(2));
-                        });
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            // 方案B M2：主行情窗由 Slint 渲染（main_window_slint::run），
-            // 业务逻辑（热重载/轮播/托盘联动/尺寸同步）仍在 StockApp::tick()。
-            let result = main_window_slint::run(Arc::clone(&app));
-            #[cfg(windows)]
-            drop(taskbar_handle);
-            match &result {
-                Ok(()) => trace_log("main_window_slint exited: ok=true"),
-                Err(e) => trace_log(&format!("main_window_slint exited with error: {e}")),
+                // 设置窗也是 GUI 子系统、stdout/stderr 指向 NUL；panic 必须落盘，否则静默退出无从排查。
+                install_panic_logger();
+                settings_gpui::run()
             }
-            result?;
-            Ok(())
+            #[cfg(not(windows))]
+            {
+                Err("stock-app 桌面窗口目前仅支持 Windows；CLI 动作不受影响".into())
+            }
+        }
+        CliAction::Gui => {
+            #[cfg(windows)]
+            {
+                // GUI 的 stdout/stderr 指向 NUL，panic 信息无人可见；
+                // 这里把 panic 落盘到 exe 同目录 crash.log，供实机排查（点设置即退这类）。
+                install_panic_logger();
+                // 单实例锁：仅 GUI 模式；CLI（--help / --once / --stats / 导出）不受影响。
+                let _single_instance = match single_instance::Guard::acquire() {
+                    Some(guard) => guard,
+                    None => {
+                        eprintln!("已有实例正在运行，本次启动退出");
+                        return Ok(());
+                    }
+                };
+
+                // 空自选股是合法状态（GUI 不退出）：可以在设置页里再添加。
+                let codes = resolve_codes(&cli);
+                let app_cfg = config::load();
+                spawn_hide_taskbar_button();
+                // StockApp 实例先绑定到 Arc：主窗渲染线程与行情条渲染线程共享
+                // （快照消费权归主窗 tick()，行情条只读快照，见 BarSnapshot）。
+                let mut app = StockApp::new(codes, app_cfg, cli.codes.is_some());
+                // 开机启动（注册表 Run 带 --autostart）：主窗先隐藏到托盘，不弹到桌面前台。
+                if cli.autostart {
+                    app.start_hidden();
+                }
+                let app = Arc::new(Mutex::new(app));
+                // GPUI 主窗与任务栏行情条共用同一个应用循环（行情条由
+                // gpui_main::run 内部的 gpui_taskbar::open 创建；失败时托盘提示轮播兜底）。
+                // 业务逻辑仍在 StockApp::tick()；行情条只读 bar_snapshot。
+                let result = gpui_main::run(Arc::clone(&app));
+                match &result {
+                    Ok(()) => trace_log("gpui main exited: ok=true"),
+                    Err(e) => trace_log(&format!("gpui main exited with error: {e}")),
+                }
+                result?;
+                Ok(())
+            }
+            #[cfg(not(windows))]
+            {
+                Err("stock-app 桌面窗口目前仅支持 Windows；CLI 动作不受影响".into())
+            }
         }
     }
 }
@@ -739,6 +766,80 @@ fn run_once(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// 暗盘 3/5 日统计（CLI）：消费 `stock_core::compute_dark_trade_stats`。
+/// `--ai-test [代码]`：用一条合成的「封单骤减」事件跑通 AI 解读链路并打印结果。
+/// 只打印，不弹窗、不写入任何提醒状态；现价/涨跌幅取得到就带上（取不到照常跑）。
+fn run_ai_test(cli: &CliArgs) -> Result<(), Box<dyn std::error::Error>> {
+    let code = cli
+        .ai_test_code
+        .clone()
+        .or_else(|| cli.codes.as_ref().and_then(|c| c.first().cloned()))
+        .or_else(|| app::load_watchlist().into_iter().next())
+        .ok_or("缺少股票代码：请用 --ai-test 600519 指定")?;
+    let app_cfg = config::load();
+    let ai_cfg = ai::ai_config_from(&app_cfg);
+
+    // 现价 / 涨跌幅：取得到就带上，取不到不影响链路测试。
+    let (name_text, price, change_pct, change_text) = {
+        let rt = runtime()?;
+        let (dark, _) = rt.block_on(model::fetch_dark_index());
+        let snapshot = rt.block_on(model::fetch(std::slice::from_ref(&code), &dark));
+        match snapshot.rows.iter().find(|r| r.code == code) {
+            Some(row) => (
+                row.name_text.trim().to_string(),
+                Some(row.now).filter(|v| v.is_finite() && *v > 0.0),
+                ai::parse_change_pct(&row.change_text),
+                row.change_text.trim().to_string(),
+            ),
+            None => (String::new(), None, None, "--".to_string()),
+        }
+    };
+
+    // 合成事件：封单从 100 万股缩到 40 万股（缩水比 0.6），净撤离额 ≈ 缩水量 × 现价。
+    let seal_peak = 1_000_000.0_f64;
+    let seal_now = 400_000.0_f64;
+    let unit_price = price.unwrap_or(10.0);
+    let event = stock_core::SealAlertEvent {
+        code: code.clone(),
+        name: name_text.clone(),
+        kind: stock_core::SealAlertKind::SealDecay,
+        side: stock_core::SealKind::Up,
+        ts: stock_core::now_naive(),
+        seal_peak,
+        seal_now,
+        decay_ratio: (seal_peak - seal_now) / seal_peak,
+        net_outflow_amt: (seal_peak - seal_now) * unit_price,
+        open_times: 0,
+    };
+
+    println!("AI 解读测试（合成「封单骤减」事件，仅验证链路，不弹窗）");
+    println!(
+        "股票: {code} {name_text}  现价: {}  涨跌幅: {change_text}",
+        price
+            .map(|v| format!("{v:.2}"))
+            .unwrap_or_else(|| "--".to_string())
+    );
+    println!("端点: {}  模型: {}", ai_cfg.endpoint, ai_cfg.model);
+    println!("等待模型输出（超时 {} 秒）...", ai_cfg.timeout_secs);
+    let started = std::time::Instant::now();
+    match ai::interpret_event(&app_cfg, &event, price, change_pct) {
+        Ok(result) => {
+            println!("耗时 {:.1} 秒", started.elapsed().as_secs_f64());
+            println!("—— 通知标题 ——");
+            println!("{}", stock_core::ai_toast_title(&event.code, &event.name));
+            println!("—— 通知正文 ——");
+            println!("{}", stock_core::format_ai_body(&result));
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!(
+                "AI 解读失败（耗时 {:.1} 秒）：{e}",
+                started.elapsed().as_secs_f64()
+            );
+            Err(format!("AI 解读失败：{e}").into())
+        }
+    }
+}
+
 /// 阶段 3 / S3-09：空 `names` 换成 `model::load_name_map(...)`。
 fn run_stats(codes: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let rt = runtime()?;
@@ -914,8 +1015,8 @@ mod tests {
 
     #[test]
     fn gui_initial_size_caps_height() {
-        // 方案B M2：初始尺寸改由 main_window_slint::run 设置，
-        // 这里验证其依赖的封顶语义（列表很长时高度封顶 720）。
+        // GPUI 主窗按同样的封顶语义设置初始尺寸（列表很长时高度封顶 720）；
+        // 这里保留对纯函数的回归测试。
         let (_w, h) = model::window_size_capped(100, false, 720.0);
         assert!(h <= 720.0, "列表很长时高度必须封顶");
         let (_w2, h2) = model::window_size_capped(2, false, 720.0);
@@ -937,20 +1038,24 @@ mod tests {
     }
 
     #[test]
-    fn console_detach_only_for_gui_action() {
-        // 第九轮实机修复：GUI 无控制台，但所有 CLI 动作必须保留 stdout。
-        assert!(should_detach_console(CliAction::Gui));
-        // 方案B M1：Slint 设置窗同样是 GUI 动作（无控制台）。
-        assert!(should_detach_console(CliAction::SettingsUi));
+    fn hidden_console_only_for_desktop_actions() {
+        // GUI 子系统：所有 CLI 动作必须保留或接回 stdout/stderr。
+        assert!(is_desktop_action(CliAction::Gui));
+        // GPUI 设置窗同样是桌面动作（静默输出）。
+        assert!(is_desktop_action(CliAction::SettingsUi));
         for a in [
             CliAction::Once,
             CliAction::Stats,
             CliAction::PushDryRun,
             CliAction::TriggerExport,
             CliAction::Help,
+            CliAction::AiTest,
         ] {
-            assert!(!should_detach_console(a), "{a:?} 必须保留控制台输出");
+            assert!(!is_desktop_action(a), "{a:?} 必须保留控制台输出");
         }
+        assert!(!win_console::handle_is_usable(0));
+        assert!(!win_console::handle_is_usable(-1));
+        assert!(win_console::handle_is_usable(1));
     }
 
     #[test]
@@ -993,8 +1098,38 @@ mod tests {
         let cli = parse_cli(&[a("--settings-ui")]);
         assert_eq!(cli.action, CliAction::SettingsUi);
         assert!(HELP_TEXT.contains("--settings-ui"));
+        assert!(HELP_TEXT.contains("--autostart"));
         // 既有动作映射零回退
         assert_eq!(parse_cli(&[a("--once")]).action, CliAction::Once);
+    }
+
+    #[test]
+    fn parse_cli_ai_test_takes_optional_code() {
+        let cli = parse_cli(&[a("--ai-test")]);
+        assert_eq!(cli.action, CliAction::AiTest);
+        assert_eq!(cli.ai_test_code, None);
+        let cli = parse_cli(&[a("--ai-test"), a("600519")]);
+        assert_eq!(cli.action, CliAction::AiTest);
+        assert_eq!(cli.ai_test_code.as_deref(), Some("sh600519"));
+        // 带代码后其它选项照常解析；--ai-test 缺省代码时不吞掉后续选项。
+        let cli = parse_cli(&[a("--ai-test"), a("600519"), a("--days"), a("3")]);
+        assert_eq!(cli.days, 3);
+        let cli = parse_cli(&[a("--ai-test"), a("--days"), a("3")]);
+        assert_eq!(cli.ai_test_code, None);
+        assert_eq!(cli.days, 3);
+        assert!(HELP_TEXT.contains("--ai-test"));
+    }
+
+    #[test]
+    fn parse_cli_autostart_is_a_flag_not_an_action() {
+        let cli = parse_cli(&[a("--autostart")]);
+        assert_eq!(cli.action, CliAction::Gui);
+        assert!(cli.autostart);
+        // 默认不开机隐藏；与其他动作同现时不改变动作。
+        assert!(!parse_cli(&[]).autostart);
+        let once = parse_cli(&[a("--autostart"), a("--once")]);
+        assert_eq!(once.action, CliAction::Once);
+        assert!(once.autostart);
     }
 
     #[test]
@@ -1048,5 +1183,4 @@ mod tests {
         let cli3 = parse_cli(&[a("--once"), a("--stats")]);
         assert_eq!(cli3.action, CliAction::Stats);
     }
-
 }

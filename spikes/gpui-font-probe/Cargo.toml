@@ -1,0 +1,17 @@
+[package]
+name = "gpui-font-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Independent GPUI Windows font-rendering probe for easyquotation-rs"
+
+# Standalone probe: deliberately not a member of the repository workspace.
+[workspace]
+exclude = [".dsh-tmp/gpui"]
+
+[dependencies]
+# Local official zed-industries/gpui clone, pinned at commit 0905f884a690af7dd70e260767bad81ec3d8c862.
+# The exclude above keeps this nested checkout out of the probe workspace so it inherits its own manifest.
+# Windows needs no optional gpui_platform features (Win32 + DirectWrite + D3D11).
+gpui = { path = ".dsh-tmp/gpui/crates/gpui", default-features = false }
+gpui_platform = { path = ".dsh-tmp/gpui/crates/gpui_platform", default-features = false }

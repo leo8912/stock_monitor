@@ -63,7 +63,9 @@ fn bump_build_version() -> String {
         mm = rem % 3600 / 60,
         ss = rem % 60,
     );
-    let version = format!("0.1.0+build{n}.{stamp}");
+    // 语义版本只认 Cargo.toml（4 个 crate 同号）；+buildN.时间 是每次编译追加的构建元数据。
+    let base = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string());
+    let version = format!("{base}+build{n}.{stamp}");
 
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default())
         .join("build_version.rs");

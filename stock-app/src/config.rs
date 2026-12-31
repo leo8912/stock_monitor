@@ -81,7 +81,9 @@ pub struct ConfigLock;
 
 #[cfg(not(windows))]
 impl ConfigLock {
-    pub fn acquire() -> Self { Self }
+    pub fn acquire() -> Self {
+        Self
+    }
 }
 
 /// 拼音源库文件名。分发时把它放到 exe 同目录的 `resources/` 下即可自包含；
@@ -168,6 +170,13 @@ pub struct AppConfig {
     pub seal_alert_min_seal_duration: u64,
     /// 采样间隔（秒），用于窗口缓冲容量
     pub seal_alert_sample_interval: u64,
+    // ── 阶段 6：封单提醒 AI 解读（v1；端点/模型仅 config.json 可改，不上 UI）──
+    /// AI 解读开关（提醒页 toggle；默认 true）
+    pub ai_interpret_enabled: bool,
+    /// OpenAI 兼容端点根（仅 http，如 `http://127.0.0.1:47831/v1`）
+    pub ai_endpoint: String,
+    /// 模型 id
+    pub ai_model: String,
 }
 
 impl Default for AppConfig {
@@ -212,6 +221,10 @@ impl Default for AppConfig {
             seal_alert_open_board: true,
             seal_alert_min_seal_duration: 180,
             seal_alert_sample_interval: 5,
+            // 阶段 6：AI 解读（默认本机端点；失败静默，不影响规则提醒）
+            ai_interpret_enabled: true,
+            ai_endpoint: stock_core::DEFAULT_AI_ENDPOINT.to_string(),
+            ai_model: stock_core::DEFAULT_AI_MODEL.to_string(),
         }
     }
 }
@@ -263,7 +276,7 @@ impl AppConfig {
         }
         // window_pos：非空但非法（长度 != 2 或分量越 i32）→ 清空为 []。
         // 这里是 window::parse_window_pos 的**真实生产调用点**（非假调用）。
-        // 2026-12-15 实机修复：Slint 隐藏窗口的 -21333 哨兵曾被落盘，重启后
+        // 2026-12-15 实机修复：旧版隐藏窗口的 -21333 哨兵曾被落盘，重启后
         // 主窗恢复到完全离屏坐标（用户看到「窗口不见了」）。除长度/溢出外，
         // 再拒绝哨兵与明显离屏值；合法副屏负坐标仍保留。
         match crate::window::parse_window_pos(&self.window_pos) {
@@ -296,6 +309,19 @@ impl AppConfig {
         self.seal_alert_cooldown = self.seal_alert_cooldown.clamp(0, 3600);
         self.seal_alert_min_seal_duration = self.seal_alert_min_seal_duration.clamp(0, 900);
         self.seal_alert_sample_interval = self.seal_alert_sample_interval.clamp(1, 60);
+        // ── 阶段 6：AI 解读端点/模型不允许留空（空白回退默认值）──
+        let endpoint = self.ai_endpoint.trim().to_string();
+        self.ai_endpoint = if endpoint.is_empty() {
+            stock_core::DEFAULT_AI_ENDPOINT.to_string()
+        } else {
+            endpoint
+        };
+        let model = self.ai_model.trim().to_string();
+        self.ai_model = if model.is_empty() {
+            stock_core::DEFAULT_AI_MODEL.to_string()
+        } else {
+            model
+        };
     }
 
     /// Q-D：`None`/空白 → `PathBuf::from("analysis_reports")`；否则 `PathBuf::from(trim)`。
@@ -873,10 +899,10 @@ mod tests {
     #[test]
     fn field_count_sanity() {
         // 当前配置字段：基础 4 + 阶段2剩余 11 + 方案B 2 + pinyin 1
-        // + 阶段3剩余 2 + 封单骤降提醒 9 = 29 字段。
+        // + 阶段3剩余 2 + 封单骤降提醒 9 + 阶段6 AI 解读 3 = 32 字段。
         let value: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&AppConfig::default()).unwrap()).unwrap();
-        assert_eq!(value.as_object().map(|m| m.len()), Some(29));
+        assert_eq!(value.as_object().map(|m| m.len()), Some(32));
         assert_eq!(value["main_per_page"], 3);
         assert_eq!(value["main_carousel_interval"], 5);
         assert_eq!(value["taskbar_show_seal"], true);
@@ -947,5 +973,4 @@ mod tests {
         assert_eq!(old.seal_alert_window, def.seal_alert_window);
         assert!((old.seal_alert_decay_ratio - def.seal_alert_decay_ratio).abs() < 1e-9);
     }
-
 }

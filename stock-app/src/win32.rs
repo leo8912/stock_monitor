@@ -3,7 +3,7 @@
 //! 全部为手写 `extern "system"` 声明，**零新依赖**（Cargo.toml/lock 有 SHA-256
 //! 基线断言，不能加 crate）。这里只放类型 / 常量 / extern / 宽字符工具，
 //! 不含任何业务逻辑；调用方仍是 `taskbar.rs`。
-// 方案B迁移过渡：部分 Win32 常量未随 Slint 迁移使用，dead_code 先放行。
+// 部分 Win32 常量供兼容路径保留，dead_code 先放行。
 #![allow(dead_code)]
 // ── Win32 FFI（手写声明，零新依赖） ────────────────────────
 
@@ -19,8 +19,15 @@ pub(crate) const SWP_SHOWWINDOW: u32 = 0x0040;
 pub(crate) const SWP_NOOWNERZORDER: u32 = 0x0200;
 pub(crate) const HWND_TOPMOST: Hwnd = -1;
 pub(crate) const HWND_NOTOPMOST: Hwnd = -2;
+pub(crate) const HWND_TOP: Hwnd = 0;
 pub(crate) const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 pub(crate) const DWMWCP_DONOTROUND: u32 = 1;
+pub(crate) const DWMWCP_ROUND: u32 = 2;
+/// Win11 系统背景材质：Acrylic（Transient）只用于设置窗这类临时窗口。
+pub(crate) const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+pub(crate) const DWMSBT_TRANSIENTWINDOW: u32 = 3;
+pub(crate) const DWMWA_CAPTION_COLOR: u32 = 35;
+pub(crate) const DWMWA_TEXT_COLOR: u32 = 36;
 
 // ── 【第十一轮】OS 层去边框 ────────────────────────────────
 // winit 0.30.13 `WindowFlags::to_window_styles()` 对**所有**窗口无条件设置
@@ -47,12 +54,6 @@ pub(crate) const DWMNCRP_DISABLED: u32 = 1;
 pub(crate) const DWMWA_BORDER_COLOR: u32 = 34;
 /// 让保留系统标题栏的视口跟随深色主题（Win10 1809+ / Win11）。
 pub(crate) const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-/// 玻璃方案 B：系统背景笔刷 / 背景材质（Win11 专属 DWM 属性）。
-/// USE_HOSTBACKDROPBRUSH=35 让系统材质可透到客户区；
-/// SYSTEMBACKDROP_TYPE=38 设为 DWMSBT_TRANSIENTWINDOW(3) 即亚克力（真模糊）。
-pub(crate) const DWMWA_USE_HOSTBACKDROPBRUSH: u32 = 35;
-pub(crate) const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-pub(crate) const DWMSBT_TRANSIENTWINDOW: u32 = 3;
 /// COLORREF 0x00BBGGRR，与第十八轮玻璃底 #10141C 一致。
 pub(crate) const DWM_BORDER_DARK: u32 = 0x001C_1410;
 // ── 托盘图标 / 全局热键（第二十四轮，零新依赖） ──────────────
@@ -105,7 +106,9 @@ pub(crate) const TPM_RIGHTBUTTON: u32 = 0x0002;
 /// 不再向窗口投递 WM_COMMAND；必须与 TPM_RIGHTBUTTON 组合使用。
 pub(crate) const TPM_RETURNCMD: u32 = 0x0100;
 pub(crate) const ROOT_TITLE: &str = "A股行情监控";
-pub(crate) const SETTINGS_TITLE: &str = "A 股行情监控设置";
+/// 必须与 settings_gpui.rs 的设置窗标题完全一致；否则跨进程查找
+/// 永远返回 0（旧值 "A 股行情监控设置" 会导致设置窗无法被激活 / 检测）。
+pub(crate) const SETTINGS_TITLE: &str = "设置 · A股行情监控";
 
 pub(crate) const FRAME_STYLE_BITS: u32 = WS_CAPTION
     | WS_SYSMENU
@@ -144,7 +147,7 @@ pub(crate) struct Point {
 
 /// RtlGetVersion 参数（不受兼容性清单影响，判 Win11 用）。
 #[repr(C)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case, clippy::upper_case_acronyms)]
 pub(crate) struct OSVERSIONINFOW {
     pub dwOSVersionInfoSize: u32,
     pub dwMajorVersion: u32,
@@ -229,7 +232,7 @@ pub(crate) type EventHook = isize;
 #[link(name = "user32")]
 unsafe extern "system" {
     pub(crate) fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
-    /// 行情条 WM_MOUSEWHEEL 子类化：Slint TouchArea 无滚轮回调。
+    /// 行情条 WM_MOUSEWHEEL 子类化：补齐滚轮翻页输入。
     pub(crate) fn CallWindowProcW(
         proc: isize,
         hwnd: Hwnd,
@@ -273,7 +276,7 @@ unsafe extern "system" {
     pub(crate) fn GetDpiForSystem() -> u32;
     /// 虚拟桌面矩形（跨全部显示器，物理像素）：SM_XVIRTUALSCREEN=76 /
     /// SM_YVIRTUALSCREEN=77 / SM_CXVIRTUALSCREEN=78 / SM_CYVIRTUALSCREEN=79。
-    /// 用于窗口位置恢复/保存时拒绝离屏坐标（含 Slint 隐藏窗口的 -21333 哨兵）。
+    /// 用于窗口位置恢复/保存时拒绝离屏坐标（含旧版隐藏窗口留下的 -21333 哨兵）。
     pub(crate) fn GetSystemMetrics(index: i32) -> i32;
     pub(crate) fn IsWindow(hwnd: Hwnd) -> i32;
     /// WS_VISIBLE 状态（启动恢复隐藏态时判断是否真的隐藏成功）。
@@ -334,6 +337,8 @@ unsafe extern "system" {
     /// 用于 WM_RBUTTONUP 弹菜单时的光标定位。
     pub(crate) fn GetCursorPos(point: *mut Point) -> i32;
     pub(crate) fn SetForegroundWindow(hwnd: Hwnd) -> i32;
+    /// 前台进程授权子进程（设置窗）取得前台焦点，避免 SetForegroundWindow 被拒。
+    pub(crate) fn AllowSetForegroundWindow(process_id: u32) -> i32;
     pub(crate) fn TrackPopupMenu(
         menu: isize,
         flags: u32,
@@ -352,6 +357,14 @@ unsafe extern "system" {
 unsafe extern "system" {
     /// 当前进程 ID，用于校验 FindWindowW 找到的 HWND 是否属于本进程。
     pub(crate) fn GetCurrentProcessId() -> u32;
+    /// 读取其它 stock-app 进程的完整可执行文件路径（设置窗识别自己的主窗）。
+    pub(crate) fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+    pub(crate) fn QueryFullProcessImageNameW(
+        process: isize,
+        flags: u32,
+        exe_name: *mut u16,
+        size: *mut u32,
+    ) -> i32;
     /// 配置读改写跨进程互斥（主进程与 --settings-ui 子进程共用）。
     pub(crate) fn CreateMutexW(
         attrs: *const std::ffi::c_void,
@@ -373,6 +386,61 @@ unsafe extern "system" {
 unsafe extern "system" {
     pub(crate) fn DwmSetWindowAttribute(hwnd: Hwnd, attr: u32, value: *const u32, size: u32)
         -> i32;
+}
+
+// 开机启动项：当前用户注册表，无需管理员权限，也不写入应用配置文件。
+pub(crate) const HKEY_CURRENT_USER: isize = -2_147_483_647; // 0xFFFFFFFF80000001
+pub(crate) const KEY_QUERY_VALUE: u32 = 0x0001;
+pub(crate) const KEY_SET_VALUE: u32 = 0x0002;
+pub(crate) const REG_SZ: u32 = 1;
+pub(crate) const REG_EXPAND_SZ: u32 = 2;
+pub(crate) const ERROR_SUCCESS: i32 = 0;
+pub(crate) const ERROR_FILE_NOT_FOUND: i32 = 2;
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    pub(crate) fn RegOpenKeyExW(
+        key: isize,
+        sub_key: *const u16,
+        options: u32,
+        sam_desired: u32,
+        result: *mut isize,
+    ) -> i32;
+    pub(crate) fn RegQueryValueExW(
+        key: isize,
+        value_name: *const u16,
+        reserved: *mut u32,
+        value_type: *mut u32,
+        data: *mut u8,
+        data_size: *mut u32,
+    ) -> i32;
+    pub(crate) fn RegSetValueExW(
+        key: isize,
+        value_name: *const u16,
+        reserved: u32,
+        value_type: u32,
+        data: *const u8,
+        data_size: u32,
+    ) -> i32;
+    pub(crate) fn RegDeleteValueW(key: isize, value_name: *const u16) -> i32;
+    pub(crate) fn RegCloseKey(key: isize) -> i32;
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    /// 托盘菜单锚点：按光标所在显示器换算 GPUI 逻辑坐标（多屏 / 高 DPI）。
+    pub(crate) fn MonitorFromPoint(point: Point, flags: u32) -> isize;
+    pub(crate) fn GetMonitorInfoW(monitor: isize, info: *mut MonitorInfo) -> i32;
+}
+
+pub(crate) const MONITOR_DEFAULTTONEAREST: u32 = 2;
+
+#[repr(C)]
+pub(crate) struct MonitorInfo {
+    pub cb_size: u32,
+    pub rc_monitor: RectL,
+    pub rc_work: RectL,
+    pub dw_flags: u32,
 }
 
 #[link(name = "shell32")]

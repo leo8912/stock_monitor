@@ -91,8 +91,6 @@ pub struct Snapshot {
     pub breadth: Breadth,
     pub elapsed_ms: u64,
     pub errors: Vec<String>,
-    /// 采集线程内判定出的封单骤减预警事件，交由 UI 线程弹窗
-    pub seal_alerts: Vec<stock_core::SealAlertEvent>,
 }
 
 /// 规范化用户输入（`600519` / `sh600519` / `sz000559` / `hk00700`）
@@ -155,7 +153,10 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
         }
         let refs: Vec<&str> = a_codes.iter().map(String::as_str).collect();
         let client = Tencent::new().map_err(|e| format!("A股/指数客户端: {e}"))?;
-        client.real(&refs, true).await.map_err(|e| format!("A股/指数: {e}"))
+        client
+            .real(&refs, true)
+            .await
+            .map_err(|e| format!("A股/指数: {e}"))
     };
     let hk_fetch = async {
         if hk_codes.is_empty() {
@@ -167,7 +168,10 @@ pub async fn fetch(codes: &[String], dark: &DarkIndex) -> Snapshot {
             .collect();
         let refs: Vec<&str> = bare.iter().map(String::as_str).collect();
         let client = HkStockClient::new().map_err(|e| format!("港股客户端: {e}"))?;
-        client.real(&refs, false).await.map_err(|e| format!("港股: {e}"))
+        client
+            .real(&refs, false)
+            .await
+            .map_err(|e| format!("港股: {e}"))
     };
     let (a_res, hk_res) = tokio::join!(a_fetch, hk_fetch);
     let mut a_quotes: HashMap<String, easyquotation::TencentQuote> = HashMap::new();
@@ -474,10 +478,31 @@ pub async fn fetch_daily_bars(codes: &[String], count: usize) -> HashMap<String,
     let Ok(client) = KlineClient::new() else {
         return HashMap::new();
     };
-    let refs: Vec<&str> = codes.iter().map(String::as_str).collect();
+    // 每只股票独立请求：数据层 a_share 遇一只失败会让整批为空，
+    // 扫描/图表不应因某只停牌、退市或接口临时异常而丢失全部结果。
+    let mut map = HashMap::new();
+    for code in codes {
+        if let Ok(part) = client
+            .a_share(&[code.as_str()], Period::Day, Adjust::Qfq, count)
+            .await
+        {
+            map.extend(part);
+        }
+    }
+    map
+}
+
+/// 指数日线基准：指数没有除权复权问题，腾讯指数接口返回未带复权前缀的 `day`。
+/// 单独走不复权通道，避免把它与个股的前复权请求混为一条取数语义。
+pub async fn fetch_index_daily_bars(count: usize) -> Vec<KlineBar> {
+    let Ok(client) = KlineClient::new() else {
+        return Vec::new();
+    };
     client
-        .a_share(&refs, Period::Day, Adjust::Qfq, count)
+        .a_share(&["sh000001"], Period::Day, Adjust::None, count)
         .await
+        .ok()
+        .and_then(|mut map| map.remove("000001"))
         .unwrap_or_default()
 }
 
@@ -489,7 +514,7 @@ pub fn is_index_code(code: &str) -> bool {
     code.starts_with("sh000") || code.starts_with("sz399")
 }
 
-fn pure_of(code: &str) -> String {
+pub(crate) fn pure_of(code: &str) -> String {
     // 与 normalize_code 支持的前缀保持一致：sh/sz/hk/bj/zz 全部剥离。
     // 旧实现漏掉 bj/zz，导致北交所 / 中证代码的暗盘索引永远查不到（显示 --）。
     let lower = code.trim().to_ascii_lowercase();
@@ -549,7 +574,8 @@ pub fn dark_color(entry: Option<(f64, i32)>) -> &'static str {
     }
 }
 
-/// 列宽（含封单列时多一列）
+/// 列宽（含封单列时多一列）。GPUI 窗口改用 columns_for_font，本函数保留为测试基准。
+#[cfg(test)]
 pub fn columns(has_seal: bool) -> Vec<f32> {
     columns_for_font(has_seal, FONT_SIZE as u8)
 }
@@ -570,7 +596,8 @@ pub fn columns_for_font(has_seal: bool, font_size: u8) -> Vec<f32> {
     cols
 }
 
-/// 窗口尺寸（对应 `adjust_window_height`）
+/// 窗口尺寸（对应 `adjust_window_height`）。GPUI 窗口改用 main_window_size，本函数保留为测试基准。
+#[cfg(test)]
 pub fn window_size(rows: usize, has_seal: bool) -> (f32, f32) {
     let w: f32 = columns(has_seal).iter().sum::<f32>() + WIDTH_PADDING;
     let h = rows as f32 * ROW_HEIGHT + STATUS_BAR_HEIGHT + HEIGHT_PADDING;
@@ -580,6 +607,7 @@ pub fn window_size(rows: usize, has_seal: bool) -> (f32, f32) {
 /// 主窗高度上限：由调用方注入工作区可用高度（建议 80% 屏幕高），
 /// 超出时窗口不再继续长高，超出行由 UI 的 ScrollArea 承载。
 /// `max_height <= 0` 表示未知屏幕，此时退化为不限制。
+#[cfg(test)]
 pub fn window_size_capped(rows: usize, has_seal: bool, max_height: f32) -> (f32, f32) {
     let (w, h) = window_size(rows, has_seal);
     if max_height <= 0.0 {

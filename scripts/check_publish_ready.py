@@ -16,9 +16,11 @@
 降级成 ``[WARN]`` 后继续返回 0。
 
 path 依赖未声明 version 属于「发布前待用户补齐」的阻塞点。**仅精确豁免
-主理人已裁决的 4 处**（见 DOCUMENTED_BLOCKERS），以 [BLOCKED-BY-USER]
-如实列出，不计入 FAILURES；任何**新增**无 version 的 path 依赖一律 FAIL /
-exit 1。扫描用 tomllib 覆盖 [dependencies] / [dependencies.foo] /
+DOCUMENTED_BLOCKERS 列出的 6 处**（4 处 crate 间 path 依赖 + 2 处仅本地打包用的
+GPUI 源码 fork），以 [BLOCKED-BY-USER] 如实列出，不计入 FAILURES；任何**新增**
+无 version 的 path 依赖一律 FAIL / exit 1。豁免按 **(文件, 依赖名)** 匹配，
+行号只用于展示、不参与判定，Cargo.toml 增删注释不会让门禁误报。
+扫描用 tomllib 覆盖 [dependencies] / [dependencies.foo] /
 [target.*.dependencies]（含 dev/build 变体）全部形式。
 """
 
@@ -72,21 +74,36 @@ CHANGELOG_REL: str = "CHANGELOG.md"
 VERSIONING_REL: str = "docs/VERSIONING.md"
 CANONICAL_PYTHON: str = "py -3.11 (Python 3.11+)"
 
-# 阶段 5 PRD §2.5 / Q11 / R12 引用的阻塞点位置。仅用于输出对照与文档同步提示，
-# 实际清单始终由 scan_path_dependencies() 逐行扫描得出，不做硬编码断言。
-DOCUMENTED_BLOCKERS: tuple[tuple[str, int, str], ...] = (
-    ("stock-core/Cargo.toml", 10, "easyquotation"),
-    ("stock-app/Cargo.toml", 13, "easyquotation"),
-    ("stock-app/Cargo.toml", 14, "stock-core"),
-    ("pyeasyquotation/Cargo.toml", 13, "easyquotation"),
+# 已登记的阻塞点，按 (相对仓库根的 Cargo.toml, 依赖名) 精确匹配；实际行号由
+# scan_path_dependencies() 每次扫描得出，只用于输出，不参与豁免判定。
+DOCUMENTED_BLOCKERS: tuple[tuple[str, str], ...] = (
+    ("stock-core/Cargo.toml", "easyquotation"),
+    ("stock-app/Cargo.toml", "easyquotation"),
+    ("stock-app/Cargo.toml", "stock-core"),
+    ("stock-app/Cargo.toml", "gpui"),
+    ("stock-app/Cargo.toml", "gpui_platform"),
+    ("pyeasyquotation/Cargo.toml", "easyquotation"),
 )
 
-# 精确豁免集合：只有这 4 处允许 [BLOCKED-BY-USER]；多一处即 FAIL。
-EXEMPT_BLOCKERS: frozenset[tuple[str, int, str]] = frozenset(DOCUMENTED_BLOCKERS)
+# 仅本地打包使用、不发布到 crates.io 的 GPUI 源码 fork（third_party/gpui）。
+LOCAL_FORK_BLOCKERS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("stock-app/Cargo.toml", "gpui"),
+        ("stock-app/Cargo.toml", "gpui_platform"),
+    }
+)
+
+# 精确豁免集合：只有登记过的 (文件, 依赖名) 允许 [BLOCKED-BY-USER]；多一处即 FAIL。
+EXEMPT_BLOCKERS: frozenset[tuple[str, str]] = frozenset(DOCUMENTED_BLOCKERS)
 
 BLOCKER_NOTE: str = (
     "cargo package / cargo publish 要求 path 依赖同时声明 version；"
     "这是发布其余 crate 的前置条件，本轮按主理人裁决不修。"
+)
+
+LOCAL_FORK_NOTE: str = (
+    "GPUI 是 third_party/gpui 本地源码 fork，仅用于本地 Windows 打包，不计划发布到 crates.io；"
+    "若将来发布需改为带 version 的依赖或移除。"
 )
 
 # 与 check_contract.py 保持同样的 FAILURES 语义：全局累积，末尾致命。
@@ -356,15 +373,19 @@ def scan_path_dependencies() -> list[dict[str, object]]:
 
 
 def check_path_dependencies(found: list[dict[str, object]]) -> None:
-    """仅精确豁免 4 处；任何新增无 version 的 path 依赖都写入 FAILURES。"""
+    """仅精确豁免已登记的 (文件, 依赖名)；任何新增无 version 的 path 依赖都写入 FAILURES。"""
     global BLOCKERS
     BLOCKERS = []
-    section("=== path 依赖门禁（仅 4 处已知豁免，新增即 FAIL）===")
+    section(
+        "=== path 依赖门禁（已登记 (文件, 依赖名) 豁免，新增即 FAIL）==="
+    )
     for item in found:
-        key = (str(item["file"]), int(item["line"]), str(item["dependency"]))
+        key = (str(item["file"]), str(item["dependency"]))
         if key in EXEMPT_BLOCKERS:
             entry: dict[str, object] = dict(item)
-            entry["reason"] = BLOCKER_NOTE
+            entry["reason"] = (
+                LOCAL_FORK_NOTE if key in LOCAL_FORK_BLOCKERS else BLOCKER_NOTE
+            )
             BLOCKERS.append(entry)
         else:
             check(
@@ -388,24 +409,26 @@ def check_easyquotation_packagable(found: list[dict[str, object]]) -> None:
 
 
 def report_blockers() -> None:
-    """只列出 check_path_dependencies 精确豁免的 4 处；新增阻塞已记 FAIL。"""
-    section("=== 发布阻塞点（[BLOCKED-BY-USER]，仅 4 处已知，不计 FAIL）===")
+    """只列出 check_path_dependencies 精确豁免的已登记项；新增阻塞已记 FAIL。"""
+    section("=== 发布阻塞点（[BLOCKED-BY-USER]，已登记项，不计 FAIL）===")
     for item in BLOCKERS:
         if not JSON_MODE:
             print(
                 f"  [BLOCKED-BY-USER] {item['file']}:{item['line']} "
                 f"{item['dependency']} = {{ path = \"{item['path']}\" }} 无 version"
             )
+            print(f"      {item['reason']}")
     if not JSON_MODE:
         print(f"  [BLOCKED-BY-USER] 共 {len(BLOCKERS)} 处。{BLOCKER_NOTE}")
         print(
-            "  [BLOCKED-BY-USER] 说明：上述阻塞点是发布 stock-core / stock-app / "
-            "pyeasyquotation 的前置条件；easyquotation 本身无 path 依赖，"
-            "因此 cargo package -p easyquotation --list 可独立 dry-run。"
+            "  [BLOCKED-BY-USER] 说明：其中 4 处是发布 stock-core / stock-app / "
+            "pyeasyquotation 的前置条件；gpui / gpui_platform 是本地 fork，仅本地打包；"
+            "easyquotation 本身无 path 依赖，因此 cargo package -p easyquotation --list "
+            "可独立 dry-run。"
         )
         print(
-            "  [BLOCKED-BY-USER] 阶段 5 PRD 引用位置："
-            + "、".join(f"{file}:{line}" for file, line, _ in DOCUMENTED_BLOCKERS)
+            "  [BLOCKED-BY-USER] 登记清单："
+            + "、".join(f"{file} → {dependency}" for file, dependency in DOCUMENTED_BLOCKERS)
         )
 
 
@@ -434,11 +457,17 @@ def build_json(exit_code: int) -> dict[str, object]:
         "blocked_by_user": BLOCKERS,
         "blocked_by_user_note": (
             BLOCKER_NOTE
-            + " 仅精确豁免 4 处；新增无 version 的 path 依赖计入 FAILURES 并 exit 1。"
+            + " 仅豁免 DOCUMENTED_BLOCKERS 登记的 (文件, 依赖名) 对；"
+            "行号仅展示；新增无 version 的 path 依赖计入 FAILURES 并 exit 1。"
         ),
         "documented_blocker_locations": [
-            {"file": file, "line": line, "dependency": dependency}
-            for file, line, dependency in DOCUMENTED_BLOCKERS
+            {
+                "file": item["file"],
+                "line": item["line"],
+                "dependency": item["dependency"],
+                "reason": item["reason"],
+            }
+            for item in BLOCKERS
         ],
         "exit_code": exit_code,
     }

@@ -433,6 +433,12 @@ fn cargo_lock_and_toml_unchanged() {
         "winresource",
         // 方案B M1（用户拍板）：Slint 设置窗独立进程所需的渲染栈依赖。
         "slint",
+        // 2026-12-18 起 Windows 主窗/行情条/设置窗迁移到本地 vendored GPUI
+        // （third_party/gpui，官方 main 0905f88）；gpui、gpui_platform 为路径依赖。
+        "gpui",
+        "gpui_platform",
+        // GPUI 文本输入组件按字素簇移动光标（gpui_input.rs，来自官方 input 示例）。
+        "unicode-segmentation",
     ];
     let crate_tomls = [
         "stock-core/Cargo.toml",

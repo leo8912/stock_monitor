@@ -159,7 +159,7 @@
   <p>
     数据来自 <code>ui/settings.spec.js</code>，主题来自 <code>ui/tokens.css</code> + <code>ui/glass.css</code>。
     零编译：改 spec → 刷新本页即可看到结果。右上可切换「单色仪表 / 苹果玻璃」，
-    导航底部「关于」查看状态灯与设计说明。实机对照用 <code>out/preview_ui.bat</code> 截图。
+    导航底部「关于」查看状态灯与设计说明。旧 <code>out/preview_ui.bat</code> 已归档；实机对照用 <code>scripts/capture_window.py</code> 截取当前 GPUI 窗口。
   </p>
 </div>
 
@@ -199,7 +199,7 @@
   <b>真源纪律</b>：页签 / 分组 / 字段 / 范围 / 文案全部来自 <code>settings.spec.js</code>，守卫 G1–G5 由 <code>sync_ui_spec.py</code> 强制。
   <b>涨红跌绿</b>：A 股约定，红 / 绿只用于行情数值。
   <b>零假控件</b>：未接线能力不给可点击控件，配置字段保留但不暴露。
-  <b>玻璃边界</b>：CSS 的 <code>backdrop-filter</code> 在 egui/glow 中无对应原语，落地方案见 <code>docs/GLASS_UI.md</code>。
+  <b>玻璃边界</b>：CSS 的 <code>backdrop-filter</code> 在 egui/glow 中无对应原语，落地方案见 <code>_archive/2026-12-16-historical-ui-docs/GLASS_UI.md</code>。
 </div>
 
 <script src="settings.spec.js"></script>

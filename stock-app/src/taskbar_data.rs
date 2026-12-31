@@ -1,24 +1,21 @@
 //! 行情条共享数据层（方案B M3：从 `taskbar.rs` 抽出的纯逻辑部分）。
 //!
-//! 背景：egui 二级视口渲染随 eframe 整体退役（docs/SLINT_MIGRATION_PLAN.md §4 M3），
-//! 行情条改由 Slint 渲染（`taskbar_slint.rs`）。本模块只保留与渲染栈无关的
-//! 「配置下发 / 行数据 / 列布局」纯逻辑，供 Slint 渲染线程与 Win32 协调线程
-//! （`taskbar.rs`）共用——两边读同一份数据，语义与旧 egui 版逐条对齐。
+//! 本模块只保留与渲染栈无关的「配置下发 / 行数据 / 列布局」纯逻辑，供 GPUI 行情条
+//! （`gpui_taskbar.rs`）与 Win32 协调线程（`taskbar.rs`）共用——两边读同一份数据。
 //!
 //! 设计取舍：
-//! - 颜色在数据层以 **hex 字符串** 保存（#RRGGBB），由 Slint 侧统一转 `slint::Color`。
-//!   数据层因此不依赖 slint / egui，可离线单测。
-//! - 列宽从「按文本实测」改为「固定列宽常量」：egui 时代用 `Painter::layout_no_wrap`
-//!   逐列量测，Slint 侧拿不到字体度量；固定列宽覆盖 A 股名称 / 价格 / 涨跌幅 /
-//!   封单 / 暗盘的常规文本宽度，实测数据不会折行，长文本最坏是右缘略挤（M4 观感项）。
+//! - 颜色在数据层以 **hex 字符串** 保存（#RRGGBB），由 GPUI 侧统一转主题色。
+//!   数据层因此不依赖 UI 栈，可离线单测。
+//! - 列宽采用「固定列宽常量」：渲染侧不逐列量测字体；固定列宽覆盖 A 股名称 / 价格 /
+//!   涨跌幅 / 封单 / 暗盘的常规文本宽度，长文本最坏是右缘略挤。
 
-// 方案B迁移过渡：egui 渲染路径删除后部分纯函数暂无用，dead_code 先放行。
+// 部分纯函数保留作兼容或离线单测用途，dead_code 先放行。
 #![allow(dead_code)]
 use crate::config::AppConfig;
 use crate::model::Row;
 use crate::settings_logic;
 
-/// 行情条窗口标题（协调线程按「标题 + PID」找 HWND，与旧 egui 视口同名）。
+/// 行情条窗口标题（协调线程按「标题 + PID」找 HWND）。
 pub const VIEWPORT_TITLE: &str = "stock-app-taskbar";
 
 /// 列布局常量（2026-12-15 实机收紧：原 Python 版 _COL_GAP=10 配 72/96px
@@ -160,7 +157,10 @@ impl From<&Row> for BarRow {
     fn from(r: &Row) -> Self {
         Self {
             // model::Row 带 UI 装饰空格，这里去掉（Python 行情条也不用带空格文本）
-            name: r.name_text.trim().to_string(),
+            name: match r.change_text.trim() {
+                "未更新" => format!("旧·{}", r.name_text.trim()),
+                _ => r.name_text.trim().to_string(),
+            },
             price: r.price_text.trim().to_string(),
             change: r.change_text.trim().to_string(),
             // 封单文本 trim 后保留原样；空串由 column_texts() 回落 "--"。

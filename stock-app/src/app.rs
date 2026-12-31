@@ -1,9 +1,9 @@
-//! 主行情窗业务层（方案B M2：渲染已迁 Slint，见 `main_window_slint.rs`）。
+//! 主行情窗业务层（与 GPUI 窗口层通过 UiCommand / UiEffect / UiFrame 交互）。
 //!
 //! 本模块只保留与渲染无关的业务逻辑：
-//! - config.json / watchlist.json mtime 热重载（Slint 设置窗自动保存后主窗立即生效）
+//! - config.json / watchlist.json 按内容热重载，读取失败保留上一版
 //! - 后台取数 worker（行情 / 涨跌家数 / 暗盘 / 收盘导出调度）
-//! - drain() 通道消费：快照、目录、封单骤减预警弹窗
+//! - drain() 通道消费、行情缓存和封单提醒
 //! - 轮播翻页（main_page_bounds）、托盘隐藏/恢复联动、窗口位置写盘
 //!
 //! # 主界面收起
@@ -15,21 +15,22 @@
 #![allow(dead_code)]
 //! 恢复顺序见 [`restore_steps`]（先 Show 再 Focus，否则 Focus 静默失效）。
 
-use std::collections::HashMap;
+mod inbox;
+mod polling;
+mod quotes;
+mod workers;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use workers::Shared;
 
+use stock_core::notification_journal::{NotificationJournal, PushKind};
 use stock_core::{SealAlertEvent, SealAlertTracker, StockRecord, StockStore};
 
 use crate::config::{self, AppConfig};
 use crate::export_jobs;
-use crate::model::{
-    fetch, fetch_breadth, fetch_dark_index_for_display, Breadth, DarkIndex, Row, Snapshot,
-};
-use crate::taskbar_data::now_hhmm;
+use crate::model::{fetch, fetch_breadth, fetch_dark_index_for_display, Breadth, DarkIndex, Row};
 #[cfg(windows)]
 use crate::taskbar;
 
@@ -62,29 +63,6 @@ const DARK_FETCH_TIMEOUT_SECS: u64 = 25;
 
 fn is_double_click(now: f64, last: Option<f64>, window_secs: f64) -> bool {
     last.is_some_and(|t| now >= t && now - t <= window_secs)
-}
-
-pub struct SharedCfg {
-    pub codes: Mutex<Vec<String>>,
-    pub force: AtomicBool,
-    pub interval: AtomicU64,
-}
-
-/// 暗盘取数结果（日期 / 条数 / 备注），供设置界面如实标注数据完整度。
-#[derive(Debug, Clone, Default)]
-pub struct DarkStatus {
-    pub date: Option<String>,
-    pub count: usize,
-    pub note: Option<String>,
-}
-
-pub enum WorkerMsg {
-    Snapshot(Snapshot),
-    Breadth(Breadth),
-    /// 全市场股票目录（代码 + 名称），由 UI 线程写入 `StockStore`
-    Catalog(Vec<StockRecord>),
-    Dark(DarkStatus),
-    Fatal(String),
 }
 
 /// P0-1：收盘导出后台状态机封装（对齐 `main.rs::run_trigger_export` 的判定/防重语义）。
@@ -133,6 +111,7 @@ impl CloseExportDriver {
 fn emit_seal_alerts(events: &[SealAlertEvent]) {
     for event in events {
         let (title, body) = event.format_popup();
+        record_push_history(PushKind::SealAlert, &event.code, &event.name, &title, &body);
         #[cfg(windows)]
         taskbar::show_seal_alert(&title, &body);
         #[cfg(not(windows))]
@@ -140,149 +119,54 @@ fn emit_seal_alerts(events: &[SealAlertEvent]) {
     }
 }
 
-fn spawn_worker(cfg: Arc<SharedCfg>, tx: Sender<WorkerMsg>, app_cfg: AppConfig) {
-    std::thread::spawn(move || {
-        let rt = match tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(3)
-            .enable_all()
-            .build()
-        {
-            Ok(rt) => rt,
-            Err(e) => {
-                let _ = tx.send(WorkerMsg::Fatal(format!("创建运行时失败: {e}")));
-                return;
-            }
-        };
-
-        // 暗盘取数独立成线程：主循环只读取快照，不再 block_on 慢接口。
-        // 快照用 Mutex 共享，旧值在超时 / 失败时保留，行情列不会因超时而清空。
-        let dark_shared = Arc::new(Mutex::new(DarkIndex::new()));
-        {
-            let dark_shared = Arc::clone(&dark_shared);
-            let dark_cfg = Arc::clone(&cfg);
-            let dark_tx = tx.clone();
-            let dark_app_cfg = app_cfg.clone();
-            std::thread::spawn(move || {
-                let dark_rt = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        let _ = dark_tx.send(WorkerMsg::Dark(DarkStatus {
-                            date: None,
-                            count: 0,
-                            note: Some(format!("暗盘运行时创建失败: {e}")),
-                        }));
-                        return;
-                    }
-                };
-                let mut dark_at: Option<Instant> = None;
-                let mut dark_retry = Duration::from_secs(dark_app_cfg.dark_secs);
-                loop {
-                    let due = dark_at.is_none_or(|t| t.elapsed() >= dark_retry);
-                    if due {
-                        let outcome = dark_rt.block_on(async {
-                            tokio::time::timeout(
-                                Duration::from_secs(DARK_FETCH_TIMEOUT_SECS),
-                                fetch_dark_index_for_display(),
-                            )
-                            .await
-                        });
-                        let (index, date, note) = match outcome {
-                            Ok(v) => v,
-                            Err(_) => (
-                                DarkIndex::new(),
-                                None,
-                                Some(format!(
-                                    "暗盘取数超时（{}s），本轮跳过",
-                                    DARK_FETCH_TIMEOUT_SECS
-                                )),
-                            ),
-                        };
-                        let count = index.len();
-                        if let Ok(mut g) = dark_shared.lock() {
-                            *g = index;
-                        }
-                        dark_at = Some(Instant::now());
-                        dark_retry = if count == 0 {
-                            Duration::from_secs(60)
-                        } else {
-                            Duration::from_secs(dark_app_cfg.dark_secs)
-                        };
-                        let _ = dark_tx.send(WorkerMsg::Dark(DarkStatus { date, count, note }));
-                        // 新暗盘到位后立刻重取行情；只置位，不在此处做网络 IO。
-                        // 渲染唤醒：Slint 渲染线程 30ms 一拍轮询 tick，无需跨线程 repaint。
-                        dark_cfg.force.store(true, Ordering::Relaxed);
-                    }
-                    std::thread::sleep(Duration::from_millis(120));
-                }
-            });
-        }
-
-        let mut breadth_at: Option<Instant> = None;
-        let mut quotes_at: Option<Instant> = None;
-        // P0-1：收盘导出状态机（进程内单例，随 worker 生命周期存活）。
-        // 默认 close_export_enabled=false → 每轮判定恒 Skip(Disabled)，零副作用。
-        let mut close_export = CloseExportDriver::new();
-        let mut close_export_at: Option<Instant> = None;
-        loop {
-            let forced = cfg.force.swap(false, Ordering::Relaxed);
-            let interval = Duration::from_secs(cfg.interval.load(Ordering::Relaxed).max(1));
-
-            // 行情
-            let quotes_due = forced || quotes_at.is_none_or(|t| t.elapsed() >= interval);
-            if quotes_due {
-                let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
-                let dark_snapshot = dark_shared.lock().map(|g| g.clone()).unwrap_or_default();
-                let mut snapshot = rt.block_on(fetch(&codes, &dark_snapshot));
-                let breadth_due =
-                    rt.block_on(fetch_breadth_if_due(&mut breadth_at, app_cfg.breadth_secs));
-                if let Some((b, records)) = breadth_due {
-                    snapshot.breadth = b;
-                    let _ = tx.send(WorkerMsg::Breadth(b));
-                    if !records.is_empty() {
-                        let _ = tx.send(WorkerMsg::Catalog(records));
-                    }
-                }
-                let _ = tx.send(WorkerMsg::Snapshot(snapshot));
-                quotes_at = Some(Instant::now());
-            }
-
-            // 收盘窗口自动导出（P0-1）：60s 轮询，默认关闭时零开销/零副作用。
-            let close_due = close_export_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
-            if close_due {
-                let codes = cfg.codes.lock().map(|c| c.clone()).unwrap_or_default();
-                close_export.tick(&app_cfg, &codes);
-                close_export_at = Some(Instant::now());
-            }
-
-            // 暗盘已拆到独立线程 + 25s 总超时；主循环只消费共享快照，
-            // 慢接口 / 重试不再阻塞行情、宽度统计与导出。
-
-            std::thread::sleep(Duration::from_millis(120));
-        }
-    });
-}
-
-/// 全市场统计按配置间隔节流（对应 MarketStatsWorker.interval）
-async fn fetch_breadth_if_due(
-    at: &mut Option<Instant>,
-    secs: u64,
-) -> Option<(Breadth, Vec<StockRecord>)> {
-    let due = at.is_none_or(|t| t.elapsed() >= Duration::from_secs(secs));
-    if !due {
-        return None;
+/// 把一次桌面推送（封单预警 / AI 解读）追加写入统一历史，供历史通知页回看。
+/// 写库失败只记 trace，不影响推送本身；路径与指标观察一致：`data/` 下独立文件。
+pub fn record_push_history(kind: PushKind, code: &str, name: &str, title: &str, body: &str) {
+    let created_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let path = config::data_dir().join("notifications.sqlite");
+    let result = NotificationJournal::open(&path)
+        .and_then(|journal| journal.record(kind, code, name, title, body, &created_at));
+    if let Err(error) = result {
+        crate::trace_log(&format!(
+            "push history record failed: kind={} code={code} err={error}",
+            kind.key()
+        ));
     }
-    *at = Some(Instant::now());
-    fetch_breadth().await
 }
 
-// ── 设置纯逻辑层（settings_logic 单测零回退；Slint 设置窗直接消费）──────
+/// 提醒按股票代码与当前自选列表逐条匹配；列表换代不再使其它股票的提醒失效。
+fn alert_is_for_current_stock(event: &SealAlertEvent, codes: &[String]) -> bool {
+    codes.contains(&event.code)
+}
 
-/// Slint 主窗每帧消费的渲染快照（纯数据，窗口层只搬运不计算）
+/// 窗口层右键菜单携带的是所选股票的代码，业务层只按代码解析目标。
+/// 从当前行情行取 AI 证据需要的现价与涨跌幅（取不到就 None，证据里如实缺失）。
+fn row_market(rows: &[Row], code: &str) -> (Option<f64>, Option<f64>) {
+    let Some(row) = rows.iter().find(|r| r.code == code) else {
+        return (None, None);
+    };
+    let price = Some(row.now).filter(|v| v.is_finite() && *v > 0.0);
+    (price, crate::ai::parse_change_pct(&row.change_text))
+}
+
+fn wave_selection(rows: &[Row], code: &str) -> Option<StockRef> {
+    rows.iter()
+        .find(|row| row.code == code)
+        .map(stock_ref_from_row)
+}
+
+fn stock_ref_from_row(row: &Row) -> StockRef {
+    StockRef {
+        code: row.code.clone(),
+        name: row.name_text.trim().to_string(),
+    }
+}
+
+// ── UI 帧快照与命令契约（GPUI 窗口层唯一交互面）────────────────────
+
+/// 窗口层每帧消费的只读快照（纯数据，窗口层只搬运不计算）。
 #[derive(Debug, Clone)]
-pub struct SlintTick {
+pub struct UiFrame {
     pub app_cfg: Arc<AppConfig>,
     pub rows: Arc<Vec<Row>>,
     pub breadth: Breadth,
@@ -297,8 +181,42 @@ pub struct SlintTick {
     pub version: u64,
 }
 
-/// 行情条渲染线程的只读快照（方案B M3：bar 线程不 drain 通道，
-/// 通道由主窗 tick() 独占消费，避免同一条消息被两边重复处理）。
+/// UI → 业务层的唯一命令入口。窗口层不再直接改 StockApp 字段或调写方法。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiCommand {
+    /// 拖动结束后保存物理窗口位置；业务层负责读-改-写配置文件。
+    SaveWindowPos { x: i32, y: i32 },
+    /// 请求打开设置窗。
+    OpenSettings,
+    /// 打开右键菜单所选股票的波浪图。code 取自打开菜单时显示的行，
+    /// 之后轮播翻页或列表重排不会把请求指向另一只股票。
+    OpenWave { code: String },
+    /// 打开当前自选列表的指标对比。
+    OpenCompare,
+}
+
+/// 股票引用（窗口/弹窗只消费这份最小信息，不接触业务行结构）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StockRef {
+    pub code: String,
+    pub name: String,
+}
+
+/// 业务层返回给窗口层的显式结果/动作。窗口层据此打开窗口，业务层不碰 UI。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiEffect {
+    None,
+    OpenSettings,
+    OpenWave {
+        selected: StockRef,
+        roster: Vec<StockRef>,
+    },
+    OpenCompare {
+        roster: Vec<StockRef>,
+    },
+}
+
+/// 行情条渲染线程的只读快照（bar 线程只读，不消费业务状态）。
 #[derive(Debug, Clone)]
 pub struct BarSnapshot {
     pub rows: Arc<Vec<Row>>,
@@ -308,80 +226,56 @@ pub struct BarSnapshot {
 }
 
 pub struct StockApp {
-    cfg: Arc<SharedCfg>,
-    rx: Receiver<WorkerMsg>,
-    pub(crate) app_cfg: Arc<AppConfig>,
-    /// 股票目录库（schema 与 Python 版 stocks.db 一致）；打开失败时降级为 None
-    store: Option<StockStore>,
-    /// 阶段 2：启动期一次性只读导入的拼音表（code → pinyin/abbr）。
-    /// 库不存在 / 打不开时静默降级为空 Map，主界面零影响。
-    pinyin_map: stock_core::PinyinMap,
-    /// 股票目录 `code → 名称` 缓存：启动时从库里一次性装入，Catalog 消息
-    /// 增量更新。
-    catalog_names: HashMap<String, String>,
-
+    cfg: Arc<Shared>,
+    app_cfg: Arc<AppConfig>,
+    quotes: quotes::Quotes,
+    last_render: Option<Instant>,
     rows: Arc<Vec<Row>>,
     has_seal: bool,
-    /// 封单骤减预警状态机（UI 线程持有，快照到达时喂入并弹窗）
-    seal_tracker: SealAlertTracker,
     breadth: Breadth,
-    dark_date: Option<String>,
-    dark_count: usize,
-    dark_note: Option<String>,
-    errors: Vec<String>,
-    last_update: Option<String>,
     watchlist: Vec<String>,
+    config_seen: FileState,
+    watch_seen: FileState,
+    last_poll: Instant,
     /// 启动恢复隐藏态的剩余重试帧数；OS 报告已隐藏 / 用户恢复主窗即归零。
     pending_initial_hide: u16,
     /// 主界面轮播当前页（0-based；配合 main_per_page 分页渲染）。
     main_page: usize,
     /// 主界面轮播上次翻页时间（用于按 main_carousel_interval 定时翻页）。
     main_last_flip: Option<Instant>,
-    /// 渲染版本号：任何影响 Slint 快照的字段变化时自增。
-    /// 窗口层据此跳过「数据未变」的 30ms 全量 clone + VecModel 重建（性能整改 2026-12-15）。
+    /// 渲染版本号：任何影响 UiFrame 的字段变化时自增。
+    /// 窗口层据此跳过「数据未变」时的全量视图重建。
     render_version: u64,
 }
 
+impl Drop for StockApp {
+    fn drop(&mut self) {
+        self.cfg.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 impl StockApp {
-    pub fn new(codes: Vec<String>, mut app_cfg: AppConfig) -> Self {
+    pub fn new(codes: Vec<String>, mut app_cfg: AppConfig, explicit_codes: bool) -> Self {
         app_cfg.sanitize();
+        let mut watch_seen = FileState::default();
+        if explicit_codes {
+            let _ = watch_seen.changed::<Vec<String>>(&watchlist_path());
+        }
 
         // 6 个 taskbar_* 配置位进程级下发。注意：这不改变 taskbar::enabled()
         // 的视口开关语义（STOCK_APP_TASKBAR=0 关闭、未设置时默认开启视口）。
         #[cfg(windows)]
         taskbar::configure(&app_cfg);
 
-        let cfg = Arc::new(SharedCfg {
-            codes: Mutex::new(codes.clone()),
-            force: AtomicBool::new(false),
-            interval: AtomicU64::new(app_cfg.refresh_secs),
+        let cfg = Arc::new(Shared {
+            codes: Mutex::new(Arc::new(codes.clone())),
+            settings: Mutex::new(Arc::new(app_cfg.clone())),
+            stop: AtomicBool::new(false),
+            inbox: inbox::WorkerInbox::new(),
         });
-        let (tx, rx) = channel();
-        spawn_worker(cfg.clone(), tx, app_cfg.clone());
+        workers::spawn(cfg.clone());
 
-        // 与 Python 版 stocks.db 同 schema 的本地股票库，供 Slint 设置窗候选解析。
-        // 打开失败不阻断主界面（搜索功能降级为不可用）。
-        let store = match StockStore::open(config::data_dir().join("stocks.db")) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("[store] 股票库打开失败，搜索功能降级: {e}");
-                None
-            }
-        };
-
-        // 启动期一次性装入 code → 名称；Catalog 到达时再增量更新。
-        let catalog_names: HashMap<String, String> = store
-            .as_ref()
-            .and_then(|s| s.all().ok())
-            .map(|rows| rows.into_iter().map(|r| (r.code, r.name)).collect())
-            .unwrap_or_default();
-
-        // 阶段 2：只读导入现成拼音库，只在启动期调用一次并缓存到 self.pinyin_map。
-        // 失败静默降级为空 Map，不阻断主界面；真正的填充在 drain() 的 Catalog 分支。
-        let pinyin_map = stock_core::import_pinyin_from(app_cfg.resolve_pinyin_db_path());
-
-        // M3：行情条 egui 视口随 eframe 一起退役；协调线程（托盘/热键/边框剥离/
-        // 显隐兜底）保留，bar_ui 渲染在 M3 用 Slint 重写。
+        // GPUI 绘制主窗与行情条；Win32 协调线程只负责托盘/热键/边框剥离/几何与显隐兜底。
         // 启动一律显示主窗；隐藏态只在本次运行内存里保存，不写 config。
         #[cfg(windows)]
         if taskbar::enabled() {
@@ -390,23 +284,16 @@ impl StockApp {
 
         Self {
             cfg,
-            rx,
             app_cfg: Arc::new(app_cfg.clone()),
-            store,
-            pinyin_map,
-            catalog_names,
+            quotes: quotes::Quotes::default(),
+            last_render: None,
             rows: Arc::new(Vec::new()),
             has_seal: false,
-            seal_tracker: SealAlertTracker::new(app_cfg.seal_alert_config()),
             breadth: Breadth::default(),
-            dark_date: None,
-            dark_count: 0,
-            dark_note: None,
-            errors: Vec::new(),
-            last_update: None,
             watchlist: codes,
-            // b69675a 补全：启动恢复隐藏态已废弃，恒 0
-            // （tick 里的兜底逻辑保留但不再触发）。
+            config_seen: FileState::default(),
+            watch_seen,
+            last_poll: Instant::now(),
             pending_initial_hide: 0,
             main_page: 0,
             main_last_flip: None,
@@ -414,8 +301,21 @@ impl StockApp {
         }
     }
 
-    /// 窗口位置写盘（负坐标保留，副屏合法）。Slint 窗口层防抖后调用。
-    pub fn set_window_pos(&mut self, x: i32, y: i32) {
+    /// 开机启动（`--autostart`）：主窗先隐藏到托盘，不弹到桌面前台。
+    /// 协调线程按 OS 可见性重试隐藏；用户从托盘「显示主界面」后恢复正常显示，不写配置。
+    pub fn start_hidden(&mut self) {
+        self.pending_initial_hide = u16::MAX;
+        #[cfg(windows)]
+        {
+            // 协调线程已由 new() 启动；这里只追加「启动即隐藏」的重试线程，
+            // 避免 spawn 两个消息循环线程争抢托盘 / 定时器。
+            taskbar::begin_startup_hide();
+        }
+        crate::trace_log("stock app: autostart launch, main window starts hidden");
+    }
+
+    /// 窗口位置写盘（负坐标保留，副屏合法）。仅由 UiCommand::SaveWindowPos 调用。
+    fn set_window_pos(&mut self, x: i32, y: i32) {
         let encoded = vec![i64::from(x), i64::from(y)];
         if self.app_cfg.window_pos == encoded {
             return;
@@ -448,53 +348,61 @@ impl StockApp {
         let _ = config::save(&base);
     }
 
-    /// 拉起 Slint 设置窗子进程（--settings-ui；自动保存、立即生效）。
-    /// M4 整体切换完成后回收该独立进程模式。
-    pub fn open_settings_process(&mut self) {
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            let _ = std::process::Command::new(crate::current_exe_path())
-                .arg("--settings-ui")
-                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW：不闪控制台
-                .spawn();
+    /// UI → 业务层的唯一命令入口：写操作与需要业务数据的目标选择都从这里走。
+    /// 窗口层不直接读字段、不自己算分页或拼自选列表。
+    pub fn dispatch(&mut self, command: UiCommand) -> UiEffect {
+        match command {
+            UiCommand::SaveWindowPos { x, y } => {
+                self.set_window_pos(x, y);
+                UiEffect::None
+            }
+            UiCommand::OpenSettings => UiEffect::OpenSettings,
+            UiCommand::OpenCompare => UiEffect::OpenCompare {
+                roster: self.stock_roster(),
+            },
+            UiCommand::OpenWave { code } => {
+                let Some(selected) = wave_selection(&self.rows, &code) else {
+                    return UiEffect::None;
+                };
+                UiEffect::OpenWave {
+                    selected,
+                    roster: self.stock_roster(),
+                }
+            }
         }
-        #[cfg(not(windows))]
-        {
-            let _ = std::process::Command::new(crate::current_exe_path())
-                .arg("--settings-ui")
-                .spawn();
+    }
+
+    fn stock_roster(&self) -> Vec<StockRef> {
+        let mut roster: Vec<StockRef> = Vec::new();
+        for row in self.rows.iter() {
+            if !roster.iter().any(|item| item.code == row.code) {
+                roster.push(stock_ref_from_row(row));
+            }
         }
+        roster
     }
 
-    /// 当前行情行快照（波浪图右键按行取 code 用；只读借用）。
-    pub fn rows_snapshot(&self) -> &[Row] {
-        self.rows.as_slice()
-    }
-
-    /// 主界面轮播当前页（0-based；与 render 分页同口径）。
-    pub fn main_page_index(&self) -> usize {
-        self.main_page
-    }
-
-    /// Slint 渲染线程每帧调用：消费通道 + 热重载 + 轮播收敛，产出渲染快照。
-    pub fn tick(&mut self) -> SlintTick {
-        // 方案B M1/M2：Slint 设置窗写 config.json / watchlist.json → 主窗
-        // 每秒最多一次检查 mtime，变化则重载 app_cfg、刷新间隔并重新下发行情条配置。
-        #[cfg(windows)]
-        {
-            if reload_config_if_changed(Arc::make_mut(&mut self.app_cfg)) {
-                self.cfg
-                    .interval
-                    .store(self.app_cfg.refresh_secs, Ordering::Relaxed);
+    /// 渲染线程每帧调用：消费最新值 + 热重载 + 轮播收敛，产出渲染快照。
+    pub fn tick(&mut self) -> UiFrame {
+        if self.last_poll.elapsed() >= Duration::from_millis(500) {
+            self.last_poll = Instant::now();
+            if let Some(mut fresh) = self
+                .config_seen
+                .changed::<AppConfig>(&config::config_path())
+            {
+                fresh.sanitize();
+                self.app_cfg = Arc::new(fresh);
+                *self.cfg.settings.lock().unwrap() = self.app_cfg.clone();
+                #[cfg(windows)]
                 taskbar::configure(&self.app_cfg);
-                crate::trace_log("config hot-reloaded (mtime changed)");
                 self.render_version = self.render_version.wrapping_add(1);
             }
-            if reload_watchlist_if_changed(&mut self.watchlist) {
-                self.commit_watchlist();
-                crate::trace_log("watchlist hot-reloaded (mtime changed)");
-                self.render_version = self.render_version.wrapping_add(1);
+            if let Some(list) = self.watch_seen.changed::<Vec<String>>(&watchlist_path()) {
+                if list != self.watchlist {
+                    self.watchlist = list;
+                    self.commit_watchlist();
+                    self.render_version = self.render_version.wrapping_add(1);
+                }
             }
         }
         self.drain();
@@ -527,7 +435,7 @@ impl StockApp {
             }
         }
 
-        SlintTick {
+        UiFrame {
             app_cfg: Arc::clone(&self.app_cfg),
             rows: Arc::clone(&self.rows),
             breadth: self.breadth,
@@ -535,6 +443,20 @@ impl StockApp {
             main_page: self.main_page,
             show_main,
             hide_pending,
+            version: self.render_version,
+        }
+    }
+
+    /// 只读快照：窗口初始化时取当前状态，不推进任何业务。
+    pub fn frame(&self) -> UiFrame {
+        UiFrame {
+            app_cfg: Arc::clone(&self.app_cfg),
+            rows: Arc::clone(&self.rows),
+            breadth: self.breadth,
+            has_seal: self.has_seal,
+            main_page: self.main_page,
+            show_main: false,
+            hide_pending: false,
             version: self.render_version,
         }
     }
@@ -563,80 +485,69 @@ fn consume_show_main_request() -> bool {
 
 impl StockApp {
     fn drain(&mut self) {
-        while let Ok(msg) = self.rx.try_recv() {
-            match msg {
-                WorkerMsg::Snapshot(s) => {
-                    // T3 快照门控：行情每 5s 拉取一次，但同一批价格/封单可能
-                    // 与上一批完全一致（休市、接口缓存）。内容未变时不递增
-                    // 渲染版本，窗口层直接跳过全量模型重建。
-                    let data_changed = s.rows != *self.rows || self.has_seal != s.has_seal;
-                    self.has_seal = s.has_seal;
-                    self.rows = Arc::new(s.rows);
-                    self.errors = s.errors;
-                    if s.breadth.total > 0 {
-                        self.breadth = s.breadth;
-                    }
-                    if data_changed {
-                        self.render_version = self.render_version.wrapping_add(1);
-                    }
-                    self.last_update = Some(now_hhmm());
-                    // 封单骤减预警：UI 线程把快照喂入状态机（纯计算 O(窗口)，不阻塞取数线程）
-                    let mut alerts = s.seal_alerts;
-                    if self.app_cfg.seal_alert_enabled {
-                        let ts = stock_core::now_naive();
-                        for row in self.rows.iter() {
-                            // 无封板（seal_volume==0 且 seal_kind 为 None）的行也会被喂入，
-                            // 状态机据此检测「封板→开板」事件。
-                            alerts.extend(self.seal_tracker.update(
-                                &row.code,
-                                &row.name_text,
-                                row.seal_kind,
-                                row.seal_volume,
-                                row.now,
-                                row.cum_vol,
-                                ts,
-                            ));
-                        }
-                    }
-                    if !alerts.is_empty() {
-                        emit_seal_alerts(&alerts);
-                    }
-                }
-                WorkerMsg::Breadth(b) => {
-                    self.breadth = b;
-                    self.render_version = self.render_version.wrapping_add(1);
-                }
-                WorkerMsg::Catalog(mut records) => {
-                    // 阶段 2：在 upsert_stocks 之前按 code 填充 pinyin/abbr
-                    // （未命中的新股走轻量降级规则）；返回值仅为填充计数，有意忽略。
-                    let _ = stock_core::apply_pinyin(&mut records, &self.pinyin_map);
-                    for r in &records {
-                        self.catalog_names.insert(r.code.clone(), r.name.clone());
-                    }
-                    // SQLite 连接只在 UI 线程持有，避免跨线程同步开销
-                    let result = self.store.as_ref().map(|s| s.upsert_stocks(&records));
-                    if let Some(Err(e)) = result {
-                        if self.errors.len() < 10 {
-                            self.errors.push(format!("股票库写入失败: {e}"));
-                        }
-                    }
-                }
-                WorkerMsg::Dark(s) => {
-                    self.dark_date = s.date;
-                    self.dark_count = s.count;
-                    self.dark_note = s.note;
-                }
-                WorkerMsg::Fatal(e) => self.errors.push(e),
+        let mut dirty = self
+            .last_render
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        // 一次取走各类最新值：行情/涨跌家数/暗盘各自覆盖未消费的旧值，
+        // 封单提醒则逐条取出，不随渲染快照合并而丢失。
+        let (alerts, quotes, breadth, dark) = {
+            let inbox = &self.cfg.inbox;
+            (
+                inbox.take_alerts(),
+                inbox.take_quotes(),
+                inbox.take_breadth(),
+                inbox.take_dark(),
+            )
+        };
+        // 同一组股票删后重加也属于新一代，拒绝旧请求迟到的结果。
+        let current = self.cfg.codes.lock().unwrap().clone();
+        for queued in alerts {
+            // 封单事件逐条判断。自选列表的任何改动都会换一代 Arc，
+            // 不能因此把其它仍在列表中的股票的提醒整批丢掉。
+            if alert_is_for_current_stock(&queued, &current) {
+                // 规则提醒照旧先弹；AI 解读只是追加的第二条通知（开关/冷却在 ai 模块内）。
+                let (price, change_pct) = row_market(&self.rows, &queued.code);
+                emit_seal_alerts(std::slice::from_ref(&queued));
+                crate::ai::spawn_interpret(&self.app_cfg, &queued, price, change_pct);
+            }
+        }
+        if let Some(batch) = quotes {
+            if Arc::ptr_eq(&batch.codes, &current) {
+                // 封单预警已在取数线程逐拍评估；UI 只合并展示缓存。
+                self.quotes
+                    .receive(&batch.codes, batch.rows, batch.at, |_| {});
+                dirty = true;
+            }
+        }
+        if let Some(next) = breadth {
+            self.breadth = next;
+            self.render_version = self.render_version.wrapping_add(1);
+        }
+        if let Some((index, old)) = dark {
+            self.quotes.update_dark(index, old);
+            dirty = true;
+        }
+        if dirty {
+            let now = Instant::now();
+            self.last_render = Some(now);
+            let rows = self.quotes.display(
+                &self.watchlist,
+                now,
+                self.app_cfg.refresh_secs,
+                stock_core::market_session_now_default().is_open(),
+            );
+            if rows != *self.rows {
+                self.has_seal = rows.iter().any(|r| r.seal_kind.is_some());
+                self.rows = Arc::new(rows);
+                self.render_version = self.render_version.wrapping_add(1);
             }
         }
     }
 
-    /// 只把已成功落盘的 watchlist 下发到后台线程；写盘由 persist_settings 负责。
     fn commit_watchlist(&mut self) {
-        if let Ok(mut g) = self.cfg.codes.lock() {
-            *g = self.watchlist.clone();
-        }
-        self.cfg.force.store(true, Ordering::Relaxed);
+        self.quotes.retain(&self.watchlist);
+        *self.cfg.codes.lock().unwrap() = Arc::new(self.watchlist.clone());
+        self.last_render = None;
     }
 
     /// 主界面轮播推进：每帧收敛页数并把越界页夹回，按 main_carousel_interval
@@ -665,107 +576,28 @@ impl StockApp {
     }
 }
 
-// ── 方案B M1：config.json / watchlist.json 热重载（Slint 设置窗自动保存后主窗立即生效）──
-static CFG_RELOAD_TICK_MS: AtomicU64 = AtomicU64::new(0);
-static CFG_MTIME_SEEN_MS: AtomicU64 = AtomicU64::new(0);
-static WL_RELOAD_TICK_MS: AtomicU64 = AtomicU64::new(0);
-static WL_MTIME_SEEN_MS: AtomicU64 = AtomicU64::new(0);
+/// 只记录已成功解析的内容。首次创建、同一时刻连续保存、临时缺失都不会吞掉下一次更新。
+#[derive(Default)]
+struct FileState(Vec<u8>);
 
-/// 单调时钟毫秒（仅用于「每秒最多一次」节流）。
-fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// 文件 mtime 毫秒。用毫秒而非秒：步进器连点两次若落在同一秒，秒精度会漏掉第二次。
-fn file_mtime_ms(path: &Path) -> u64 {
-    path.metadata()
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-}
-
-/// 每秒最多一次检查 config.json 的 mtime；文件变化则重新 `config::load()`。
-/// 首帧只记录基线（避免把既有 mtime 当成「刚被外部修改」而误刷一次）。
-/// 返回 true 表示 `*cfg` 已被更新，调用方需重新下发（taskbar::configure 等）。
-/// TODO(M2)：worker 线程 breadth/dark 间隔仍读启动快照，热重载未覆盖。
-fn reload_config_if_changed(cfg: &mut AppConfig) -> bool {
-    let now = now_ms();
-    if now.saturating_sub(CFG_RELOAD_TICK_MS.load(Ordering::Relaxed)) < 1000 {
-        return false;
-    }
-    CFG_RELOAD_TICK_MS.store(now, Ordering::Relaxed);
-    let mtime = file_mtime_ms(&config::config_path());
-    let seen = CFG_MTIME_SEEN_MS.load(Ordering::Relaxed);
-    if seen == 0 {
-        CFG_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
-        return false;
-    }
-    if mtime == seen {
-        return false;
-    }
-    CFG_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
-    // 2026-12-15 实机修复：atomic_write 先 rename 旧文件到 bak 再 rename tmp，
-    // 存在 config.json 短暂不存在的窗口；此刻 load() 会整体回落默认值，
-    // 把用户配置（刷新间隔/每页个数等）全部重置。改为：读不到/解析失败时
-    // 保留当前内存配置，下一拍 mtime 稳定后再重载。
-    let path = config::config_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        // 文件暂时缺失：回退基线让下一拍重试，不动内存配置
-        CFG_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
-        return false;
-    };
-    match serde_json::from_str::<AppConfig>(&text) {
-        Ok(mut fresh) => {
-            fresh.sanitize();
-            *cfg = fresh;
-            true
+impl FileState {
+    fn changed<T: serde::de::DeserializeOwned>(&mut self, path: &Path) -> Option<T> {
+        let bytes = std::fs::read(path).ok()?;
+        if bytes == self.0 {
+            return None;
         }
-        Err(_) => {
-            CFG_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
-            false
-        }
+        let value = serde_json::from_slice(&bytes).ok()?;
+        self.0 = bytes;
+        Some(value)
     }
 }
 
-/// Slint 设置窗增删/拖拽自选股写 watchlist.json → 主窗每秒最多一次重载并下发后台线程。
-/// 与 config 各自独立的 mtime 基线：只改自选股、不动配置时也能立即生效。
-fn reload_watchlist_if_changed(current: &mut Vec<String>) -> bool {
-    let now = now_ms();
-    if now.saturating_sub(WL_RELOAD_TICK_MS.load(Ordering::Relaxed)) < 1000 {
-        return false;
+fn sync_tracker(tracker: &mut SealAlertTracker, cfg: &AppConfig) {
+    let next = cfg.seal_alert_config();
+    if tracker.config().enabled != next.enabled {
+        tracker.reset(None);
     }
-    WL_RELOAD_TICK_MS.store(now, Ordering::Relaxed);
-    let mtime = file_mtime_ms(&watchlist_path());
-    let seen = WL_MTIME_SEEN_MS.load(Ordering::Relaxed);
-    if seen == 0 {
-        WL_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
-        return false;
-    }
-    if mtime == seen {
-        return false;
-    }
-    WL_MTIME_SEEN_MS.store(mtime, Ordering::Relaxed);
-    // 同 config：atomic_write 的 rename 间隙读不到文件时保留当前列表，
-    // 绝不把「暂时读不到」当成「用户清空了自选股」回落默认 8 只。
-    let Ok(text) = std::fs::read_to_string(watchlist_path()) else {
-        WL_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
-        return false;
-    };
-    match serde_json::from_str::<Vec<String>>(&text) {
-        Ok(list) => {
-            *current = list;
-            true
-        }
-        Err(_) => {
-            WL_MTIME_SEEN_MS.store(0, Ordering::Relaxed);
-            false
-        }
-    }
+    tracker.configure(next);
 }
 
 /// 主界面轮播分页纯函数：返回收敛后的页码与总页数。
@@ -797,8 +629,7 @@ fn load_watchlist_from(path: &Path) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(&text).unwrap_or_else(|_| default_watchlist())
 }
 
-// 保留旧公共入口，供外部脚本 / 旧文档引用；生产路径由 persist_settings 事务落盘。
-#[allow(dead_code)]
+/// 设置窗每次增删、排序或撤销后原子保存。
 pub fn save_watchlist(codes: &[String]) -> std::io::Result<()> {
     save_watchlist_to(&watchlist_path(), codes)
 }
@@ -864,6 +695,64 @@ mod settings_tests {
     }
 
     #[test]
+    fn first_write_and_recovery_after_invalid_content() {
+        let dir = temp_dir("retry");
+        let path = dir.join("watchlist.json");
+        let mut seen = FileState::default();
+        let mut poll = || seen.changed::<Vec<String>>(&path);
+        assert!(poll().is_none());
+        save_watchlist_to(&path, &sample_watchlist()).unwrap();
+        assert_eq!(poll(), Some(sample_watchlist()));
+        assert!(poll().is_none());
+        config::atomic_write(&path, b"[").unwrap();
+        assert!(poll().is_none());
+        save_watchlist_to(&path, &[]).unwrap();
+        assert_eq!(poll(), Some(Vec::new()));
+        let mut cfg = FileState::default();
+        let p = dir.join("config.json");
+        config::atomic_write(&p, br#"{"refresh_secs":9}"#).unwrap();
+        assert_eq!(cfg.changed::<AppConfig>(&p).unwrap().refresh_secs, 9);
+        std::fs::remove_file(&p).unwrap();
+        assert!(cfg.changed::<AppConfig>(&p).is_none());
+        config::atomic_write(&p, br#"{"refresh_secs":8}"#).unwrap();
+        assert_eq!(cfg.changed::<AppConfig>(&p).unwrap().refresh_secs, 8);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn alert_changes_apply_without_restart() {
+        let mut cfg = AppConfig {
+            seal_alert_enabled: false,
+            ..Default::default()
+        };
+        let mut tracker = SealAlertTracker::new(cfg.seal_alert_config());
+        cfg.seal_alert_enabled = true;
+        cfg.seal_alert_cooldown = 47;
+        cfg.seal_alert_window = 65;
+        sync_tracker(&mut tracker, &cfg);
+        assert_eq!(tracker.config().cooldown, 47);
+        assert_eq!(tracker.config().window, 65);
+        let ts = stock_core::now_naive();
+        let up = Some(stock_core::SealKind::Up);
+        let sample = |t: &mut SealAlertTracker, kind| {
+            t.update("sz000001", "测试", kind, 1000.0, 10.0, 0.0, ts)
+        };
+        sample(&mut tracker, up);
+        assert_eq!(sample(&mut tracker, None).len(), 1);
+        cfg.seal_alert_open_board = false;
+        sync_tracker(&mut tracker, &cfg);
+        sample(&mut tracker, up);
+        assert!(sample(&mut tracker, None).is_empty());
+        sample(&mut tracker, up);
+        cfg.seal_alert_enabled = false;
+        sync_tracker(&mut tracker, &cfg);
+        cfg.seal_alert_enabled = true;
+        cfg.seal_alert_open_board = true;
+        sync_tracker(&mut tracker, &cfg);
+        assert!(sample(&mut tracker, None).is_empty());
+    }
+
+    #[test]
     fn empty_watchlist_roundtrips_and_is_not_replaced_by_default() {
         let dir = temp_dir("empty");
         let p = dir.join("watchlist.json");
@@ -921,203 +810,6 @@ mod settings_tests {
     }
 
     #[test]
-    fn t01_draft_initializes_from_active_config_and_watchlist() {
-        let cfg = AppConfig::default();
-        let wl = sample_watchlist();
-        let d = new_draft(&cfg, &wl);
-        assert_eq!(d.cfg.refresh_secs, cfg.refresh_secs);
-        assert_eq!(d.cfg.font_size, cfg.font_size);
-        assert_eq!(d.cfg.transparency, cfg.transparency);
-        assert_eq!(d.cfg.font_family, cfg.font_family);
-        assert_eq!(d.cfg.taskbar_quote_enabled, cfg.taskbar_quote_enabled);
-        assert_eq!(d.watchlist, wl);
-        assert_eq!(d.refresh_text, cfg.refresh_secs.to_string());
-        assert!(d.error.is_none());
-    }
-
-    #[test]
-    fn t02_apply_writes_values_and_watchlist() {
-        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
-        d.cfg.font_size = 20;
-        d.cfg.transparency = 55;
-        d.cfg.taskbar_quote_enabled = false; // 默认已开启，这里验证「可以关闭」
-        d.refresh_text = "12".to_string();
-        d.watchlist.push("sh600519".to_string());
-
-        let values = validate_draft(&d).expect("合法草稿应通过校验");
-        let (cfg, wl) = apply_draft(&d, values);
-        assert_eq!(cfg.refresh_secs, 12);
-        assert_eq!(cfg.font_size, 20);
-        assert_eq!(cfg.transparency, 55);
-        assert!(!cfg.taskbar_quote_enabled);
-        assert_eq!(wl.len(), 3);
-        assert_eq!(wl[2], "sh600519");
-    }
-
-    #[test]
-    fn t03_apply_clamps_all_numeric_ranges() {
-        let hi = AppConfig {
-            font_size: 200,
-            transparency: 200,
-            taskbar_per_page: 99,
-            taskbar_carousel_interval: 999,
-            ..AppConfig::default()
-        };
-        let d = SettingsDraft {
-            cfg: hi,
-            refresh_text: "5".to_string(),
-            ..new_draft(&AppConfig::default(), &sample_watchlist())
-        };
-        let (cfg, _) = apply_draft(&d, validate_draft(&d).unwrap());
-        assert_eq!(cfg.font_size, 32);
-        assert_eq!(cfg.transparency, 100);
-        assert_eq!(cfg.taskbar_per_page, 20);
-        assert_eq!(cfg.taskbar_carousel_interval, 60);
-
-        let lo = AppConfig {
-            font_size: 0,
-            taskbar_per_page: 0,
-            taskbar_carousel_interval: 0,
-            ..AppConfig::default()
-        };
-        let d2 = SettingsDraft {
-            cfg: lo,
-            refresh_text: "1".to_string(),
-            ..new_draft(&AppConfig::default(), &sample_watchlist())
-        };
-        let (cfg2, _) = apply_draft(&d2, validate_draft(&d2).unwrap());
-        assert_eq!(cfg2.font_size, 8);
-        assert_eq!(cfg2.taskbar_per_page, 1);
-        assert_eq!(cfg2.taskbar_carousel_interval, 1);
-        assert_eq!(cfg2.refresh_secs, 1);
-    }
-
-    #[test]
-    fn t04_discard_leaves_active_state_untouched() {
-        // 模拟「打开 → 编辑 → 取消」：生效状态从未被任何纯函数写入。
-        let active_cfg = AppConfig::default();
-        let active_wl = sample_watchlist();
-        let mut slot = Some(new_draft(&active_cfg, &active_wl));
-        {
-            let d = slot.as_mut().unwrap();
-            d.cfg.font_size = 32;
-            d.cfg.transparency = 12;
-            d.cfg.refresh_secs = 30;
-            d.watchlist.push("sh600519".to_string());
-            d.cfg.taskbar_quote_enabled = false;
-        }
-        assert!(discard_draft(&mut slot));
-        assert!(slot.is_none());
-        assert!(!discard_draft(&mut slot));
-
-        assert_eq!(active_cfg.font_size, 13);
-        assert_eq!(active_cfg.transparency, 86);
-        assert_eq!(active_cfg.refresh_secs, 5);
-        assert!(active_cfg.taskbar_quote_enabled);
-        assert_eq!(active_wl, sample_watchlist());
-    }
-
-    #[test]
-    fn t05_add_watchlist_normalizes_and_dedups() {
-        let mut wl = sample_watchlist();
-        assert_eq!(add_watchlist_code(&mut wl, "600519").unwrap(), "sh600519");
-        assert_eq!(add_watchlist_code(&mut wl, "hk700").unwrap(), "hk00700");
-        assert_eq!(add_watchlist_code(&mut wl, "SZ000001").unwrap(), "sz000001");
-        assert_eq!(
-            add_watchlist_code(&mut wl, "600519"),
-            Err("已在自选中".to_string())
-        );
-        assert_eq!(wl.len(), 5);
-    }
-
-    #[test]
-    fn t06_add_watchlist_rejects_invalid_code() {
-        let mut wl = sample_watchlist();
-        for bad in ["", "123", "abcdef", "sh12", "   "] {
-            assert!(
-                add_watchlist_code(&mut wl, bad).is_err(),
-                "{bad:?} 应被拒绝"
-            );
-        }
-        assert_eq!(wl, sample_watchlist());
-    }
-
-    #[test]
-    fn t07_remove_watchlist_and_cancel_keeps_active_watchlist() {
-        let mut draft_wl = sample_watchlist();
-        assert!(remove_watchlist_code(&mut draft_wl, 0));
-        assert!(!remove_watchlist_code(&mut draft_wl, 99));
-        assert_eq!(draft_wl, vec!["sh600879".to_string()]);
-        // 取消后生效列表仍是打开窗口前的快照
-        assert_eq!(sample_watchlist(), vec!["sz000559", "sh600879"]);
-    }
-
-    // ── 第十七轮：自选股单入口 / 撤销 / 排序 / 只读视图 ──────────────
-
-    #[test]
-    fn w01_direct_add_candidate_normalizes_and_marks_existing() {
-        let wl = sample_watchlist();
-        assert_eq!(
-            direct_add_candidate("600519", &wl),
-            Some(("sh600519".to_string(), false))
-        );
-        assert_eq!(
-            direct_add_candidate("SZ000559", &wl),
-            Some(("sz000559".to_string(), true))
-        );
-        // 名称 / 拼音 / 空串 / 非法代码都交给目录搜索，不做「回车直接添加」。
-        assert_eq!(direct_add_candidate("茅台", &wl), None);
-        assert_eq!(direct_add_candidate("  ", &wl), None);
-        assert_eq!(direct_add_candidate("123", &wl), None);
-    }
-
-    #[test]
-    fn w02_move_watchlist_code_is_bounded() {
-        let mut wl = sample_watchlist();
-        assert!(move_watchlist_code(&mut wl, 1, -1));
-        assert_eq!(wl, vec!["sh600879", "sz000559"]);
-        assert!(!move_watchlist_code(&mut wl, 0, -1));
-        assert!(!move_watchlist_code(&mut wl, 1, 1));
-        assert!(!move_watchlist_code(&mut wl, 99, -1));
-        assert!(!move_watchlist_code(&mut wl, 0, 2));
-        assert_eq!(wl, vec!["sh600879", "sz000559"]);
-    }
-
-    #[test]
-    fn w03_undo_remove_restores_original_slot() {
-        let mut wl = sample_watchlist();
-        let undo = UndoRemove {
-            index: 0,
-            code: "sz000559".to_string(),
-            display: "万向钱潮".to_string(),
-        };
-        assert!(remove_watchlist_code(&mut wl, 0));
-        assert_eq!(wl, vec!["sh600879"]);
-        assert!(undo_watchlist_remove(&mut wl, &undo));
-        assert_eq!(wl, sample_watchlist());
-        // 重复撤销不产生重复代码
-        assert!(!undo_watchlist_remove(&mut wl, &undo));
-        assert_eq!(wl.len(), 2);
-    }
-
-    // w04/w05（原设置窗自选股视图/市场徽章测试）随设置窗 Slint 化于 M1 删除：
-    // build_watchlist_view / market_badge 已迁入 settings_slint 模板，不再有纯函数可测。
-
-    #[test]
-    fn t10_validate_rejects_bad_refresh_range() {
-        let mut d = new_draft(&AppConfig::default(), &sample_watchlist());
-        for bad in ["0", "61", "abc", "", "-1", "3.5"] {
-            d.refresh_text = bad.to_string();
-            let err = validate_draft(&d).unwrap_err();
-            assert!(err.contains("1-60"), "{bad:?} 应触发区间校验");
-        }
-        d.refresh_text = "1".to_string();
-        assert_eq!(validate_draft(&d).unwrap().refresh_secs, 1);
-        d.refresh_text = "60".to_string();
-        assert_eq!(validate_draft(&d).unwrap().refresh_secs, 60);
-    }
-
-    #[test]
     fn t15_bar_config_env_priority_over_config_fallback() {
         // env 显式合法值 → env 优先
         assert_eq!(resolve_env_usize(Some("7"), 3, 3), 7);
@@ -1134,64 +826,6 @@ mod settings_tests {
         assert_eq!(resolve_env_usize(Some("abc"), 9, 3), 3);
         assert_eq!(resolve_env_u64(Some("0"), 30, 5), 5);
         assert!(!resolve_env_bool(Some("x"), true, false));
-    }
-
-    #[test]
-    fn t17_invalid_refresh_is_rejected_before_any_write() {
-        // C-03：非法刷新频率在 UI 校验层被拒绝，try_apply_draft 返回 Err，
-        // 不产生任何新 cfg → 不写 config.json、不更新 self.cfg.interval。
-        let active_cfg = AppConfig::default();
-        let active_wl = sample_watchlist();
-        let mut d = new_draft(&active_cfg, &active_wl);
-        d.cfg.font_size = 24; // 同时改了别的字段，验证「整体不落盘」
-        for bad in ["0", "61", "-1", "abc", "3.5", ""] {
-            d.refresh_text = bad.to_string();
-            let err = try_apply_draft(&d).unwrap_err();
-            assert!(err.contains("1-60"), "{bad:?} 应触发区间校验");
-        }
-        // 校验失败后生效状态零改动（纯函数从不写 active_cfg / watchlist）
-        assert_eq!(active_cfg.font_size, 13);
-        assert_eq!(active_cfg.refresh_secs, 5);
-        assert_eq!(active_wl, sample_watchlist());
-        // 合法值才产生新 cfg，且 sanitize 生效
-        d.refresh_text = "12".to_string();
-        let (cfg, wl) = try_apply_draft(&d).unwrap();
-        assert_eq!(cfg.refresh_secs, 12);
-        assert_eq!(cfg.font_size, 24);
-        assert_eq!(wl, active_wl);
-    }
-
-    /// 主理人独立复核关切：`STOCK_APP_FONT` 指定字体文件必须零回退。
-    /// 【§6 S2】(b) 方案下该回归自动消解；这里把候选链优先级固化成可断言事实。
-    #[test]
-    fn t18_stock_app_font_takes_priority_in_font_candidates() {
-        let custom = r"D:\my_fonts\custom_cjk.ttf";
-        let c = font_candidates(Some(custom));
-        assert_eq!(c.len(), 4);
-        assert_eq!(c[0], custom, "STOCK_APP_FONT 必须排候选链首位");
-        assert_eq!(c[1], r"C:\Windows\Fonts\msyhbd.ttc");
-        assert_eq!(c[2], r"C:\Windows\Fonts\simhei.ttf");
-        assert_eq!(c[3], r"C:\Windows\Fonts\Deng.ttf");
-        // 自定义路径存在与否由字体加载实现读取时决定（Slint 侧加载，
-        // STOCK_APP_FONT 接线留 M3/M4），读取失败继续回落下一项；
-        // 纯函数只保证「优先级顺序」，零 IO、零环境变量污染。
-        let with_spaces = font_candidates(Some("  "));
-        assert_eq!(with_spaces.len(), 3);
-        assert_eq!(with_spaces[0], r"C:\Windows\Fonts\msyhbd.ttc");
-    }
-
-    #[test]
-    fn t19_blank_or_missing_stock_app_font_falls_back_to_system_fonts() {
-        let expected = vec![
-            r"C:\Windows\Fonts\msyhbd.ttc".to_string(),
-            r"C:\Windows\Fonts\simhei.ttf".to_string(),
-            r"C:\Windows\Fonts\Deng.ttf".to_string(),
-        ];
-        assert_eq!(font_candidates(None), expected);
-        assert_eq!(font_candidates(Some("")), expected);
-        assert_eq!(font_candidates(Some("   ")), expected);
-        // 纯函数不读真实环境变量，因此单测之间零污染、可并行。
-        assert_eq!(font_candidates(None), font_candidates(Some("")));
     }
 
     // ── 第九轮实机修复的离线锁 ──
@@ -1227,23 +861,6 @@ mod settings_tests {
     }
 
     #[test]
-    fn t23_open_settings_on_start_switch() {
-        // 纯函数：只有显式真值开关才启动进设置页，默认关闭。
-        for v in [
-            Some("1"),
-            Some("true"),
-            Some("TRUE"),
-            Some("yes"),
-            Some("YES"),
-        ] {
-            assert!(open_settings_on_start(v), "{v:?} 应打开设置窗口");
-        }
-        for v in [None, Some("0"), Some(""), Some("false"), Some("random")] {
-            assert!(!open_settings_on_start(v), "{v:?} 不应打开设置窗口");
-        }
-    }
-
-    #[test]
     fn t24_close_export_default_disabled_has_zero_side_effects() {
         // P0-1：默认配置下收盘导出状态机恒跳过，不触发任何作业链 / 落盘。
         let cfg = AppConfig::default();
@@ -1258,4 +875,76 @@ mod settings_tests {
         assert!(driver.state.last_export_date().is_none());
     }
 
+    fn menu_row(code: &str) -> Row {
+        Row {
+            code: code.to_string(),
+            name_text: format!(" {code} "),
+            price_text: String::new(),
+            change_text: String::new(),
+            color_hex: "",
+            seal_text: String::new(),
+            seal_kind: None,
+            seal_volume: 0.0,
+            now: 0.0,
+            cum_vol: 0.0,
+            dark_text: String::new(),
+            dark_color: "",
+        }
+    }
+
+    fn seal_event(code: &str) -> SealAlertEvent {
+        SealAlertEvent {
+            code: code.to_string(),
+            name: code.to_string(),
+            kind: stock_core::SealAlertKind::SealDecay,
+            side: stock_core::SealKind::Up,
+            ts: stock_core::now_naive(),
+            seal_peak: 1000.0,
+            seal_now: 500.0,
+            decay_ratio: 0.5,
+            net_outflow_amt: 5000.0,
+            open_times: 0,
+        }
+    }
+
+    #[test]
+    fn row_market_reads_price_and_change_percent() {
+        let mut rows = vec![menu_row("sh600001"), menu_row("sh600002")];
+        rows[0].now = 12.34;
+        rows[0].change_text = "+6.35% ".to_string();
+        rows[1].change_text = "-- ".to_string();
+        assert_eq!(row_market(&rows, "sh600001"), (Some(12.34), Some(6.35)));
+        assert_eq!(row_market(&rows, "sh600002"), (None, None));
+        assert_eq!(row_market(&rows, "sh600003"), (None, None));
+    }
+
+    #[test]
+    fn wave_target_stays_with_stock_after_page_or_order_changes() {
+        let before = vec![menu_row("sh600001"), menu_row("sh600002")];
+        let selected = wave_selection(&before, "sh600002").unwrap();
+        assert_eq!(selected.name, "sh600002");
+        // 自动翻页或列表重排后，原来的行号现在可能是另一只股票。
+        let after = vec![
+            menu_row("sh600003"),
+            menu_row("sh600001"),
+            menu_row("sh600002"),
+        ];
+        assert_ne!(after[1].code, selected.code);
+        assert_eq!(wave_selection(&after, &selected.code), Some(selected));
+        assert_eq!(wave_selection(&after, "sh600999"), None);
+    }
+
+    #[test]
+    fn watchlist_edit_keeps_alerts_for_other_stocks() {
+        let alerts = [seal_event("sh600001"), seal_event("sh600002")];
+        let before = Arc::new(vec!["sh600001".to_string(), "sh600002".to_string()]);
+        let after = Arc::new(vec!["sh600002".to_string(), "sh600003".to_string()]);
+        assert!(!Arc::ptr_eq(&before, &after));
+        let kept: Vec<_> = alerts
+            .iter()
+            .filter(|event| alert_is_for_current_stock(event, &after))
+            .map(|event| event.code.as_str())
+            .collect();
+        assert_eq!(kept, vec!["sh600002"]);
+    }
 }

@@ -2,6 +2,8 @@
 
 > **状态**：用户拍板——本规范为 stock-app **全部 UI 的暂行统一标准**（设置窗、主行情窗、任务栏行情条、托盘菜单观感），后续所有 UI 工作先对照本文件，直至用户改判。
 > 参照物：Win顺 设置界面（Win11 Fluent 语言）+ v3 样图 out/probe/settings_mockup_v3_fluent.html（渲染图 out/probe/mockup_v3_fluent.png）。
+>
+> **代码令牌（2026-12-22）**：颜色、统一界面字体与输入占位色已集中到 `stock-app/src/gpui_theme.rs`；改视觉规范时同步该文件与本文。字号和局部圆角/布局参数仍由各窗口定义，本规范与网页设计稿用于人读对照，不代替窗口实际渲染。
 
 ## 1. 色彩令牌（Fluent 暗色）
 
