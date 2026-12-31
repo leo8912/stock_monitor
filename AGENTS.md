@@ -1,7 +1,9 @@
 # AGENTS.md — easyquotation-rs 协作约定
 
 ## 仓库定位
-- 本仓库是 **D:\code\stock（Python 版）的 Rust 架构迁移**：Python 真源只维护、不加新功能；新代码只写在这里，绝不反向改动 D:\code\stock。
+- 本仓库（D:\code\stock）现为 **Rust 架构实现**的单一真源：Cargo workspace（resolver="2"）easyquotation（数据层）· pyeasyquotation（PyO3 桥，drop-in 替换 Python 版）· stock-core（业务层）· stock-app（GUI + CLI，唯一 [[bin]]）。
+- 旧 Python 版实现（原 stock_monitor）已于 2026-12-31 整体归档至 `_archive/2026-12-31-python-legacy/`，只读、不再维护；新功能一律写在 Rust 侧。
+- `/.venv/` 是从旧仓库保留的 Python 对拍环境（供 scripts/parity*.py 与 scripts/verify_bridge.py 使用），不入库。
 - Cargo workspace（resolver="2"）：easyquotation（数据层）· pyeasyquotation（PyO3 桥，drop-in 替换 Python 版）· stock-core（业务层）· stock-app（GUI + CLI，唯一 [[bin]]）。
 
 ## 工具链与命令（Windows；cargo 在 `%USERPROFILE%\.cargo\bin\cargo.exe`，不在 PATH，需写全路径或先加入 PATH；2026-12-22 实测可用。GPUI release 构建需将 `GPUI_FXC_PATH` 指向 Windows SDK 的 `fxc.exe`）

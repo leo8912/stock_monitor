@@ -38,7 +38,7 @@ $pinyinDbSource = $null
 if ($PinyinDb) {
     $pinyinDbSource = (Resolve-Path -LiteralPath $PinyinDb).Path
 } else {
-    $defaultPinyin = 'D:\code\stock\stock_monitor\resources\stocks_base.db'
+    $defaultPinyin = 'D:\code\stock\_archive\2026-12-31-python-legacy\stock_monitor\resources\stocks_base.db'
     if (Test-Path -LiteralPath $defaultPinyin -PathType Leaf) {
         $pinyinDbSource = $defaultPinyin
     }

@@ -56,6 +56,7 @@ __pycache__/
 /.agent-teams/
 /.dsh-tmp/
 /_archive/
+/.venv/
 
 # 发布产物 / 本地 ACL 修复残留 / 大体积实验 spike（不入库）
 /dist/
