@@ -1,6 +1,6 @@
 [package]
 name = "stock-app"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 description = "股票监控桌面应用（GPUI）：真实行情 + 涨跌着色 + 定时刷新"
 license = "MIT"

@@ -7,16 +7,31 @@
 [docs/VERSIONING.md](docs/VERSIONING.md)，语义化版本参见
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html)。
 
-> **重要说明**：4 份 `Cargo.toml` 的 `version` 统一为 `1.1.0`（2026-12-31 起正式
+> **重要说明**：4 份 `Cargo.toml` 的 `version` 统一为 `1.1.1`（2026-12-31 起正式
 > 对外发布）。仓库已于 2026-12-31 迁移到 `D:\code\stock`，远端
 > <https://github.com/leo8912/stock_monitor>；正式发布以 `v*` tag + GitHub Release
-> 为准，桌面版 zip / SHA-256 / version.json 由 CI 自动构建并挂到 Release。crates.io
-> 仍未发布。`[1.1.0]` 段汇总本次发布已实跑验收的交付；`[0.1.0]` 段保留阶段 0~4
-> 的历史交付记录。
+> 为准，桌面版 zip / SHA-256 / version.json 由 CI 自动构建并挂到 Release，Release
+> 页面正文自动提取自本文件对应版本段。crates.io 仍未发布。`[1.1.0]` 及更高版本
+> 段记录对外正式发布；`[0.1.0]` 段保留阶段 0~4 的历史交付记录。
 
 ## [Unreleased]
 
 _暂无未发布增量。_
+
+## [1.1.1] - 2026-12-31
+
+### Release 页面自动展示完整更新日志（2026-12-31）
+- **原因**：`v1.1.0` 发布时 `release.yml` 仅开启 `generate_release_notes: true`，导致 GitHub Release 页面只显示一行自动生成的 `Full Changelog` 对比链接，看不到真实更新内容。
+- **修改**：① 新增 `scripts/extract_release_notes.py`（纯标准库，UTF-8）：按 `--tag`（或 `GITHUB_REF_NAME`）从 `CHANGELOG.md` 提取对应 `## [X.Y.Z]` 完整正文，缺段或为空直接报错退出，并在末尾附加与上一 `v*` tag 的变更对比链接。② `.github/workflows/release.yml`：`actions/checkout@v4` 增加 `fetch-depth: 0`；在发布前提取 `dist/release-notes.md`，`softprops/action-gh-release@v2` 改用 `body_path: dist/release-notes.md` 且关闭 `generate_release_notes: false`。③ 同步补全已发布 `v1.1.0` Release 页面正文。
+- **文件**：`scripts/extract_release_notes.py`（新）、`.github/workflows/release.yml`、`CHANGELOG.md`。
+- **验证**：本地运行 `extract_release_notes.py` 校验 `v1.1.0` 与 `v1.1.1` 提取结果；推送 `v1.1.1` tag 后核对 GitHub Release 页面正文包含完整更新说明。
+- **影响范围**：仅影响 GitHub Release 发布说明生成；不改程序逻辑与运行配置。
+- **回滚**：回退 `.github/workflows/release.yml` 并移除 `scripts/extract_release_notes.py`。
+
+### 升版 1.1.1 并验证在线更新全流程（2026-12-31）
+- **原因**：需要实测在线更新（从 `1.1.0` 升级到 `1.1.1`）的发现新版本、多加速镜像下载、SHA-256 校验、包内 `version.json` 校验及自动替换重启流程。
+- **修改**：4 份 `Cargo.toml` 统一升为 `1.1.1`，更新 `Cargo.lock` 及阶段 4/5 依赖基线哈希，同步 `AGENTS.md` 当前版本号说明。
+- **文件**：`easyquotation/Cargo.toml`、`stock-core/Cargo.toml`、`stock-app/Cargo.toml`、`pyeasyquotation/Cargo.toml`、`Cargo.lock`、`scripts/parity_stage4_signals.py`、`scripts/parity_stage5_longtail.py`、`stock-core/tests/stage5_longtail.rs`、`AGENTS.md`、`CHANGELOG.md`。
 
 ## [1.1.0] - 2026-12-31
 

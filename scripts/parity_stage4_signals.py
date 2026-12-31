@@ -72,9 +72,9 @@ Q23_REQUIRED_CASES = (
 # reqwest/zip/sha2；基线哈希按当前仓库实际文件同步更新。
 CARGO_BASELINE = {
     "Cargo.toml": "f961d0ac3122587d8c745796a049ea9bef58a71f1e21c108eef547a5dec71bf6",
-    "Cargo.lock": "ab2ea3dc00da9956781d51a1465c2d516ca41758381b6bccdc9d1d31567104b2",
-    "stock-core/Cargo.toml": "2cb06959434805943dfcdbdc89e05a091b5e486897d8f040e683aed84317231b",
-    "stock-app/Cargo.toml": "9a96efd11ee0043bfefec0d746938d77689a7da6b06040d7f05dbe676c8552f4",
+    "Cargo.lock": "cebf960ea0e17cb5fc56bb66ca4dfc14da9f85d3cc761277821103ffbff6dfc5",
+    "stock-core/Cargo.toml": "4a529bb5f2ac46855e9c1d53195ca541b6a84806b49acb676f6b3c4f47ce1aa3",
+    "stock-app/Cargo.toml": "6cf2c05e7bd1be128a366b6310e9cab816ff8f9d54a5de73993920619432148c",
 }
 
 TOLERANCE = 1e-9
