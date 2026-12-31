@@ -21,6 +21,8 @@
 // 先分配一个控制台窗口，事后再 FreeConsole 仍会闪一下。CLI 输出在 main 开头
 // 由 win_console 按需接回父终端或保留管道（见下）。测试执行器保持控制台子系统。
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+// 桌面 GUI 仅 Windows 构建；非 Windows 仅编译 CLI，允许共享 GUI 辅助符号未被调用。
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod ai;
 mod app;
@@ -57,6 +59,7 @@ mod win32;
 mod window;
 
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::sync::{Arc, Mutex};
 
 #[cfg(windows)]
@@ -1067,9 +1070,12 @@ mod tests {
         ] {
             assert!(!is_desktop_action(a), "{a:?} 必须保留控制台输出");
         }
-        assert!(!win_console::handle_is_usable(0));
-        assert!(!win_console::handle_is_usable(-1));
-        assert!(win_console::handle_is_usable(1));
+        #[cfg(windows)]
+        {
+            assert!(!win_console::handle_is_usable(0));
+            assert!(!win_console::handle_is_usable(-1));
+            assert!(win_console::handle_is_usable(1));
+        }
     }
 
     #[test]

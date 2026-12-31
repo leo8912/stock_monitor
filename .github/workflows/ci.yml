@@ -129,7 +129,9 @@ jobs:
         env:
           PYO3_PYTHON: ${{ env.pythonLocation }}\python.exe
       - name: copy .dll to importable .pyd
-        run: Copy-Item -Path target\release\pyeasyquotation.dll -Destination python\pyeasyquotation.pyd -Force
+        run: |
+          New-Item -ItemType Directory -Force -Path python | Out-Null
+          Copy-Item -Path target\release\pyeasyquotation.dll -Destination python\pyeasyquotation.pyd -Force
       - name: offline import/API smoke (no network)
         run: >-
           python -c "import sys; sys.path.insert(0, 'python');
